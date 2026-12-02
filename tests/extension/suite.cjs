@@ -246,7 +246,14 @@ exports.run = async function run() {
     // number of writes it took is logged.
     const writeOutside = async (text, check, what) => {
       for (let attempt = 1; attempt <= 10; attempt++) {
-        fs.writeFileSync(uri.fsPath, text);
+        try {
+          fs.writeFileSync(uri.fsPath, text);
+        } catch (error) {
+          // On Windows VS Code can briefly hold the file open after saving it.
+          if (error.code !== 'EBUSY' || attempt === 10) throw error;
+          await sleep(100);
+          continue;
+        }
         for (let i = 0; i < 10 && !check(); i++) await sleep(100);
         if (check())
           return console.log(
