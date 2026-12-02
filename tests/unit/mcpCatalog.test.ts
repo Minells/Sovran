@@ -1,6 +1,8 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   INTEGRATIONS,
@@ -10,6 +12,7 @@ import {
   integrationHeaders,
   integrationEndpoint,
   integrationToolAllowed,
+  normalizeCdpEndpoint,
   normalizeGitLabInstance,
   supportedNode,
 } from '../../src/core/mcp/catalog';
@@ -118,6 +121,43 @@ describe('optional integration catalog contracts', () => {
         'accept_merge_request',
       ),
     ).toBe('off');
+  });
+
+  it('uses the pinned browser flags and rejects settings for the wrong profile or CLI', () => {
+    const playwright = { id: 'playwright', profile: 'isolated', version: '0.0.84' } as const;
+    const devtools = { id: 'devtools', profile: 'isolated', version: '1.12.0' } as const;
+    const endpoint = 'http://127.0.0.1:9222';
+    expect(integrationArguments(playwright)).toContain('--sandbox');
+    expect(integrationArguments(devtools)).toContain('--isolated');
+    expect(integrationArguments({ ...playwright, browserConnection: 'no-sandbox' })).toContain(
+      '--no-sandbox',
+    );
+    expect(integrationArguments({ ...devtools, browserConnection: 'no-sandbox' })).toContain(
+      '--chromeArg=--no-sandbox',
+    );
+    expect(integrationArguments({ ...devtools, browserConnection: 'auto-connect' })[0]).toBe('--autoConnect');
+    expect(
+      integrationArguments({ ...playwright, browserConnection: 'cdp', cdpEndpoint: endpoint }).slice(0, 2),
+    ).toEqual(['--cdp-endpoint', endpoint]);
+    expect(
+      integrationArguments({ ...devtools, browserConnection: 'cdp', browserUrl: endpoint }).slice(0, 2),
+    ).toEqual(['--browserUrl', endpoint]);
+    expect(() =>
+      integrationArguments({ ...devtools, browserConnection: 'cdp', cdpEndpoint: endpoint }),
+    ).toThrow(/mode or endpoint/);
+    expect(() => integrationArguments({ ...playwright, browserConnection: 'auto-connect' })).toThrow(/mode/);
+    expect(() => integrationArguments({ ...playwright, browserConnection: 'cdp' })).toThrow(
+      /debugging origin/,
+    );
+    expect(normalizeCdpEndpoint(' http://localhost:9222/ ')).toBe('http://localhost:9222');
+    for (const invalid of [
+      'file:///tmp',
+      'http://example.test:9222',
+      'http://user@localhost:9222',
+      'http://localhost:9222/json/version',
+      'https://example.test/?token=abc',
+    ])
+      expect(() => normalizeCdpEndpoint(invalid)).toThrow(/debugging origin/);
   });
 
   it('keeps GitHub collaboration headers compatible and constrains the new developer profile', () => {
@@ -244,7 +284,7 @@ describe('managed package installation lifecycle', () => {
       command: 'node',
       managed: { id: 'devtools', version: '1.12.0', profile: 'isolated' },
     });
-    await expect(f.manager.launch(config)).rejects.toThrow(/Chrome was not found/);
+    await expect(f.manager.launch(config)).rejects.toThrow(/Install Google Chrome/);
     const g = await fixture();
     await g.manager.install('devtools', new AbortController().signal);
     const launch = await g.manager.launch(config);
@@ -364,6 +404,65 @@ describe('managed package installation lifecycle', () => {
     expect(launch.args?.join(' ')).not.toMatch(/npx|latest/);
     expect(f.manager.states()).toContainEqual({ id: 'playwright', status: 'ready' });
     expect((await fs.readdir(f.storage)).some((name) => name.includes('.installing-'))).toBe(false);
+  });
+  it('reaches CDP from a remote host without a Chrome installation or local launch flags', async () => {
+    const browser = vi.fn(async () => undefined);
+    const f = await fixture(browser, true);
+    const discovery = createServer((request, response) => {
+      if (request.url !== '/json/version') return response.writeHead(404).end();
+      response.end(JSON.stringify({ webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/browser/demo' }));
+    });
+    discovery.listen(0, '127.0.0.1');
+    await once(discovery, 'listening');
+    const address = discovery.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test discovery port.');
+    const endpoint = `http://127.0.0.1:${address.port}`;
+    try {
+      for (const [id, field, flag] of [
+        ['playwright', 'cdpEndpoint', '--cdp-endpoint'],
+        ['devtools', 'browserUrl', '--browserUrl'],
+      ] as const) {
+        await f.manager.install(id, new AbortController().signal);
+        const config = fromEntry({
+          id,
+          command: 'node',
+          managed: {
+            id,
+            profile: 'isolated',
+            version: integration(id).version,
+            browserConnection: 'cdp',
+            [field]: endpoint,
+          },
+        });
+        const launch = await f.manager.launch(config);
+        expect(launch.args?.slice(1, 3)).toEqual([flag, endpoint]);
+        for (const incompatible of ['--isolated', '--sandbox', '--executable-path'])
+          expect(launch.args).not.toContain(incompatible);
+        const denied = fixture(undefined, true);
+        await expect((await denied).manager.launchDebugChrome(config.managed!)).rejects.toThrow(
+          /unavailable/,
+        );
+      }
+      expect(browser).not.toHaveBeenCalled();
+    } finally {
+      discovery.close();
+      await once(discovery, 'close');
+    }
+    await expect(
+      f.manager.launch(
+        fromEntry({
+          id: 'devtools',
+          command: 'node',
+          managed: {
+            id: 'devtools',
+            profile: 'isolated',
+            version: '1.12.0',
+            browserConnection: 'cdp',
+            browserUrl: endpoint,
+          },
+        }),
+      ),
+    ).rejects.toThrow(/debugging is unavailable/);
   });
   it('keeps failed installs retryable without a ready marker or an abandoned staging folder', async () => {
     const f = await fixture();

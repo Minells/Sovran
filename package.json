@@ -2,7 +2,7 @@
   "name": "sovran",
   "displayName": "Sovran",
   "description": "Own your intelligence. An agentic AI coding assistant for the models you run: local, self-hosted or behind your company gateway. No backend, no telemetry.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "minells",
   "license": "MIT",
   "private": true,
@@ -801,6 +801,21 @@
                       "type": "string",
                       "pattern": "^[a-zA-Z0-9 _-]{1,80}$"
                     },
+                    "browserConnection": {
+                      "type": "string",
+                      "enum": ["isolated", "cdp", "no-sandbox", "auto-connect"],
+                      "description": "Browser connection mode for managed Playwright and Chrome DevTools. Auto-connect is only available for Chrome DevTools."
+                    },
+                    "cdpEndpoint": {
+                      "type": "string",
+                      "maxLength": 1900,
+                      "description": "Chrome debugging origin for Playwright in CDP mode."
+                    },
+                    "browserUrl": {
+                      "type": "string",
+                      "maxLength": 1900,
+                      "description": "Chrome debugging origin for Chrome DevTools in CDP mode."
+                    },
                     "executable": {
                       "type": "string",
                       "minLength": 1,
@@ -951,8 +966,10 @@
     "vitest": "^5.1.0"
   },
   "overrides": {
-    "minimatch": "^11.0.4",
-    "glob": "^14.0.3"
+    "minimatch": "^11.0.10",
+    "glob": "^14.0.7",
+    "tar": "^8.0.5",
+    "cross-spawn": "^7.1.2"
   },
   "allowScripts": {
     "@vscode/vsce-sign": false,

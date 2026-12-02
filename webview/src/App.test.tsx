@@ -2701,6 +2701,52 @@ describe('MCP servers', () => {
     expect(within(card).getByRole('status')).toHaveTextContent('Connected');
   });
 
+  it('saves and launches managed Chrome debugging from the browser card', async () => {
+    const playwright: McpServerView = {
+      ...jira,
+      id: 'playwright-mcp',
+      name: 'Playwright MCP',
+      enabled: false,
+      status: 'disabled',
+      auth: { type: 'none' },
+      managed: { id: 'playwright', profile: 'isolated', version: '0.0.84' },
+    };
+    await open([playwright]);
+    const card = within(screen.getByRole('region', { name: 'Playwright MCP' }));
+    const mode = card.getByRole('combobox', { name: 'Browser connection mode' });
+    expect(mode).toHaveValue('isolated');
+    expect(card.queryByRole('option', { name: 'Use running Chrome profile' })).not.toBeInTheDocument();
+    expect(card.queryByRole('textbox', { name: 'CDP endpoint' })).not.toBeInTheDocument();
+    await userEvent.selectOptions(mode, 'cdp');
+    const endpoint = card.getByRole('textbox', { name: 'CDP endpoint' });
+    const save = card.getByRole('button', { name: 'Save browser settings' });
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'file:///tmp/chrome');
+    await userEvent.click(save);
+    expect(card.getByRole('alert')).toHaveTextContent('debugging origin');
+    expect(endpoint).toHaveFocus();
+    expect(sent.some((message) => message.type === 'setMcpBrowserConnection')).toBe(false);
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'http://localhost:9333/');
+    await userEvent.click(save);
+    expect(sent).toContainEqual({
+      type: 'setMcpBrowserConnection',
+      id: playwright.id,
+      connection: 'cdp',
+      endpoint: 'http://localhost:9333',
+    });
+    const saved: McpServerView = {
+      ...playwright,
+      managed: { ...playwright.managed!, browserConnection: 'cdp', cdpEndpoint: 'http://localhost:9333' },
+    };
+    host({ type: 'patch', patch: { mcp: { active: true, servers: [saved] } } });
+    expect(card.getByRole('textbox', { name: 'CDP endpoint' })).toHaveValue('http://localhost:9333');
+    await userEvent.click(card.getByRole('button', { name: 'Launch Chrome with debugging' }));
+    expect(sent).toContainEqual({ type: 'launchMcpDebugChrome', id: playwright.id });
+    host({ type: 'patch', patch: { mcp: { active: true, servers: [{ ...saved, enabled: true }] } } });
+    expect(card.getByRole('combobox', { name: 'Browser connection mode' })).toBeDisabled();
+  });
+
   it('keeps custom local commands and field validation available', async () => {
     await open([]);
     await clickButton(/^Custom MCP Server$/);

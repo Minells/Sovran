@@ -708,6 +708,10 @@ export class SovranController implements vscode.Disposable {
           return await this.deps.mcp?.addIntegration(msg.integration, msg.profile);
         case 'installMcpIntegration':
           return await this.deps.mcp?.installIntegration(msg.integration);
+        case 'setMcpBrowserConnection':
+          return await this.deps.mcp?.setBrowserConnection(msg.id, msg.connection, msg.endpoint);
+        case 'launchMcpDebugChrome':
+          return await this.deps.mcp?.launchDebugChrome(msg.id);
         case 'deleteMcpServer':
           return await this.deps.mcp?.remove(msg.id);
         case 'setMcpServerEnabled':

@@ -526,7 +526,7 @@ after MCP initialization and tool discovery complete.
   Call `browser_snapshot` for inline content after an action; action responses may link a snapshot file that Sovran
   does not open. Existing-profile mode is an advanced local choice: name the Chrome profile, install the companion
   extension there and confirm the tab. It may expose signed-in accounts and is unavailable on Remote hosts.
-- **Chrome DevTools MCP** uses separate system Chrome for console, network and performance inspection. The managed
+- **Chrome DevTools MCP** uses Chrome for console, network and performance inspection. The managed
   profile disables usage statistics, CrUX, update checks, JavaScript evaluation and file navigation.
 - **GitHub MCP** uses the hosted service and a PAT stored in Secret Storage. The default exposes a small read-only
   set for issues and PRs. Collaboration adds issue writes/comments and PR creation on Ask. **Repositories, reviews
@@ -640,6 +640,30 @@ Browser integrations have wider network/session access than `web_fetch` and can 
 is separate from chats in extension global storage (`mcp/artifacts`), with a 20 MiB eviction threshold, not a hard quota.
 Deleting a chat does not remove browser output. The managed tool surface excludes screenshots-to-model, arbitrary code
 and upload/install tools; no returned local path is opened automatically.
+
+### Browser connection modes
+
+Open **Settings → Tools → MCP integrations**, configure Playwright or Chrome DevTools from the catalog,
+then select a **Browser connection mode** on its server card. Save the browser settings, install the MCP
+dependencies if needed, and select **Connect**. Disconnect the server to change the mode again.
+
+- **Isolated sandbox (default)** starts a separate sandboxed Chrome session on the extension host.
+- **Connect via debugging port** uses the CDP origin you enter, such as `http://127.0.0.1:9222`.
+  The endpoint must be reachable from the extension host. For remote VS Code workspaces, loopback refers
+  to the remote host. Forward the port to that host's loopback interface or use a secure HTTPS origin.
+  The MCP can access the debugging profile's open tabs and signed-in accounts.
+- **Launch without sandbox** starts a separate Chrome session with Chrome's process sandbox disabled.
+  Choose it for an environment such as a container that cannot start the Chrome sandbox.
+- **Use running Chrome profile** is available in Chrome DevTools MCP with Chrome 144 or later. Open
+  `chrome://inspect/#remote-debugging` in Chrome on the extension host and enable remote debugging.
+  Allow the incoming connection in Chrome when prompted. Playwright's **Existing Chrome profile (advanced)**
+  catalog profile uses its companion extension and tab confirmation.
+
+To start a new Chrome window from Sovran, save **Connect via debugging port** with a loopback HTTP
+origin and explicit port, then select **Launch Chrome with debugging** followed by **Connect**.
+Sovran uses a dedicated Chrome profile for that port. Close Chrome when you want to stop its listener.
+If you start Chrome yourself, use `--remote-debugging-port=9222` and a dedicated
+`--user-data-dir`. Chrome 136 and later require a non-default directory for port debugging.
 
 ### Optional custom setups
 

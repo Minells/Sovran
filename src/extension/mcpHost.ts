@@ -8,6 +8,7 @@ import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { ManagedMcpPackages } from './adapters/ManagedMcpPackages';
 import {
+  browserCdpEndpoint,
   integration,
   integrationArguments,
   integrationEndpoint,
@@ -16,8 +17,11 @@ import {
   integrationProfileRequiresApproval,
   integrationToolRequiresApproval,
   normalizeGitLabInstance,
+  normalizeCdpEndpoint,
   normalizeIntegrationUrl,
   integrationMigrationProblem,
+  supportsBrowserConnection,
+  type BrowserConnection,
   type ManagedIntegration,
   type IntegrationId,
   type IntegrationProfile,
@@ -395,7 +399,11 @@ export class McpHost implements vscode.Disposable {
           item.remote
             ? `Connects to ${integrationEndpoint(managed)}.`
             : `Runs ${item.package}@${item.version} on ${host}.`,
-          item.id === 'context7' ? undefined : `${integrationProfileLabel(item.id, managed.profile)}.`,
+          supportsBrowserConnection(managed)
+            ? this.browserConnectionDetail(managed)
+            : item.id === 'context7'
+              ? undefined
+              : `${integrationProfileLabel(item.id, managed.profile)}.`,
           item.security,
           integrationLegalSummary(item.id),
           MCP_DATA_DISCLOSURE,
@@ -419,6 +427,54 @@ export class McpHost implements vscode.Disposable {
       'Connect',
     );
     return choice === 'Connect';
+  }
+
+  private browserConnectionDetail(managed: ManagedIntegration): string {
+    integrationArguments(managed);
+    const endpoint = browserCdpEndpoint(managed);
+    if (endpoint)
+      return `Connects to Chrome at ${endpoint}. The server can access open tabs and signed-in accounts.`;
+    if (managed.browserConnection === 'auto-connect')
+      return 'Connects to your running Chrome profile after you allow debugging in Chrome. The server can access open tabs and signed-in accounts.';
+    if (managed.browserConnection === 'no-sandbox')
+      return 'Launches a separate Chrome session with Chrome’s process sandbox disabled.';
+    return 'Launches a separate Chrome session with Chrome’s process sandbox enabled.';
+  }
+
+  async setBrowserConnection(
+    id: string,
+    browserConnection: BrowserConnection,
+    endpoint?: string,
+  ): Promise<void> {
+    await this.mutate((servers) => {
+      const current = servers.find((server) => server.id === id);
+      if (!current?.managed || !supportsBrowserConnection(current.managed))
+        throw new Error('This MCP server has no managed browser connection settings.');
+      if (current.enabled) throw new Error('Disconnect the MCP server to change its browser connection.');
+      const { id: integrationId, profile, version } = current.managed;
+      const managed: ManagedIntegration = { id: integrationId, profile, version, browserConnection };
+      if (browserConnection === 'cdp') {
+        const url = normalizeCdpEndpoint(endpoint ?? '');
+        if (integrationId === 'playwright') managed.cdpEndpoint = url;
+        else managed.browserUrl = url;
+      }
+      integrationArguments(managed);
+      return {
+        servers: servers.map((server) => (server.id === id ? { ...server, managed } : server)),
+        result: true,
+      };
+    });
+  }
+
+  async launchDebugChrome(id: string): Promise<void> {
+    this.requireTrust();
+    const server = readMcpServers().find((server) => server.id === id);
+    if (!server?.managed || !supportsBrowserConnection(server.managed) || !this.packages)
+      throw new Error('This MCP server cannot launch a Chrome debugging session.');
+    if (server.enabled)
+      throw new Error('Disconnect the MCP server before launching a separate Chrome window.');
+    const endpoint = await this.packages.launchDebugChrome(server.managed);
+    this.deps.notify('info', `Chrome is listening at ${endpoint}. Select Connect to use it.`);
   }
 
   async setToolPolicy(id: string, tool: string, policy: McpToolPolicy): Promise<void> {

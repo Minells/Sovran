@@ -16,15 +16,22 @@ import {
 } from '../../../src/core/mcp/rules';
 import { parseMcpSnippet, type McpDraft } from '../../../src/shared/mcpImport';
 import {
+  BROWSER_CONNECTIONS,
+  DEFAULT_CDP_ENDPOINT,
   INTEGRATIONS,
   integration,
   integrationMigrationProblem,
   type IntegrationId,
   integrationProfileLabel,
   integrationProfileRequiresApproval,
+  localCdpPort,
+  normalizeCdpEndpoint,
+  supportsBrowserConnection,
+  type BrowserConnection,
   type IntegrationDefinition,
   type IntegrationProfile,
   type InstallationState,
+  type ManagedIntegration,
 } from '../../../src/core/mcp/catalog';
 import { integrationLegal, MCP_DATA_DISCLOSURE } from '../../../src/core/mcp/legal';
 import { sendsKeyInsecurely } from '../../../src/shared/endpoints';
@@ -185,6 +192,139 @@ function ToolList({ server }: { server: McpServerView }) {
 
 // --------------------------------------------------------------------------------------------- server card
 
+const BROWSER_CONNECTION_LABELS: Record<BrowserConnection, string> = {
+  isolated: 'Isolated sandbox (default)',
+  cdp: 'Connect via debugging port',
+  'no-sandbox': 'Launch without sandbox',
+  'auto-connect': 'Use running Chrome profile',
+};
+
+function BrowserConnectionSettings({
+  serverId,
+  managed,
+  currentEndpoint,
+  enabled,
+  active,
+}: {
+  serverId: string;
+  managed: ManagedIntegration;
+  currentEndpoint: string;
+  enabled: boolean;
+  active: boolean;
+}) {
+  const savedConnection = managed.browserConnection ?? 'isolated';
+  const [connection, setConnection] = useState(savedConnection);
+  const [endpoint, setEndpoint] = useState(currentEndpoint);
+  const [error, setError] = useState('');
+  const fieldId = useId();
+  const endpointInput = useRef<HTMLInputElement>(null);
+  const dirty = connection !== savedConnection || (connection === 'cdp' && endpoint !== currentEndpoint);
+  const localPort = localCdpPort(currentEndpoint);
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (enabled || !dirty) return;
+    try {
+      const normalized = connection === 'cdp' ? normalizeCdpEndpoint(endpoint) : undefined;
+      if (normalized) setEndpoint(normalized);
+      post({
+        type: 'setMcpBrowserConnection',
+        id: serverId,
+        connection,
+        ...(normalized ? { endpoint: normalized } : {}),
+      });
+    } catch (problem) {
+      setError((problem as Error).message);
+      endpointInput.current?.focus();
+    }
+  }
+
+  return (
+    <form className="sv-field" aria-label="Browser settings" onSubmit={save} noValidate>
+      <label className="sv-field">
+        Browser connection mode
+        <select
+          name="browserConnection"
+          value={connection}
+          disabled={enabled}
+          onChange={(event) => {
+            setConnection(event.target.value as BrowserConnection);
+            setError('');
+          }}
+        >
+          {BROWSER_CONNECTIONS.filter((mode) => mode !== 'auto-connect' || managed.id === 'devtools').map(
+            (mode) => (
+              <option key={mode} value={mode}>
+                {BROWSER_CONNECTION_LABELS[mode]}
+              </option>
+            ),
+          )}
+        </select>
+      </label>
+      {connection === 'cdp' ? (
+        <div className="sv-field">
+          <label htmlFor={fieldId} className="sv-field">
+            CDP endpoint
+            <input
+              id={fieldId}
+              ref={endpointInput}
+              name="cdpEndpoint"
+              type="url"
+              spellCheck={false}
+              autoCapitalize="none"
+              autoComplete="off"
+              required
+              maxLength={1900}
+              aria-invalid={!!error}
+              aria-describedby={`${fieldId}-help${error ? ` ${fieldId}-error` : ''}`}
+              value={endpoint}
+              disabled={enabled}
+              onChange={(event) => {
+                setEndpoint(event.target.value);
+                setError('');
+              }}
+            />
+          </label>
+          <p id={`${fieldId}-help`} className="sv-field__help">
+            Enter a debugging origin reachable from the extension host, such as {DEFAULT_CDP_ENDPOINT}. The
+            MCP can access open tabs and signed-in accounts.
+          </p>
+          {error ? (
+            <p id={`${fieldId}-error`} className="sv-field__error" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      ) : connection === 'auto-connect' ? (
+        <p className="sv-field__help">
+          In running Chrome 144 or later on the extension host, enable remote debugging at{' '}
+          <code>chrome://inspect/#remote-debugging</code> and allow the incoming connection in Chrome.
+        </p>
+      ) : connection === 'no-sandbox' ? (
+        <p className="sv-field__help">
+          Use this for containers where Chrome cannot start with its process sandbox.
+        </p>
+      ) : null}
+      {enabled ? (
+        <p className="sv-field__help">Disconnect before changing how Chrome connects.</p>
+      ) : (
+        <div className="sv-approval__actions">
+          {dirty ? <Button type="submit">Save browser settings</Button> : null}
+          {connection === 'cdp' && !dirty && localPort ? (
+            <Button
+              type="button"
+              disabled={!active}
+              onClick={() => post({ type: 'launchMcpDebugChrome', id: serverId })}
+            >
+              Launch Chrome with debugging
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </form>
+  );
+}
+
 function ServerCard({
   server: s,
   onEdit,
@@ -210,6 +350,10 @@ function ServerCard({
   const hasError = s.status === 'error';
   const configureToken = () => post({ type: 'setMcpToken', id: s.id });
   const restart = () => post({ type: 'restartMcpServer', id: s.id });
+  const currentEndpoint =
+    managed?.browserConnection === 'cdp'
+      ? (managed.cdpEndpoint ?? managed.browserUrl ?? '')
+      : DEFAULT_CDP_ENDPOINT;
 
   return (
     <section className="sv-integration" aria-label={s.name}>
@@ -245,6 +389,16 @@ function ServerCard({
       ) : null}
       {s.insecure ? (
         <p className="sv-field__note">This server sends its token over unencrypted HTTP.</p>
+      ) : null}
+      {managed && supportsBrowserConnection(managed) ? (
+        <BrowserConnectionSettings
+          key={`${managed.browserConnection ?? 'isolated'}:${currentEndpoint}`}
+          serverId={s.id}
+          managed={managed}
+          currentEndpoint={currentEndpoint}
+          enabled={s.enabled}
+          active={active}
+        />
       ) : null}
       {migration && managed && managed.id !== 'sentry' ? (
         <Button

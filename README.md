@@ -169,7 +169,7 @@ your own stdio or Streamable HTTP server and import its JSON snippet from Claude
 
 | Integration | Use it to |
 |---|---|
-| **Playwright** · **Chrome DevTools** | Drive and inspect web apps in a separate browser session |
+| **Playwright** · **Chrome DevTools** | Drive and inspect web apps in an isolated session or using a Chrome debugging connection |
 | **GitHub** · **GitLab** | Work with issues, pull requests, merge requests and pipelines |
 | **Context7** | Look up current library documentation and examples |
 | **Grafana** · **Terraform** · **OpenSearch** | Query metrics, logs, workspaces and indexes on remote, operator-managed endpoints. Optional write profiles ask before every change |

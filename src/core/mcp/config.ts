@@ -7,6 +7,7 @@
  */
 import { z } from 'zod';
 import {
+  BROWSER_CONNECTIONS,
   integration,
   MANAGED_INTEGRATION_IDS,
   integrationMigrationProblem,
@@ -119,6 +120,9 @@ export const mcpServerEntrySchema = z
           .string()
           .regex(/^[a-zA-Z0-9 _-]{1,80}$/)
           .optional(),
+        browserConnection: z.enum(BROWSER_CONNECTIONS).optional(),
+        cdpEndpoint: z.string().trim().max(1900).optional(),
+        browserUrl: z.string().trim().max(1900).optional(),
         instanceUrl: mcpHttpUrl.optional(),
         executable: z.string().min(1).max(1000).optional(),
         endpoint: mcpHttpUrl.optional(),
