@@ -3,15 +3,22 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
+  browserCdpEndpoint,
   integration,
   integrationArguments,
   integrationEndpoint,
   integrationConnection,
+  localCdpPort,
   supportedNode,
   INTEGRATIONS,
   type IntegrationId,
   type InstallationState,
+  type ManagedIntegration,
 } from '../../core/mcp/catalog';
 import type { McpServerConfig } from '../../core/mcp/config';
 import { isInside } from '../../core/security/paths';
@@ -37,6 +44,7 @@ export interface ManagedPackageOptions {
 /** External packages live only in extension storage; lockfiles ship with Sovran, never come from the workspace. */
 export class ManagedMcpPackages {
   private readonly state = new Map<IntegrationId, InstallationState>();
+  private readonly startingDebugPorts = new Set<number>();
   private installing?: AbortController;
   constructor(private readonly options: ManagedPackageOptions) {}
   states(): InstallationState[] {
@@ -283,17 +291,21 @@ export class ManagedMcpPackages {
       new AbortController().signal,
       managed.id,
     );
-    const browser = await (this.options.browser ?? (() => findChrome(this.options.roots())))();
-    if (!browser)
-      throw new Error(
-        'Google Chrome was not found on the extension host. Install Chrome there, or configure an explicit browser executable as a custom MCP server. Sovran does not download a browser.',
-      );
+    const endpoint = browserCdpEndpoint(managed);
+    if (endpoint) {
+      if (!(await cdpReady(endpoint)))
+        throw new Error(
+          `Chrome debugging is unavailable at ${endpoint} from the extension host. Start Chrome with remote debugging and select Try again.`,
+        );
+    } else if (managed.browserConnection !== 'auto-connect') {
+      const browser = await this.chrome();
+      if (managed.profile !== 'extension') args.push('--executable-path', browser);
+    }
     if (managed.id === 'playwright') {
       const output = path.join(this.options.storage, 'artifacts', server.id);
       await fs.mkdir(output, { recursive: true });
       args.push('--output-dir', output, '--output-max-size', String(20 * 1024 * 1024));
-      if (managed.profile === 'isolated') args.push('--executable-path', browser);
-    } else args.push('--executable-path', browser);
+    }
     this.options.authorize();
     return {
       ...server,
@@ -306,8 +318,109 @@ export class ManagedMcpPackages {
           : {},
     };
   }
+
+  private async chrome(): Promise<string> {
+    const browser = await (this.options.browser ?? (() => findChrome(this.options.roots())))();
+    if (!browser) throw new Error('Install Google Chrome on the extension host to launch it from Sovran.');
+    return browser;
+  }
+
+  /** This is a standalone Chrome window and remains open until the user closes it. */
+  async launchDebugChrome(managed: ManagedIntegration): Promise<string> {
+    this.options.authorize();
+    integrationArguments(managed);
+    const endpoint = browserCdpEndpoint(managed);
+    const port = endpoint && localCdpPort(endpoint);
+    if (!endpoint || !port)
+      throw new Error('To launch Chrome on this host, use a loopback HTTP endpoint with a port.');
+    if (this.startingDebugPorts.has(port))
+      throw new Error(`Chrome is already starting on debugging port ${port}.`);
+    this.startingDebugPorts.add(port);
+    try {
+      await this.startDebugChrome(port);
+      return endpoint;
+    } finally {
+      this.startingDebugPorts.delete(port);
+    }
+  }
+
+  private async startDebugChrome(port: number): Promise<void> {
+    const browser = await this.chrome();
+    const profile = path.join(this.options.storage, 'chrome-debug', String(port));
+    await fs.mkdir(profile, { recursive: true, mode: 0o700 });
+    const listener = createServer();
+    try {
+      listener.listen({ host: '127.0.0.1', port });
+      await once(listener, 'listening');
+    } catch {
+      throw new Error(
+        `Debugging port ${port} is unavailable. Use Connect if Chrome is already listening, or choose another port.`,
+      );
+    } finally {
+      listener.close();
+    }
+    this.options.authorize();
+    const child = spawn(
+      browser,
+      [
+        `--user-data-dir=${profile}`,
+        '--remote-debugging-address=127.0.0.1',
+        `--remote-debugging-port=${port}`,
+        '--no-first-run',
+        'about:blank',
+      ],
+      { cwd: this.options.storage, detached: true, stdio: 'ignore' },
+    );
+    try {
+      await once(child, 'spawn');
+      const deadline = Date.now() + 10_000;
+      while (child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+        if (await cdpReady(`http://127.0.0.1:${port}`)) {
+          child.unref();
+          return;
+        }
+        await delay(250);
+      }
+    } catch {
+      // Report a launch failure with an actionable message for both process and readiness errors.
+    }
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+    throw new Error(
+      `Chrome did not open debugging port ${port}. Close any Chrome window using Sovran's debug profile and try again.`,
+    );
+  }
+
   dispose(): void {
     this.installing?.abort();
+  }
+}
+
+/** Check Chrome's discovery endpoint without following redirects or reading an unbounded response. */
+async function cdpReady(endpoint: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${endpoint}/json/version`, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500),
+    });
+    const body = response.body;
+    if (!body) return false;
+    try {
+      if (!response.ok) return false;
+      const decoder = new TextDecoder();
+      let size = 0;
+      let contents = '';
+      for await (const chunk of body) {
+        size += chunk.byteLength;
+        if (size > 16_384) return false;
+        contents += decoder.decode(chunk, { stream: true });
+      }
+      const debuggerUrl = new URL(JSON.parse(contents + decoder.decode())?.webSocketDebuggerUrl);
+      return ['ws:', 'wss:'].includes(debuggerUrl.protocol);
+    } finally {
+      await body.cancel().catch(() => undefined);
+    }
+  } catch {
+    return false;
   }
 }
 

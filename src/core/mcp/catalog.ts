@@ -27,11 +27,18 @@ export const INTEGRATION_PROFILES = [
   'operations',
 ] as const;
 export type IntegrationProfile = (typeof INTEGRATION_PROFILES)[number];
+export const BROWSER_CONNECTIONS = ['isolated', 'cdp', 'no-sandbox', 'auto-connect'] as const;
+export type BrowserConnection = (typeof BROWSER_CONNECTIONS)[number];
+export const DEFAULT_CDP_ENDPOINT = 'http://127.0.0.1:9222';
+
 export interface ManagedIntegration {
   id: IntegrationId;
   profile: IntegrationProfile;
   version: string;
   browserProfile?: string;
+  browserConnection?: BrowserConnection;
+  cdpEndpoint?: string;
+  browserUrl?: string;
   instanceUrl?: string;
   /** Legacy local configuration only; never executed by current catalog entries. */
   executable?: string;
@@ -103,7 +110,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
     package: '@playwright/mcp',
     entry: 'node_modules/@playwright/mcp/cli.js',
     documentation: 'https://github.com/microsoft/playwright-mcp',
-    requirements: 'Node.js 20+ with npm and Google Chrome on the extension host.',
+    requirements: 'Node.js 20+ with npm. Launching locally requires Google Chrome on the extension host.',
     security: 'Browser tools can reach sites and services available to the extension host.',
     defaultProfile: 'isolated',
     profiles: ['isolated', 'extension'],
@@ -130,7 +137,8 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
     package: 'chrome-devtools-mcp',
     entry: 'node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js',
     documentation: 'https://github.com/ChromeDevTools/chrome-devtools-mcp',
-    requirements: 'Node.js 20.19+, 22.12+ or 23+ with npm and Google Chrome on the extension host.',
+    requirements:
+      'Node.js 20.19+, 22.12+ or 23+ with npm. Launching locally requires Google Chrome on the extension host.',
     security: 'Browser tools can reach sites and services available to the extension host.',
     defaultProfile: 'isolated',
     profiles: ['isolated'],
@@ -220,6 +228,61 @@ export function supportedNode(id: IntegrationId, version: string): boolean {
     ? major >= 23 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19)
     : major >= 20;
 }
+export function supportsBrowserConnection(managed: ManagedIntegration): boolean {
+  return managed.profile === 'isolated' && (managed.id === 'playwright' || managed.id === 'devtools');
+}
+
+export function normalizeCdpEndpoint(value: string): string {
+  try {
+    if (value.includes('@')) throw new Error();
+    return normalizeIntegrationUrl(value, true);
+  } catch {
+    throw new Error(
+      'Enter a Chrome debugging origin, such as http://127.0.0.1:9222 or an HTTPS origin. Omit credentials, paths, queries and fragments.',
+    );
+  }
+}
+
+export function browserCdpEndpoint(managed: ManagedIntegration): string | undefined {
+  if (managed.browserConnection === 'cdp')
+    return normalizeCdpEndpoint(
+      (managed.id === 'playwright' ? managed.cdpEndpoint : managed.browserUrl) ?? '',
+    );
+}
+
+/** Chrome launched by Sovran listens on loopback with an explicit port. */
+export function localCdpPort(endpoint: string): number | undefined {
+  try {
+    const url = new URL(normalizeCdpEndpoint(endpoint));
+    if (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))
+      return Number(url.port) || undefined;
+  } catch {
+    // Hide the launcher while the saved endpoint is invalid.
+  }
+}
+
+function browserConnectionArguments(managed: ManagedIntegration): string[] {
+  const { id, browserConnection, cdpEndpoint, browserUrl } = managed;
+  if (
+    (browserConnection !== undefined && !supportsBrowserConnection(managed)) ||
+    (browserConnection === 'auto-connect' && id !== 'devtools') ||
+    (cdpEndpoint !== undefined && (id !== 'playwright' || browserConnection !== 'cdp')) ||
+    (browserUrl !== undefined && (id !== 'devtools' || browserConnection !== 'cdp'))
+  )
+    throw new Error(
+      'This browser connection mode or endpoint is unavailable for the selected integration profile.',
+    );
+  if (managed.profile === 'extension')
+    return ['--extension', '--profile-dir-name', managed.browserProfile!, '--browser', 'chrome', '--sandbox'];
+  const endpoint = browserCdpEndpoint(managed);
+  if (endpoint) return [id === 'playwright' ? '--cdp-endpoint' : '--browserUrl', endpoint];
+  if (browserConnection === 'auto-connect') return ['--autoConnect'];
+  const noSandbox = browserConnection === 'no-sandbox';
+  return id === 'playwright'
+    ? ['--isolated', '--browser', 'chrome', noSandbox ? '--no-sandbox' : '--sandbox']
+    : ['--isolated', ...(noSandbox ? ['--chromeArg=--no-sandbox'] : [])];
+}
+
 export function integrationArguments(managed: ManagedIntegration): string[] {
   const problem = integrationMigrationProblem(managed);
   if (problem) throw new Error(problem);
@@ -241,16 +304,16 @@ export function integrationArguments(managed: ManagedIntegration): string[] {
       throw new Error('Enter the full Streamable HTTP MCP endpoint URL.');
   } else if (managed.endpoint !== undefined)
     throw new Error('This integration does not use a configurable MCP endpoint.');
+  if (
+    !['playwright', 'devtools'].includes(managed.id) &&
+    [managed.browserConnection, managed.cdpEndpoint, managed.browserUrl].some((value) => value !== undefined)
+  )
+    throw new Error('This integration does not use browser connection settings.');
   if (managed.id === 'playwright') {
     if (managed.profile === 'extension' && !/^[a-zA-Z0-9 _-]{1,80}$/.test(managed.browserProfile ?? ''))
       throw new Error('Choose an explicit local Chrome profile before using the browser extension.');
     return [
-      ...(managed.profile === 'extension'
-        ? ['--extension', '--profile-dir-name', managed.browserProfile!]
-        : ['--isolated']),
-      '--browser',
-      'chrome',
-      '--sandbox',
+      ...browserConnectionArguments(managed),
       '--no-webmcp',
       '--image-responses',
       'omit',
@@ -264,7 +327,7 @@ export function integrationArguments(managed: ManagedIntegration): string[] {
   }
   if (managed.id === 'devtools')
     return [
-      '--isolated',
+      ...browserConnectionArguments(managed),
       '--no-usage-statistics',
       '--no-performance-crux',
       '--no-javascript-evaluation',

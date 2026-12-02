@@ -5,6 +5,19 @@ pre-releases and even minor versions are stable releases.
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-02
+
+### Added
+
+- Choose how managed Playwright and Chrome DevTools connect to Chrome in **Settings → Tools**. Use
+  the isolated sandbox, browser debugging over CDP, or a separate Chrome session without its process sandbox.
+- Launch a separate Chrome profile with a loopback debugging port from either MCP card. Chrome DevTools
+  can also use Chrome 144 or later’s built-in permission prompt to connect to a running profile.
+
+### Security
+
+- Update `cross-spawn`, `glob`, `minimatch` and `tar` to resolve dependency advisories.
+
 ## [0.1.1] — 2026-11-23
 
 ### Added
@@ -242,6 +255,7 @@ The internal preview that this release builds on.
 - Protected paths, a command allow-list that rejects shell metacharacters, and a warning for invisible or bidi characters in commands.
 - Strict CSP, markdown rendered with `html:false` plus DOMPurify, and zod-validated webview messages.
 
-[Unreleased]: https://github.com/Minells/sovran/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Minells/sovran/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/Minells/sovran/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Minells/sovran/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Minells/sovran/releases/tag/v0.1.0

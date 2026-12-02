@@ -26,6 +26,7 @@ import {
 import type { McpStatus } from '../core/mcp/status';
 import type { GitApprovalDetail, McpToolHint } from '../core/ports';
 import {
+  BROWSER_CONNECTIONS,
   INTEGRATION_IDS,
   INTEGRATION_PROFILES,
   type ManagedIntegration,
@@ -600,6 +601,13 @@ export const webviewMessageSchema = z.discriminatedUnion('type', [
     profile: z.enum(INTEGRATION_PROFILES),
   }),
   z.object({ type: z.literal('installMcpIntegration'), integration: z.enum(INTEGRATION_IDS) }),
+  z.object({
+    type: z.literal('setMcpBrowserConnection'),
+    id: mcpId,
+    connection: z.enum(BROWSER_CONNECTIONS),
+    endpoint: z.string().max(1900).optional(),
+  }),
+  z.object({ type: z.literal('launchMcpDebugChrome'), id: mcpId }),
   /** The host confirms first: the server's stored token is deleted too. */
   z.object({ type: z.literal('deleteMcpServer'), id: mcpId }),
   z.object({ type: z.literal('setMcpServerEnabled'), id: mcpId, enabled: z.boolean() }),

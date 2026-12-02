@@ -375,6 +375,40 @@ describe('integration catalog host lifecycle', () => {
     });
     expect(JSON.stringify(servers())).not.toContain('ghp_catalog_fixture');
   });
+  it('persists managed browser settings through the controller and asks before connecting', async () => {
+    await controller.handle({ type: 'addMcpIntegration', integration: 'devtools', profile: 'isolated' });
+    const id = String(servers().at(-1)!.id);
+    await controller.handle({
+      type: 'setMcpBrowserConnection',
+      id,
+      connection: 'cdp',
+      endpoint: ' http://localhost:9333/ ',
+    });
+    expect(servers().at(-1)).toMatchObject({
+      id,
+      command: 'node',
+      enabled: false,
+      managed: {
+        id: 'devtools',
+        profile: 'isolated',
+        browserConnection: 'cdp',
+        browserUrl: 'http://localhost:9333',
+      },
+    });
+    expect(mcp.view().servers.find((server) => server.id === id)?.managed?.browserUrl).toBe(
+      'http://localhost:9333',
+    );
+    await mcp.setEnabled(id, true);
+    expect(servers().at(-1)?.enabled).toBe(false);
+    await mcp.setBrowserConnection(id, 'no-sandbox');
+    expect(servers().at(-1)?.managed).not.toHaveProperty('browserUrl');
+    expect(servers().at(-1)?.managed).toHaveProperty('browserConnection', 'no-sandbox');
+    h.warningAnswer = 'Connect';
+    await mcp.setEnabled(id, true);
+    await expect(mcp.setBrowserConnection(id, 'isolated')).rejects.toThrow(/Disconnect/);
+    h.trusted = false;
+    await expect(mcp.launchDebugChrome(id)).rejects.toThrow(/Trust/);
+  });
   it('requires native confirmation before converting managed settings to a custom server', async () => {
     await mcp.addIntegration('github', 'readonly');
     const added = mcpView().servers.find((s) => s.managed)!;
