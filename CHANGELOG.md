@@ -13,6 +13,10 @@ pre-releases and even minor versions are stable releases.
   Google Chrome remains the default. Install Firefox or WebKit from the Playwright server card on the extension host.
 - The Playwright settings explain how the chosen browser and the extension host affect trust in private certificate authorities.
 
+### Security
+
+- Update DOMPurify to 3.5.1 to address the advisories reported by the production dependency audit.
+
 ## [0.1.2] — 2026-12-02
 
 ### Added
