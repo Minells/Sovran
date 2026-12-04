@@ -409,6 +409,26 @@ describe('integration catalog host lifecycle', () => {
     h.trusted = false;
     await expect(mcp.launchDebugChrome(id)).rejects.toThrow(/Trust/);
   });
+  it('persists the selected Playwright browser and clears it when switching to CDP', async () => {
+    await controller.handle({ type: 'addMcpIntegration', integration: 'playwright', profile: 'isolated' });
+    const id = String(servers().at(-1)!.id);
+    await controller.handle({
+      type: 'setMcpBrowserConnection',
+      id,
+      connection: 'isolated',
+      browser: 'firefox',
+    });
+    expect(servers().at(-1)?.managed).toHaveProperty('browser', 'firefox');
+    expect(mcp.view().servers.find((server) => server.id === id)?.managed?.browser).toBe('firefox');
+    await controller.handle({
+      type: 'setMcpBrowserConnection',
+      id,
+      connection: 'cdp',
+      endpoint: 'http://localhost:9222',
+    });
+    expect(servers().at(-1)?.managed).not.toHaveProperty('browser');
+    expect(servers().at(-1)?.managed).toHaveProperty('cdpEndpoint', 'http://localhost:9222');
+  });
   it('requires native confirmation before converting managed settings to a custom server', async () => {
     await mcp.addIntegration('github', 'readonly');
     const added = mcpView().servers.find((s) => s.managed)!;

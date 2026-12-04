@@ -26,12 +26,15 @@ import {
   integrationProfileRequiresApproval,
   localCdpPort,
   normalizeCdpEndpoint,
+  PLAYWRIGHT_BROWSERS,
+  PLAYWRIGHT_BROWSER_NAMES,
   supportsBrowserConnection,
   type BrowserConnection,
   type IntegrationDefinition,
   type IntegrationProfile,
   type InstallationState,
   type ManagedIntegration,
+  type PlaywrightBrowser,
 } from '../../../src/core/mcp/catalog';
 import { integrationLegal, MCP_DATA_DISCLOSURE } from '../../../src/core/mcp/legal';
 import { sendsKeyInsecurely } from '../../../src/shared/endpoints';
@@ -198,27 +201,39 @@ const BROWSER_CONNECTION_LABELS: Record<BrowserConnection, string> = {
   'no-sandbox': 'Launch without sandbox',
   'auto-connect': 'Use running Chrome profile',
 };
+const BROWSER_TRUST_HELP =
+  'Certificate trust depends on the selected browser and how the extension host is configured.';
 
 function BrowserConnectionSettings({
   serverId,
   managed,
   currentEndpoint,
+  dependenciesReady,
   enabled,
   active,
 }: {
   serverId: string;
   managed: ManagedIntegration;
   currentEndpoint: string;
+  dependenciesReady: boolean;
   enabled: boolean;
   active: boolean;
 }) {
   const savedConnection = managed.browserConnection ?? 'isolated';
+  const savedBrowser = managed.browser ?? 'chrome';
   const [connection, setConnection] = useState(savedConnection);
+  const [browser, setBrowser] = useState(savedBrowser);
   const [endpoint, setEndpoint] = useState(currentEndpoint);
   const [error, setError] = useState('');
   const fieldId = useId();
+  const browserId = useId();
   const endpointInput = useRef<HTMLInputElement>(null);
-  const dirty = connection !== savedConnection || (connection === 'cdp' && endpoint !== currentEndpoint);
+  const showBrowser =
+    managed.id === 'playwright' && (connection === 'isolated' || connection === 'no-sandbox');
+  const dirty =
+    connection !== savedConnection ||
+    (connection === 'cdp' && endpoint !== currentEndpoint) ||
+    (showBrowser && browser !== savedBrowser);
   const localPort = localCdpPort(currentEndpoint);
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -232,6 +247,7 @@ function BrowserConnectionSettings({
         id: serverId,
         connection,
         ...(normalized ? { endpoint: normalized } : {}),
+        ...(showBrowser && browser !== 'chrome' ? { browser } : {}),
       });
     } catch (problem) {
       setError((problem as Error).message);
@@ -252,15 +268,48 @@ function BrowserConnectionSettings({
             setError('');
           }}
         >
-          {BROWSER_CONNECTIONS.filter((mode) => mode !== 'auto-connect' || managed.id === 'devtools').map(
-            (mode) => (
-              <option key={mode} value={mode}>
-                {BROWSER_CONNECTION_LABELS[mode]}
-              </option>
-            ),
-          )}
+          {BROWSER_CONNECTIONS.filter(
+            (mode) =>
+              (mode !== 'auto-connect' || managed.id === 'devtools') &&
+              (mode !== 'no-sandbox' || browser === 'chrome'),
+          ).map((mode) => (
+            <option key={mode} value={mode}>
+              {mode === 'isolated' && browser !== 'chrome'
+                ? 'Isolated browser (default)'
+                : BROWSER_CONNECTION_LABELS[mode]}
+            </option>
+          ))}
         </select>
       </label>
+      {showBrowser ? (
+        <div className="sv-field">
+          <label htmlFor={browserId} title={BROWSER_TRUST_HELP}>
+            Browser
+          </label>
+          <select
+            id={browserId}
+            name="browser"
+            aria-describedby={`${browserId}-help`}
+            value={browser}
+            disabled={enabled}
+            onChange={(event) => {
+              const next = event.target.value as PlaywrightBrowser;
+              setBrowser(next);
+              if (next !== 'chrome' && connection === 'no-sandbox') setConnection('isolated');
+            }}
+          >
+            {PLAYWRIGHT_BROWSERS.map((value) => (
+              <option key={value} value={value}>
+                {PLAYWRIGHT_BROWSER_NAMES[value]}
+                {value === 'chrome' ? ' (default)' : ''}
+              </option>
+            ))}
+          </select>
+          <p id={`${browserId}-help`} className="sv-field__help">
+            {BROWSER_TRUST_HELP}
+          </p>
+        </div>
+      ) : null}
       {connection === 'cdp' ? (
         <div className="sv-field">
           <label htmlFor={fieldId} className="sv-field">
@@ -306,10 +355,19 @@ function BrowserConnectionSettings({
         </p>
       ) : null}
       {enabled ? (
-        <p className="sv-field__help">Disconnect before changing how Chrome connects.</p>
+        <p className="sv-field__help">Disconnect before changing browser settings.</p>
       ) : (
         <div className="sv-approval__actions">
           {dirty ? <Button type="submit">Save browser settings</Button> : null}
+          {showBrowser && browser !== 'chrome' && !dirty && dependenciesReady ? (
+            <Button
+              type="button"
+              disabled={!active}
+              onClick={() => post({ type: 'installMcpPlaywrightBrowser', id: serverId })}
+            >
+              Install {PLAYWRIGHT_BROWSER_NAMES[browser]}
+            </Button>
+          ) : null}
           {connection === 'cdp' && !dirty && localPort ? (
             <Button
               type="button"
@@ -392,10 +450,11 @@ function ServerCard({
       ) : null}
       {managed && supportsBrowserConnection(managed) ? (
         <BrowserConnectionSettings
-          key={`${managed.browserConnection ?? 'isolated'}:${currentEndpoint}`}
+          key={`${managed.browserConnection ?? 'isolated'}:${currentEndpoint}:${managed.browser ?? 'chrome'}`}
           serverId={s.id}
           managed={managed}
           currentEndpoint={currentEndpoint}
+          dependenciesReady={!needsInstall}
           enabled={s.enabled}
           active={active}
         />

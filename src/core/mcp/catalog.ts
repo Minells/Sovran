@@ -30,6 +30,15 @@ export type IntegrationProfile = (typeof INTEGRATION_PROFILES)[number];
 export const BROWSER_CONNECTIONS = ['isolated', 'cdp', 'no-sandbox', 'auto-connect'] as const;
 export type BrowserConnection = (typeof BROWSER_CONNECTIONS)[number];
 export const DEFAULT_CDP_ENDPOINT = 'http://127.0.0.1:9222';
+export const PLAYWRIGHT_DOWNLOADABLE_BROWSERS = ['firefox', 'webkit'] as const;
+export const PLAYWRIGHT_BROWSERS = ['chrome', ...PLAYWRIGHT_DOWNLOADABLE_BROWSERS] as const;
+export type PlaywrightBrowser = (typeof PLAYWRIGHT_BROWSERS)[number];
+export type DownloadablePlaywrightBrowser = (typeof PLAYWRIGHT_DOWNLOADABLE_BROWSERS)[number];
+export const PLAYWRIGHT_BROWSER_NAMES: Record<PlaywrightBrowser, string> = {
+  chrome: 'Google Chrome',
+  firefox: 'Firefox',
+  webkit: 'WebKit',
+};
 
 export interface ManagedIntegration {
   id: IntegrationId;
@@ -37,6 +46,7 @@ export interface ManagedIntegration {
   version: string;
   browserProfile?: string;
   browserConnection?: BrowserConnection;
+  browser?: PlaywrightBrowser;
   cdpEndpoint?: string;
   browserUrl?: string;
   instanceUrl?: string;
@@ -110,7 +120,8 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
     package: '@playwright/mcp',
     entry: 'node_modules/@playwright/mcp/cli.js',
     documentation: 'https://github.com/microsoft/playwright-mcp',
-    requirements: 'Node.js 20+ with npm. Launching locally requires Google Chrome on the extension host.',
+    requirements:
+      'Node.js 20+ with npm. Use Google Chrome or install Firefox or WebKit on the extension host.',
     security: 'Browser tools can reach sites and services available to the extension host.',
     defaultProfile: 'isolated',
     profiles: ['isolated', 'extension'],
@@ -232,6 +243,16 @@ export function supportsBrowserConnection(managed: ManagedIntegration): boolean 
   return managed.profile === 'isolated' && (managed.id === 'playwright' || managed.id === 'devtools');
 }
 
+export function playwrightBrowser(managed: ManagedIntegration): PlaywrightBrowser | undefined {
+  if (
+    managed.id === 'playwright' &&
+    managed.profile === 'isolated' &&
+    managed.browserConnection !== 'cdp' &&
+    managed.browserConnection !== 'auto-connect'
+  )
+    return managed.browser ?? 'chrome';
+}
+
 export function normalizeCdpEndpoint(value: string): string {
   try {
     if (value.includes('@')) throw new Error();
@@ -278,9 +299,15 @@ function browserConnectionArguments(managed: ManagedIntegration): string[] {
   if (endpoint) return [id === 'playwright' ? '--cdp-endpoint' : '--browserUrl', endpoint];
   if (browserConnection === 'auto-connect') return ['--autoConnect'];
   const noSandbox = browserConnection === 'no-sandbox';
-  return id === 'playwright'
-    ? ['--isolated', '--browser', 'chrome', noSandbox ? '--no-sandbox' : '--sandbox']
-    : ['--isolated', ...(noSandbox ? ['--chromeArg=--no-sandbox'] : [])];
+  const browser = playwrightBrowser(managed);
+  if (browser)
+    return [
+      '--isolated',
+      '--browser',
+      browser,
+      ...(browser === 'chrome' ? [noSandbox ? '--no-sandbox' : '--sandbox'] : []),
+    ];
+  return ['--isolated', ...(noSandbox ? ['--chromeArg=--no-sandbox'] : [])];
 }
 
 export function integrationArguments(managed: ManagedIntegration): string[] {
@@ -299,6 +326,10 @@ export function integrationArguments(managed: ManagedIntegration): string[] {
   }
   if (managed.executable !== undefined)
     throw new Error('This integration does not use an external executable.');
+  if (managed.browser !== undefined && !playwrightBrowser(managed))
+    throw new Error('Browser selection is only available for local Playwright sessions.');
+  if (managed.browserConnection === 'no-sandbox' && managed.browser && managed.browser !== 'chrome')
+    throw new Error('Launch without sandbox is only available for Chrome.');
   if (item.remote?.configurableEndpoint) {
     if (!managed.endpoint || normalizeIntegrationUrl(managed.endpoint) !== managed.endpoint)
       throw new Error('Enter the full Streamable HTTP MCP endpoint URL.');

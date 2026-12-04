@@ -85,7 +85,7 @@ task. The code and context you attach are sent **only to the provider you choose
 and install it:
 
 ```bash
-code --install-extension sovran-0.1.1.vsix
+code --install-extension sovran-1.1.3.vsix
 ```
 
 Or use **Extensions → … → Install from VSIX…**. Each release lists the file's SHA-256 so you can check the download.
