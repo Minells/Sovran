@@ -2747,6 +2747,49 @@ describe('MCP servers', () => {
     expect(card.getByRole('combobox', { name: 'Browser connection mode' })).toBeDisabled();
   });
 
+  it('saves a Playwright browser before offering to install it', async () => {
+    const playwright: McpServerView = {
+      ...jira,
+      id: 'playwright-mcp',
+      name: 'Playwright MCP',
+      enabled: false,
+      status: 'disabled',
+      auth: { type: 'none' },
+      managed: { id: 'playwright', profile: 'isolated', version: '0.0.84', browserConnection: 'no-sandbox' },
+    };
+    const catalog = { host: 'Local', entries: [{ id: 'playwright', status: 'ready' }] } as const;
+    const mcp = {
+      active: true,
+      servers: [playwright],
+      catalog: { ...catalog, entries: [...catalog.entries] },
+    };
+    await open([playwright], { mcp });
+    const card = within(screen.getByRole('region', { name: 'Playwright MCP' }));
+    const browser = card.getByRole('combobox', { name: 'Browser' });
+    const mode = card.getByRole('combobox', { name: 'Browser connection mode' });
+    expect(browser).toHaveValue('chrome');
+    expect(browser).toHaveAccessibleDescription(/Certificate trust/);
+    await userEvent.selectOptions(browser, 'firefox');
+    expect(mode).toHaveValue('isolated');
+    expect(card.queryByRole('button', { name: 'Install Firefox' })).not.toBeInTheDocument();
+    await userEvent.click(card.getByRole('button', { name: 'Save browser settings' }));
+    expect(sent).toContainEqual({
+      type: 'setMcpBrowserConnection',
+      id: playwright.id,
+      connection: 'isolated',
+      browser: 'firefox',
+    });
+    const saved: McpServerView = {
+      ...playwright,
+      managed: { ...playwright.managed!, browserConnection: 'isolated', browser: 'firefox' },
+    };
+    host({ type: 'patch', patch: { mcp: { ...mcp, servers: [saved] } } });
+    await userEvent.click(card.getByRole('button', { name: 'Install Firefox' }));
+    expect(sent).toContainEqual({ type: 'installMcpPlaywrightBrowser', id: playwright.id });
+    await userEvent.selectOptions(card.getByRole('combobox', { name: 'Browser connection mode' }), 'cdp');
+    expect(card.queryByRole('combobox', { name: 'Browser' })).not.toBeInTheDocument();
+  });
+
   it('keeps custom local commands and field validation available', async () => {
     await open([]);
     await clickButton(/^Custom MCP Server$/);

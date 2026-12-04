@@ -5,6 +5,14 @@ pre-releases and even minor versions are stable releases.
 
 ## [Unreleased]
 
+## [1.1.3] — 2026-12-04
+
+### Added
+
+- Choose Google Chrome, Firefox or WebKit for isolated Playwright MCP sessions in **Settings → Tools**.
+  Google Chrome remains the default. Install Firefox or WebKit from the Playwright server card on the extension host.
+- The Playwright settings explain how the chosen browser and the extension host affect trust in private certificate authorities.
+
 ## [0.1.2] — 2026-12-02
 
 ### Added
@@ -255,7 +263,8 @@ The internal preview that this release builds on.
 - Protected paths, a command allow-list that rejects shell metacharacters, and a warning for invisible or bidi characters in commands.
 - Strict CSP, markdown rendered with `html:false` plus DOMPurify, and zod-validated webview messages.
 
-[Unreleased]: https://github.com/Minells/sovran/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/Minells/sovran/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/Minells/sovran/compare/v0.1.2...v1.1.3
 [0.1.2]: https://github.com/Minells/sovran/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Minells/sovran/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Minells/sovran/releases/tag/v0.1.0

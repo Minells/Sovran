@@ -128,6 +128,12 @@ describe('optional integration catalog contracts', () => {
     const devtools = { id: 'devtools', profile: 'isolated', version: '1.12.0' } as const;
     const endpoint = 'http://127.0.0.1:9222';
     expect(integrationArguments(playwright)).toContain('--sandbox');
+    expect(integrationArguments(playwright).slice(0, 4)).toEqual([
+      '--isolated',
+      '--browser',
+      'chrome',
+      '--sandbox',
+    ]);
     expect(integrationArguments(devtools)).toContain('--isolated');
     expect(integrationArguments({ ...playwright, browserConnection: 'no-sandbox' })).toContain(
       '--no-sandbox',
@@ -160,6 +166,26 @@ describe('optional integration catalog contracts', () => {
       expect(() => normalizeCdpEndpoint(invalid)).toThrow(/debugging origin/);
   });
 
+  it('round-trips Playwright browser selection and rejects it for incompatible modes', () => {
+    const managed = { id: 'playwright', profile: 'isolated', version: '0.0.84', browser: 'firefox' } as const;
+    const entry = { id: 'browser', command: 'node', managed };
+    const [saved] = parseMcpServers([entry]).servers;
+    expect(toEntry(saved!).managed).toEqual(managed);
+    expect(parseMcpServers([{ ...entry, managed: { ...managed, browser: 'chromium' } }]).servers).toEqual([]);
+    expect(() =>
+      integrationArguments({ ...managed, profile: 'extension', browserProfile: 'Default' }),
+    ).toThrow(/local Playwright/);
+    expect(() =>
+      integrationArguments({ ...managed, browserConnection: 'cdp', cdpEndpoint: 'http://localhost:9222' }),
+    ).toThrow(/local Playwright/);
+    expect(() => integrationArguments({ ...managed, id: 'devtools', version: '1.12.0' })).toThrow(
+      /local Playwright/,
+    );
+    expect(() => integrationArguments({ ...managed, browserConnection: 'no-sandbox' })).toThrow(
+      /available for Chrome/,
+    );
+  });
+
   it('keeps GitHub collaboration headers compatible and constrains the new developer profile', () => {
     const managed = { id: 'github', profile: 'developer', version: 'hosted-v1' } as const;
     expect(integrationHeaders('collaboration')['X-MCP-Tools']).toBe(
@@ -187,6 +213,7 @@ async function fixture(
     options.beforeSpawn?.();
     if (args[0] === '--version') return result('v22.23.4\n');
     if (failed) return { ...result(), exitCode: 1 };
+    if (args[0] === '-e' || args[1] === 'install-browser') return result();
     const item = options.cwd.includes('playwright-') ? integration('playwright') : integration('devtools');
     const packageDir = path.join(options.cwd, 'node_modules', item.package!);
     await fs.mkdir(path.dirname(path.join(options.cwd, item.entry!)), { recursive: true });
@@ -405,6 +432,33 @@ describe('managed package installation lifecycle', () => {
     expect(f.manager.states()).toContainEqual({ id: 'playwright', status: 'ready' });
     expect((await fs.readdir(f.storage)).some((name) => name.includes('.installing-'))).toBe(false);
   });
+  it.each(['firefox', 'webkit'] as const)(
+    'installs and launches Playwright %s without Chrome',
+    async (browser) => {
+      const chrome = vi.fn(async () => undefined);
+      const f = await fixture(chrome);
+      const signal = new AbortController().signal;
+      await f.manager.install('playwright', signal);
+      const config = fromEntry({
+        id: 'browser',
+        command: 'node',
+        managed: { id: 'playwright', version: '0.0.84', profile: 'isolated', browser },
+      });
+      f.fail(true);
+      await expect(f.manager.launch(config)).rejects.toThrow(/install it from the server card/);
+      await expect(f.manager.installPlaywrightBrowser(browser, signal)).rejects.toThrow(/Could not install/);
+      f.fail(false);
+      await f.manager.installPlaywrightBrowser(browser, signal);
+      const launch = await f.manager.launch(config);
+      const install = f.run.mock.calls.find((call) => call[1].includes('install-browser'))!;
+      expect(install[1]).toEqual([launch.args?.[0], 'install-browser', browser]);
+      expect(install[2].inheritEnv).toContain('NODE_EXTRA_CA_CERTS');
+      expect(launch.args?.slice(1, 4)).toEqual(['--isolated', '--browser', browser]);
+      for (const flag of ['--executable-path', '--sandbox', '--no-sandbox', '--ignore-https-errors'])
+        expect(launch.args).not.toContain(flag);
+      expect(chrome).not.toHaveBeenCalled();
+    },
+  );
   it('reaches CDP from a remote host without a Chrome installation or local launch flags', async () => {
     const browser = vi.fn(async () => undefined);
     const f = await fixture(browser, true);

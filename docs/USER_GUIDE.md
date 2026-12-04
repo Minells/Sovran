@@ -633,9 +633,10 @@ also save `third-party-inventory.json` and `THIRD_PARTY_NOTICES.txt` in their ve
 storage. Reinstall an existing browser integration to generate these inventories. Bundled dependency declarations and
 notices are preserved when supplied upstream; their presence is not a blanket legal clearance.
 
-For the browser integrations, Node/npm and Chrome must exist on the **extension host**, which can be a Remote SSH/WSL/container machine. Missing
-components produce instructions. There is no automatic bridge to your desktop browser. Managed profile limits remain
-in force even if an individual tool is set to Allow. To use other launch settings, edit explicitly as a custom server.
+For the browser integrations, install Node/npm and the selected browser on the **extension host**, which can be a
+Remote SSH/WSL/container machine. Missing components produce instructions. There is no automatic bridge to your desktop
+browser. Managed profile limits remain in force even if an individual tool is set to Allow. For other launch settings,
+edit explicitly as a custom server.
 Browser integrations have wider network/session access than `web_fetch` and can initiate downloads. Playwright output
 is separate from chats in extension global storage (`mcp/artifacts`), with a 20 MiB eviction threshold, not a hard quota.
 Deleting a chat does not remove browser output. The managed tool surface excludes screenshots-to-model, arbitrary code
@@ -647,7 +648,9 @@ Open **Settings → Tools → MCP integrations**, configure Playwright or Chrome
 then select a **Browser connection mode** on its server card. Save the browser settings, install the MCP
 dependencies if needed, and select **Connect**. Disconnect the server to change the mode again.
 
-- **Isolated sandbox (default)** starts a separate sandboxed Chrome session on the extension host.
+- **Isolated sandbox (default)** starts a separate sandboxed Google Chrome session on the extension host.
+  Playwright also offers Firefox and WebKit in the **Browser** menu. Save your choice, then use **Install Firefox**
+  or **Install WebKit** if the browser is missing. Certificate trust depends on the browser and the host configuration.
 - **Connect via debugging port** uses the CDP origin you enter, such as `http://127.0.0.1:9222`.
   The endpoint must be reachable from the extension host. For remote VS Code workspaces, loopback refers
   to the remote host. Forward the port to that host's loopback interface or use a secure HTTPS origin.

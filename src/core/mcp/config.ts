@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import {
   BROWSER_CONNECTIONS,
+  PLAYWRIGHT_BROWSERS,
   integration,
   MANAGED_INTEGRATION_IDS,
   integrationMigrationProblem,
@@ -121,6 +122,7 @@ export const mcpServerEntrySchema = z
           .regex(/^[a-zA-Z0-9 _-]{1,80}$/)
           .optional(),
         browserConnection: z.enum(BROWSER_CONNECTIONS).optional(),
+        browser: z.enum(PLAYWRIGHT_BROWSERS).optional(),
         cdpEndpoint: z.string().trim().max(1900).optional(),
         browserUrl: z.string().trim().max(1900).optional(),
         instanceUrl: mcpHttpUrl.optional(),

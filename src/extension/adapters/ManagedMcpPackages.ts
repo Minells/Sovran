@@ -14,9 +14,12 @@ import {
   integrationEndpoint,
   integrationConnection,
   localCdpPort,
+  playwrightBrowser,
+  PLAYWRIGHT_BROWSER_NAMES,
   supportedNode,
   INTEGRATIONS,
   type IntegrationId,
+  type DownloadablePlaywrightBrowser,
   type InstallationState,
   type ManagedIntegration,
 } from '../../core/mcp/catalog';
@@ -235,6 +238,67 @@ export class ManagedMcpPackages {
       this.options.changed();
     }
   }
+
+  async installPlaywrightBrowser(browser: DownloadablePlaywrightBrowser, signal: AbortSignal): Promise<void> {
+    if (this.installing) throw new Error('Another integration installation is running.');
+    this.options.authorize();
+    const abort = new AbortController();
+    this.installing = abort;
+    const combined = AbortSignal.any([signal, abort.signal]);
+    const name = PLAYWRIGHT_BROWSER_NAMES[browser];
+    try {
+      const { record, entry, directory } = await this.installed('playwright');
+      combined.throwIfAborted();
+      await this.nodeVersion(record.node, directory, combined, 'playwright');
+      const result = await (this.options.run ?? runFileProcess)(
+        record.node,
+        [entry, 'install-browser', browser],
+        {
+          cwd: directory,
+          timeoutMs: 300_000,
+          maxOutputChars: 4000,
+          signal: combined,
+          disallowedExecutableRoots: this.options.roots(),
+          inheritEnv: MCP_INHERITED_ENV,
+          beforeSpawn: this.options.authorize,
+        },
+      );
+      if (result.cancelled || combined.aborted) throw new Error(`${name} installation cancelled.`);
+      if (result.exitCode !== 0 || result.timedOut)
+        throw new Error(
+          `Could not install ${name}. Check the extension host’s network, proxy and certificate trust, then try again.`,
+        );
+    } finally {
+      this.installing = undefined;
+    }
+  }
+
+  private async requirePlaywrightBrowser(
+    installed: Awaited<ReturnType<ManagedMcpPackages['installed']>>,
+    browser: DownloadablePlaywrightBrowser,
+  ): Promise<void> {
+    // Resolve the executable using the same pinned Playwright package and cache settings as MCP.
+    const check = 'require("node:fs").accessSync(require(process.argv[1])[process.argv[2]].executablePath())';
+    const core = path.join(installed.directory, 'node_modules', 'playwright-core');
+    const result = await (this.options.run ?? runFileProcess)(
+      installed.record.node,
+      ['-e', check, core, browser],
+      {
+        cwd: installed.directory,
+        timeoutMs: 10_000,
+        maxOutputChars: 1000,
+        signal: new AbortController().signal,
+        disallowedExecutableRoots: this.options.roots(),
+        inheritEnv: MCP_INHERITED_ENV,
+        beforeSpawn: this.options.authorize,
+      },
+    );
+    if (result.exitCode !== 0 || result.timedOut)
+      throw new Error(
+        `Playwright cannot find ${PLAYWRIGHT_BROWSER_NAMES[browser]} on the extension host. Disconnect, install it from the server card, then connect again.`,
+      );
+  }
+
   async launch(server: McpServerConfig): Promise<McpServerConfig> {
     const managed = server.managed;
     if (!managed) return server;
@@ -292,11 +356,14 @@ export class ManagedMcpPackages {
       managed.id,
     );
     const endpoint = browserCdpEndpoint(managed);
+    const playwright = playwrightBrowser(managed);
     if (endpoint) {
       if (!(await cdpReady(endpoint)))
         throw new Error(
           `Chrome debugging is unavailable at ${endpoint} from the extension host. Start Chrome with remote debugging and select Try again.`,
         );
+    } else if (playwright && playwright !== 'chrome') {
+      await this.requirePlaywrightBrowser(installed, playwright);
     } else if (managed.browserConnection !== 'auto-connect') {
       const browser = await this.chrome();
       if (managed.profile !== 'extension') args.push('--executable-path', browser);

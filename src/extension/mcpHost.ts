@@ -20,11 +20,14 @@ import {
   normalizeCdpEndpoint,
   normalizeIntegrationUrl,
   integrationMigrationProblem,
+  playwrightBrowser,
+  PLAYWRIGHT_BROWSER_NAMES,
   supportsBrowserConnection,
   type BrowserConnection,
   type ManagedIntegration,
   type IntegrationId,
   type IntegrationProfile,
+  type PlaywrightBrowser,
 } from '../core/mcp/catalog';
 import {
   connectionKey,
@@ -436,6 +439,9 @@ export class McpHost implements vscode.Disposable {
       return `Connects to Chrome at ${endpoint}. The server can access open tabs and signed-in accounts.`;
     if (managed.browserConnection === 'auto-connect')
       return 'Connects to your running Chrome profile after you allow debugging in Chrome. The server can access open tabs and signed-in accounts.';
+    const browser = playwrightBrowser(managed);
+    if (browser && browser !== 'chrome')
+      return `Launches a separate ${PLAYWRIGHT_BROWSER_NAMES[browser]} session.`;
     if (managed.browserConnection === 'no-sandbox')
       return 'Launches a separate Chrome session with Chrome’s process sandbox disabled.';
     return 'Launches a separate Chrome session with Chrome’s process sandbox enabled.';
@@ -445,6 +451,7 @@ export class McpHost implements vscode.Disposable {
     id: string,
     browserConnection: BrowserConnection,
     endpoint?: string,
+    browser?: PlaywrightBrowser,
   ): Promise<void> {
     await this.mutate((servers) => {
       const current = servers.find((server) => server.id === id);
@@ -453,6 +460,7 @@ export class McpHost implements vscode.Disposable {
       if (current.enabled) throw new Error('Disconnect the MCP server to change its browser connection.');
       const { id: integrationId, profile, version } = current.managed;
       const managed: ManagedIntegration = { id: integrationId, profile, version, browserConnection };
+      if (browser !== undefined) managed.browser = browser;
       if (browserConnection === 'cdp') {
         const url = normalizeCdpEndpoint(endpoint ?? '');
         if (integrationId === 'playwright') managed.cdpEndpoint = url;
@@ -681,14 +689,49 @@ export class McpHost implements vscode.Disposable {
       'Install',
     );
     if (choice !== 'Install') return;
+    await this.withInstallProgress(`Installing ${item.name}`, (signal) => this.packages!.install(id, signal));
+  }
+
+  async installPlaywrightBrowser(id: string): Promise<void> {
+    this.requireTrust();
+    const packages = this.packages;
+    if (!packages) throw new Error('Managed installations are unavailable in this host.');
+    const selected = this.servers.find((server) => server.id === id);
+    const browser = selected?.managed && playwrightBrowser(selected.managed);
+    if (!selected || !browser || browser === 'chrome')
+      throw new Error('Save Firefox or WebKit in the Playwright browser settings before installing it.');
+    if (selected.enabled) throw new Error('Disconnect this Playwright server before installing the browser.');
+    const name = PLAYWRIGHT_BROWSER_NAMES[browser];
+    const choice = await vscode.window.showWarningMessage(
+      `Install ${name} for Playwright?`,
+      {
+        modal: true,
+        detail: `Downloads the browser required by the managed Playwright version to the Playwright cache on ${this.deps.managed?.host}.`,
+      },
+      'Install',
+    );
+    if (choice !== 'Install') return;
+    const current = this.servers.find((server) => server.id === id);
+    if (!current || current.enabled || connectionKey(current) !== connectionKey(selected))
+      throw new Error('The server changed while awaiting confirmation. Install again from its server card.');
+    await this.withInstallProgress(`Installing ${name} for Playwright`, (signal) =>
+      packages.installPlaywrightBrowser(browser, signal),
+    );
+    this.deps.notify('info', `${name} is ready for Playwright. Select Connect to use it.`);
+  }
+
+  private async withInstallProgress(
+    title: string,
+    install: (signal: AbortSignal) => Promise<void>,
+  ): Promise<void> {
     this.requireTrust();
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Installing ${item.name}`, cancellable: true },
+      { location: vscode.ProgressLocation.Notification, title, cancellable: true },
       async (_progress, cancellation) => {
         const abort = new AbortController();
         const listener = cancellation.onCancellationRequested(() => abort.abort());
         try {
-          await this.packages!.install(id, abort.signal);
+          await install(abort.signal);
         } finally {
           listener.dispose();
         }
