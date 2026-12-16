@@ -148,6 +148,8 @@ interface RunState {
   retries: number;
   /** Failed calls by name and canonical arguments. */
   failures: Map<string, number>;
+  /** Calls in a row that never ran, by tool name. */
+  refusals: Map<string, number>;
 }
 
 /** The step a provider error ended. */
@@ -173,7 +175,15 @@ interface TurnResult {
   promptTokens?: number;
 }
 
+/** The name of a prompted tool call that could not be parsed; its arguments carry the parse error. */
+const INVALID_CALL = '__invalid__';
 const LOOP_GUARD_LIMIT = 3;
+/**
+ * Calls to one tool in a row that never ran (malformed, unknown, or refused by the policy) before the run stops: a
+ * model that varies its arguments slightly escapes LOOP_GUARD_LIMIT. Results of calls that ran, such as a failing
+ * command, and the user's rejections never count.
+ */
+const REFUSAL_GUARD_LIMIT = 5;
 /** Read-only calls of one reply that run at the same time (searches spawn processes; keep the machine responsive). */
 const MAX_PARALLEL_READS = 4;
 
@@ -232,6 +242,8 @@ export class AgentRunner {
    * fixed ratio, so the units offered do not change in the middle of a run.
    */
   private charsPerToken = CHARS_PER_TOKEN;
+  /** Results of calls that never ran: malformed, unknown, or refused before dispatch (see REFUSAL_GUARD_LIMIT). */
+  private readonly refused = new WeakSet<ToolMessage>();
 
   constructor(private readonly deps: AgentDeps) {
     this.newId = deps.newId ?? (() => randomUUID());
@@ -248,6 +260,7 @@ export class AgentRunner {
       compacted: false,
       retries: 0,
       failures: new Map(),
+      refusals: new Map(),
     };
     let iteration = 0;
 
@@ -373,7 +386,7 @@ export class AgentRunner {
       o.emit({ type: 'message_committed', message: { ...assistant } });
       if (turn.calls.length === 0) return { reason: 'completed' };
 
-      const stopped = await this.runCalls(o, turn.calls, built.offered, built.loadable, state.failures);
+      const stopped = await this.runCalls(o, turn.calls, built.offered, built.loadable, state);
       if (stopped) return stopped;
     }
 
@@ -520,7 +533,7 @@ export class AgentRunner {
     calls: readonly ToolCall[],
     offered: ReadonlyMap<string, AnyTool>,
     loadable: readonly LoadableUnit[],
-    failures: Map<string, number>,
+    { failures, refusals }: Pick<RunState, 'failures' | 'refusals'>,
   ): Promise<RunOutcome | undefined> {
     for (let i = 0; i < calls.length; ) {
       if (o.signal.aborted) {
@@ -555,6 +568,19 @@ export class AgentRunner {
           }
         } else {
           failures.delete(signature);
+        }
+        if (this.refused.has(result)) {
+          const count = (refusals.get(call.name) ?? 0) + 1;
+          refusals.set(call.name, count);
+          if (count >= REFUSAL_GUARD_LIMIT) {
+            const what = call.name === INVALID_CALL ? 'tool calls' : `calls to ${call.name}`;
+            const message = `Stopped: ${count} ${what} in a row could not run (malformed, unknown or refused by the policy).`;
+            o.emit({ type: 'notice', level: 'warning', message });
+            this.cancelRemaining(o, calls.slice(index + 1));
+            return { reason: 'error', error: { kind: 'loop_guard', message } };
+          }
+        } else {
+          refusals.delete(call.name);
         }
       }
       i += results.length;
@@ -892,7 +918,7 @@ export class AgentRunner {
             ? { id: `call_${this.newId()}`, name: parsed.name, arguments: parsed.argumentsJson }
             : {
                 id: `call_${this.newId()}`,
-                name: '__invalid__',
+                name: INVALID_CALL,
                 arguments: JSON.stringify({ error: parsed.error }),
               },
         );
@@ -977,24 +1003,29 @@ export class AgentRunner {
       createdAt: this.now(),
       ...extra,
     });
+    const refuse: ToolResultFactory = (status, content, extra) => {
+      const message = result(status, content, extra);
+      this.refused.add(message);
+      return message;
+    };
 
-    if (call.name === '__invalid__') {
+    if (call.name === INVALID_CALL) {
       const parsed = parseJsonLenient(call.arguments);
       const msg = parsed.ok ? String((parsed.value as { error?: unknown }).error) : 'Invalid tool call.';
-      return result('error', msg);
+      return refuse('error', msg);
     }
     // Offered only while something is deferred; otherwise the name is unknown like any other.
-    if (call.name === LOAD_TOOLS && loadable.length) return this.loadTools(call, o, loadable, result);
+    if (call.name === LOAD_TOOLS && loadable.length) return this.loadTools(call, o, loadable, result, refuse);
     const tool = this.deps.registry.get(call.name);
     if (!tool) {
       const names = [...offered.keys(), ...(loadable.length ? [LOAD_TOOLS] : [])].join(', ');
       const more = loadable.length
         ? ` More tools load with ${LOAD_TOOLS}: ${loadable.map((unit) => unit.id).join(', ')}.`
         : '';
-      return result('error', `Unknown tool "${call.name}". Available tools: ${names}.${more}`);
+      return refuse('error', `Unknown tool "${call.name}". Available tools: ${names}.${more}`);
     }
     if (o.mode === 'plan' && tool.risk !== 'read') {
-      return result(
+      return refuse(
         'denied',
         `${tool.name} is not available in Plan mode (read-only). Describe the change in your plan instead.`,
       );
@@ -1014,7 +1045,7 @@ export class AgentRunner {
     }
 
     if (offered.get(call.name) !== tool) {
-      return result(
+      return refuse(
         'denied',
         `${call.name} was not offered in this model request, or its definition changed. Request the current tools before retrying.`,
       );
@@ -1026,18 +1057,18 @@ export class AgentRunner {
         workspaceTrusted: this.deps.workspace.isTrusted(),
       });
     const unavailableReason = unavailable();
-    if (unavailableReason) return result('denied', unavailableReason);
+    if (unavailableReason) return refuse('denied', unavailableReason);
     if (o.signal.aborted) return result('cancelled', 'Cancelled by the user.');
 
     const parsedJson = parseJsonLenient(call.arguments);
     if (!parsedJson.ok)
-      return result('error', `Arguments for ${tool.name} are not valid JSON: ${parsedJson.error}`);
+      return refuse('error', `Arguments for ${tool.name} are not valid JSON: ${parsedJson.error}`);
     const parsed = tool.schema.safeParse(parsedJson.value);
     if (!parsed.success) {
       const issues = parsed.error.issues
         .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
         .join('; ');
-      return result('error', `Invalid arguments for ${tool.name}: ${issues}`);
+      return refuse('error', `Invalid arguments for ${tool.name}: ${issues}`);
     }
     const args = parsed.data;
     const label = safeLabel(() => tool.label(args), call.name);
@@ -1056,12 +1087,13 @@ export class AgentRunner {
     try {
       prepared = tool.prepare ? await tool.prepare(args, ctx) : { paths: [] };
     } catch (e) {
-      return result('error', describeToolFailure(e), { summary: label });
+      // Preparing checks the call against the workspace (an edit whose search text is not in the file, a bad cwd).
+      return refuse('error', describeToolFailure(e), { summary: label });
     }
 
     if (o.signal.aborted) return result('cancelled', 'Cancelled by the user.', { summary: label });
     const preparedUnavailable = unavailable();
-    if (preparedUnavailable) return result('denied', preparedUnavailable, { summary: label });
+    if (preparedUnavailable) return refuse('denied', preparedUnavailable, { summary: label });
 
     const evaluate = (policy = o.policy?.() ?? o.settings.policy) => {
       const mcp = tool.mcpPolicy?.() ?? prepared.mcp;
@@ -1091,7 +1123,7 @@ export class AgentRunner {
       return decision;
     };
     const decision = evaluate();
-    if (decision.action === 'deny') return result('denied', decision.reason, { summary: label });
+    if (decision.action === 'deny') return refuse('denied', decision.reason, { summary: label });
     // Changes made without a human decision are labelled, so the transcript shows what ran unattended.
     let approvedReason: string | undefined;
 
@@ -1216,11 +1248,12 @@ export class AgentRunner {
     o: RunOptions,
     loadable: readonly LoadableUnit[],
     result: ToolResultFactory,
+    refuse: ToolResultFactory,
   ): ToolMessage {
     const parsed = parseJsonLenient(call.arguments);
-    if (!parsed.ok) return result('error', `Arguments for ${LOAD_TOOLS} are not valid JSON: ${parsed.error}`);
+    if (!parsed.ok) return refuse('error', `Arguments for ${LOAD_TOOLS} are not valid JSON: ${parsed.error}`);
     const request = resolveLoadRequest(parsed.value, loadable);
-    if (!request.ok) return result('error', request.error);
+    if (!request.ok) return refuse('error', request.error);
     const added = this.loadUnits(o, request.units, 'model');
     const names = loadable
       .filter((unit) => request.units.includes(unit.id))

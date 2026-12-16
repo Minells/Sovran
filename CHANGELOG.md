@@ -17,6 +17,9 @@ pre-releases and even minor versions are stable releases.
   ratio, so large models are no longer compacted or trimmed early.
 - When the server refuses a request as too long for the model's context window, Sovran summarizes or trims the
   conversation and retries once, instead of stopping the run.
+- The run also stops when the model makes five calls in a row to the same tool that cannot run (malformed, invalid,
+  or refused by the policy), even if it changes the arguments each time. Failing commands and actions you reject do
+  not count.
 
 ## [1.1.3] — 2026-12-04
 

@@ -543,3 +543,38 @@ describe('AgentRunner context overflow', () => {
     expect(t.provider.requests).toHaveLength(2);
   });
 });
+
+describe('AgentRunner refusal guard', () => {
+  /** An edit whose search text is not in the file, different each time so the identical-failure guard never fires. */
+  const miss = (n: number) => [call(0, 'edit_file', { path: 'src/a.ts', old_string: `missing ${n}`, new_string: 'x' })];
+  const range = (count: number, from = 0) => Array.from({ length: count }, (_, i) => from + i);
+
+  it('stops after five calls to one tool in a row that could not run, even with different arguments', async () => {
+    const t = setup([...range(6).map(miss), [text('never')]]);
+    const outcome = await t.run();
+    expect(outcome).toMatchObject({ reason: 'error', error: { kind: 'loop_guard' } });
+    expect(outcome.error?.message).toContain('5 calls to edit_file in a row could not run');
+    expect(t.provider.requests).toHaveLength(5);
+    expect(t.approvals.requests).toHaveLength(0);
+  });
+
+  it('starts counting again once a call to the tool runs', async () => {
+    const edit = [call(0, 'edit_file', { path: 'src/a.ts', old_string: 'a = 1', new_string: 'a = 2' })];
+    const t = setup([...range(4).map(miss), edit, ...range(4, 4).map(miss), [text('done')]]);
+    expect((await t.run()).reason).toBe('completed');
+    expect(t.workspace.get('src/a.ts')).toContain('a = 2');
+  });
+
+  it('never counts commands that fail or actions the user rejects', async () => {
+    const failing = new FakeProcess({ exitCode: 1, output: 'FAIL' });
+    const commands = range(10).map((n) => [call(0, 'execute_terminal', { command: `npm test -- case${n}` })]);
+    const t = setup([...commands, [text('done')]], { process: failing });
+    expect((await t.run({ settings: { ...settings, maxIterations: 20 } })).reason).toBe('completed');
+    expect(failing.commands).toHaveLength(10);
+
+    const edits = range(6).map((n) => [call(0, 'edit_file', { path: 'src/a.ts', old_string: 'a = 1', new_string: `a = ${n + 10}` })]);
+    const rejected = setup([...edits, [text('done')]], { approvals: new ScriptedApprovals(() => ({ approved: false })) });
+    expect((await rejected.run()).reason).toBe('completed');
+    expect(rejected.approvals.requests).toHaveLength(6);
+  });
+});

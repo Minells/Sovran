@@ -147,7 +147,10 @@ sequenceDiagram
 ```
 
 - **Iteration limit.** `sovran.agent.maxIterations` (default 25). Reaching it ends the run with a clear notice.
-- **Loop guard.** The same tool and identical arguments failing 3 times in a row stops the run.
+- **Loop guard.** The same tool with identical arguments failing or denied 3 times stops the run; the count for a call
+  resets only when that call succeeds. Separately, 5 calls to one tool in a row that never ran (malformed, unknown,
+  invalid arguments, failed preparation such as an edit whose search text is missing, or denied by the policy) stop it
+  too, whatever their arguments. Calls that ran, such as a failing command, and the user's rejections never count.
 - **Self-correction.** Unknown tools, invalid JSON, schema violations, failed edits and denied actions
   become tool results that the model can read and react to.
 - **Prompted mode.** Tool schemas are rendered into the system prompt. The model replies with
