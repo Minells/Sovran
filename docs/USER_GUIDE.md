@@ -748,7 +748,7 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.autocomplete.enabled` | `false` | Enable ghost-text suggestions with a compatible model. Sends a bounded active-file prefix and suffix to its endpoint |
 | `sovran.autocomplete.model` | `""` | Follow the Act model when empty, or set a dedicated `providerId/modelId` with a supported FIM transport |
 | `sovran.configFile.enabled` | `true` | Use `~/.sovran/config.yaml` when it exists, kept in sync with `sovran.providers`. User scope only |
-| `sovran.agent.maxIterations` | `25` | Maximum model round-trips per request |
+| `sovran.agent.maxIterations` | `25` | Maximum model round-trips per request. Unless you set it, models whose context window Sovran knows get 50 from 32K tokens and 80 from 128K |
 | `sovran.tools.loading` | `auto` | `auto` sends the core tools and loads the others when a chat needs them ([details](#tools-loaded-when-needed)); `all` sends every tool with every request. User scope only |
 | `sovran.tools.disabled` / `sovran.tools.forceAsk` | `[]` | Native tool names to disable or always approve; user scope only |
 | `sovran.mcp.servers` | `[]` | MCP servers whose tools the agent can use in Act mode (see [MCP servers](#mcp-servers)). User scope only |
@@ -759,7 +759,7 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.terminal.mirrorToTerminal` | `true` | Show command output in a Sovran terminal |
 | `sovran.terminal.hideSecretVariables` | `false` | Remove credential-like environment variables (`*TOKEN*`, `*SECRET*`, `*API_KEY*`…) from the agent's commands |
 | `sovran.context.includeActiveEditor` | `true` | Attach the active file or selection by default |
-| `sovran.context.maxToolResultChars` | `20000` | Size cap for each tool result sent to the model. Small windows get less: at most about 15% of the model's input budget, so tools page sooner |
+| `sovran.context.maxToolResultChars` | `20000` | Size cap for each tool result sent to the model. Unless you set it, models with a known window of 128K tokens or more get 60000. One result never takes more than a share of the model's input budget (15%, 20% from 32K tokens, 30% from 128K), so small windows page sooner |
 | `sovran.context.autoCompact` | `true` | Summarize older messages when the context window is full |
 | `sovran.context.projectInstructions` | `true` | Use `AGENTS.md` from the workspace root (trusted workspaces only) |
 | `sovran.sessions.persist` | `true` | Save chats in VS Code workspace storage |

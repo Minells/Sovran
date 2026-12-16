@@ -255,7 +255,7 @@ Never put API keys in YAML or settings. Use **Sovran: Set Provider API Key…** 
 | `sovran.approvals.mode` | `ask` | `ask`, `edits` (Auto-edit) or `auto` |
 | `sovran.tools.loading` | `auto` | Load tools when needed, or send `all` with every request |
 | `sovran.tools.disabled` / `sovran.tools.forceAsk` | `[]` | Disable native tools, or always review their calls |
-| `sovran.agent.maxIterations` | `25` | Model round-trips per request |
+| `sovran.agent.maxIterations` | `25` | Model round-trips per request (more for models with a large known context window, unless set) |
 | `sovran.terminal.timeoutSeconds` | `120` | Command timeout |
 | `sovran.terminal.hideSecretVariables` | `false` | Hide credential-like environment variables from agent commands |
 | `sovran.context.autoCompact` | `true` | Summarize older turns when the context is full |

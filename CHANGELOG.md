@@ -5,6 +5,17 @@ pre-releases and even minor versions are stable releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Models whose context window Sovran knows (set on the model or reported by the server) get limits that grow with it:
+  more steps per request (50 from 32K tokens, 80 from 128K), longer tool results, more of each attached file and more
+  automatic context. Values you set yourself always win, and models with small or unknown windows keep the limits
+  they had.
+- Read-only tool calls in one reply (file reads, searches, Git status) run in parallel. Edits, commands and MCP tools
+  still run one at a time, each with its own approval.
+- When the server reports token usage, a run estimates its context from what the server counts instead of a fixed
+  ratio, so large models are no longer compacted or trimmed early.
+
 ## [1.1.3] — 2026-12-04
 
 ### Added
