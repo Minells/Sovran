@@ -9,6 +9,8 @@ pre-releases and even minor versions are stable releases.
 
 - `sovran.agent.customInstructions`: your own instructions for every chat and workspace, sent after Sovran's rules and
   before the project's `AGENTS.md`. Only user settings are honored.
+- `sovran.approvals.alwaysAskCommands`: commands that always ask before they run, like the built-in guardrails, also
+  in Auto mode and when allowed. Entries are command words such as `aws s3 rm`, not regular expressions.
 
 ### Changed
 

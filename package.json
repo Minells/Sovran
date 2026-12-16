@@ -504,6 +504,34 @@
             "markdownDescription": "Commands that run without approval when the requested command equals an entry or starts with it followed by a space (e.g. `npm test`). Commands containing shell operators (`; & | $ > <` \u2026) and risky commands (delete, push, publish, `sudo`, network, paths outside the workspace) always ask. Add entries from an approval card with **Always allow**.",
             "order": 2
           },
+          "sovran.approvals.alwaysAskCommands": {
+            "type": "array",
+            "scope": "application",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "The command words, such as `gcloud` or `aws s3 rm`. Matched as a command (also after `;`, `&&`, `|` or `xargs`), not as an argument, and ignoring case. Not a regular expression."
+                },
+                "reason": {
+                  "type": "string",
+                  "maxLength": 200,
+                  "description": "Shown on the approval card."
+                }
+              }
+            },
+            "default": [],
+            "markdownDescription": "Commands that always ask before they run, like Sovran's built-in guardrails: also in Auto mode and when `#sovran.approvals.allowedCommands#` matches them. Each entry is the command words, for example `{ \"command\": \"aws s3 rm\", \"reason\": \"Deletes cloud storage.\" }`. Only user settings are honored.",
+            "order": 2
+          },
           "sovran.security.protectedPaths": {
             "type": "array",
             "scope": "application",

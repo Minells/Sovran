@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { z } from 'zod';
 import type { AgentSettings } from '../core/agent/agentRunner';
 import { mergeMcpEntries, parseMcpServers, type McpServerConfig } from '../core/mcp/config';
+import { ALWAYS_ASK_LIMITS, type AlwaysAskCommand } from '../core/permissions/commands';
 import type { ApprovalMode } from '../core/permissions/policy';
 import type { Logger } from '../core/ports';
 import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
@@ -191,6 +192,25 @@ function readCustomInstructions(): string {
   return typeof raw === 'string' ? raw.trim().slice(0, CUSTOM_INSTRUCTIONS_MAX) : '';
 }
 
+/** Malformed entries are skipped; the user scope only, so a workspace can neither add nor remove guardrails. */
+function readAlwaysAskCommands(): AlwaysAskCommand[] {
+  const raw = userSetting<unknown>('approvals.alwaysAskCommands', []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .flatMap((entry: unknown) => {
+      if (!entry || typeof entry !== 'object') return [];
+      const { command, reason } = entry as { command?: unknown; reason?: unknown };
+      if (typeof command !== 'string') return [];
+      const words = command.trim().replace(/\s+/g, ' ');
+      if (!words || words.length > ALWAYS_ASK_LIMITS.commandChars) return [];
+      return [{
+        command: words,
+        ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim().slice(0, ALWAYS_ASK_LIMITS.reasonChars) } : {}),
+      }];
+    })
+    .slice(0, ALWAYS_ASK_LIMITS.entries);
+}
+
 export function readSettings(): HostSettings {
   const protectedPaths = userSetting<string[]>('security.protectedPaths', []).filter((p) => typeof p === 'string');
   return {
@@ -203,6 +223,7 @@ export function readSettings(): HostSettings {
         allowedCommands: userSetting<string[]>('approvals.allowedCommands', []).filter(
           (c) => typeof c === 'string',
         ),
+        alwaysAskCommands: readAlwaysAskCommands(),
         protectedPaths,
       },
       tools: {

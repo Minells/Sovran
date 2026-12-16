@@ -755,6 +755,7 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.mcp.servers` | `[]` | MCP servers whose tools the agent can use in Act mode (see [MCP servers](#mcp-servers)). User scope only |
 | `sovran.approvals.mode` | `ask` | Approval mode a new window starts in: `ask`, `edits` (Auto-edit) or `auto`. User scope only |
 | `sovran.approvals.allowedCommands` | `[]` | Commands that run without asking, for example `npm test`. Never applies to commands that contain shell operators or trip a guardrail |
+| `sovran.approvals.alwaysAskCommands` | `[]` | Your own guardrails: commands that always ask, also in Auto mode and when allowed, for example `[{ "command": "aws s3 rm", "reason": "Deletes cloud storage." }]`. The words match as a command (also after `&&`, `\|` or `xargs`), not as an argument, ignoring case; they are not a regular expression. At most 100 entries. User settings only |
 | `sovran.security.protectedPaths` | `.env`, keys, `.git/` and others | Always ask before reading, changing or naming these in a command, in every mode. Their contents are excluded from search |
 | `sovran.terminal.timeoutSeconds` | `120` | Command timeout |
 | `sovran.terminal.mirrorToTerminal` | `true` | Show command output in a Sovran terminal |

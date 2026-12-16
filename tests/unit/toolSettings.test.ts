@@ -133,3 +133,24 @@ describe('custom instructions', () => {
     expect(readSettings().customInstructions).toBe('');
   });
 });
+
+describe('commands that always ask', () => {
+  it('reads only well-formed user entries', () => {
+    config.workspace['approvals.alwaysAskCommands'] = [{ command: 'gcloud' }];
+    expect(readSettings().agent.policy.alwaysAskCommands).toEqual([]);
+    config.user['approvals.alwaysAskCommands'] = [
+      { command: '  aws   s3 rm ', reason: ' Deletes cloud storage. ' },
+      { command: '' },
+      { command: 'x'.repeat(201) },
+      { reason: 'no command' },
+      'gcloud',
+      { command: 'gcloud', reason: 7 },
+    ];
+    expect(readSettings().agent.policy.alwaysAskCommands).toEqual([
+      { command: 'aws s3 rm', reason: 'Deletes cloud storage.' },
+      { command: 'gcloud' },
+    ]);
+    config.user['approvals.alwaysAskCommands'] = Array.from({ length: 150 }, (_, i) => ({ command: `tool${i}` }));
+    expect(readSettings().agent.policy.alwaysAskCommands).toHaveLength(100);
+  });
+});

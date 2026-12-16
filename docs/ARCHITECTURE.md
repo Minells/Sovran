@@ -252,7 +252,7 @@ attachments, files or tool results; `tests/fixtures/routingCorpus.ts` measures i
 | read | allow (ask if path matches `protectedPaths`) | same |
 | write | **deny** | `ask` in Ask mode · `allow` in Auto-edit and Auto mode, or when a session grant exists. Protected paths always ask |
 | execute (MCP tool) | **deny** | `ask` in every approval mode, Auto included, unless the user allowed that tool (`allowedTools`): then `allow`, labelled *auto* |
-| execute | **deny** | Guardrails first: high-risk patterns, protected paths or paths outside the workspace named in the command, and invisible characters always **ask**. Otherwise `allow` if the command matches `approvals.allowedCommands` (no shell metacharacters `; & \| \` $ > < ( ) { }` or newlines) or the mode is Auto, else `ask` |
+| execute | **deny** | Guardrails first: high-risk patterns, the user's `approvals.alwaysAskCommands`, protected paths or paths outside the workspace named in the command, and invisible characters always **ask**. Otherwise `allow` if the command matches `approvals.allowedCommands` (no shell metacharacters `; & \| \` $ > < ( ) { }` or newlines) or the mode is Auto, else `ask` |
 
 **Approval modes** (`ask` · `edits` · `auto`) decide how much Act mode may do without asking. The mode is per window,
 starts from `sovran.approvals.mode`, and is read before every action (`RunOptions.policy`), so a change during a run
