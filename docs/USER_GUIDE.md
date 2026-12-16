@@ -239,7 +239,10 @@ choose **Resume**. To check the undo conflict, edit the same file yourself befor
 
 **`@` files and `/` commands.**
 - **`@`:** type `@` to fuzzy-find a workspace file and attach it.
-- **Built-in commands:** type `/` for `/explain`, `/fix`, `/test`, `/review`, `/doc`, `/compact` and `/new`.
+- **Built-in commands:** type `/` for `/explain`, `/fix`, `/test`, `/review`, `/doc`, `/compact`, `/new` and `/export`.
+  `/export` (or **Sovran: Export Chat as Markdown…**) saves the chat as a Markdown file you choose: your messages as
+  you typed them, the replies, and each tool call with its outcome, the diff of file changes and shortened command
+  output. Reasoning and the contents of attached files are left out, and keys and credential-like text are masked.
 - **Your own commands:** add Markdown files to `.sovran/commands/` (for example `.sovran/commands/release-notes.md`, using `$ARGUMENTS` for the text you type after the command). They load only in trusted workspaces. An optional front matter block can set the description and the tools the command needs, which then load with it:
 
   ```markdown

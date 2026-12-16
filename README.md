@@ -182,7 +182,7 @@ Secret Storage. See the [MCP guide](docs/USER_GUIDE.md#mcp-servers).
 - **Chats in editor tabs** that run in parallel, next to your code, and come back after a restart.
 - **Searchable history** for each workspace, with chat titles written by the model.
 - **Context you can see**: `@` file mentions, a context meter, automatic compaction and `/compact`.
-- **Slash commands**: `/explain`, `/fix`, `/test`, `/review`, `/doc`, `/compact` and `/new`, plus your own Markdown
+- **Slash commands**: `/explain`, `/fix`, `/test`, `/review`, `/doc`, `/compact`, `/new` and `/export`, plus your own Markdown
   prompts in `.sovran/commands/`.
 - **Theme-aware** in dark, light and high contrast, and fully usable from the keyboard.
 

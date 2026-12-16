@@ -89,6 +89,7 @@ export function activate(context: vscode.ExtensionContext) {
     chatCommand('sovran.askAboutSelection', (controller) => controller.askAboutSelection()),
     chatCommand('sovran.cancelRun', (controller) => controller.cancel()),
     chatCommand('sovran.compact', (controller) => controller.compactNow()),
+    chatCommand('sovran.exportChat', (controller) => controller.exportChat()),
     command('sovran.showLogs', () => logger.show()),
     command('sovran.triggerInlineCompletion', () => inline.trigger()),
   );

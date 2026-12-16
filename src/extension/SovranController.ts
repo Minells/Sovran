@@ -139,6 +139,7 @@ import {
   type HostSettings,
 } from './config';
 import { ConfigFileBusyError, type ConfigFileHost } from './configFileHost';
+import { exportChat } from './exportChat';
 import type { McpHost } from './mcpHost';
 import type { HostLogger, ProviderSecrets, SovranStatusBar } from './services';
 
@@ -2563,6 +2564,7 @@ export class SovranController implements vscode.Disposable {
     if (command?.kind === 'action') {
       if (command.name === 'compact') return this.compactNow(surface);
       if (command.name === 'new') return this.newSession(surface);
+      if (command.name === 'export') return this.exportChat(surface);
     }
     const user: UserMessage = {
       role: 'user',
@@ -3037,6 +3039,22 @@ export class SovranController implements vscode.Disposable {
   }
 
   /** Summarizes the older messages of `surface`'s chat (the last chat used, from the command). */
+  /** Saves the chat shown on `surface` as Markdown, masking every key Sovran holds and credential-like text. */
+  async exportChat(surface: Surface = this.target()) {
+    const session = surface.session;
+    if (!session.messages.length) return this.notice('info', 'There is nothing to export in this chat yet.', surface);
+    try {
+      const secrets = [
+        ...(await Promise.all(this.providers.map((p) => this.deps.secrets.get(p.id)))),
+        ...(this.deps.mcp?.secrets() ?? []),
+      ];
+      const file = await exportChat(session, secrets);
+      if (file) this.notice('info', `Exported the chat to ${vscode.workspace.asRelativePath(file)}.`, surface);
+    } catch (e) {
+      this.notice('error', `Could not export the chat: ${e instanceof Error ? e.message : String(e)}`, surface);
+    }
+  }
+
   async compactNow(surface: Surface = this.target()) {
     const session = surface.session;
     if (this.runs.has(session.id))

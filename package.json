@@ -205,6 +205,11 @@
         "command": "sovran.compact",
         "title": "Compact Conversation",
         "category": "Sovran"
+      },
+      {
+        "command": "sovran.exportChat",
+        "title": "Export Chat as Markdown\u2026",
+        "category": "Sovran"
       }
     ],
     "menus": {
