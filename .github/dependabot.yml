@@ -5,6 +5,12 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
+    # Releases that need Node 20.19: VS Code 1.95 runs Node 20.18 (ADR-027). Remove these when the floor moves.
+    ignore:
+      - dependency-name: htmlparser2
+        versions: ['>=11']
+      - dependency-name: pdfjs-dist
+        versions: ['>=5.5']
     groups:
       development:
         dependency-type: development
