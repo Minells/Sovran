@@ -54,7 +54,7 @@ import { buildSystemPrompt } from './systemPrompt';
 import type { WebFetchPort } from '../web/types';
 import { TaggedStreamParser } from './taggedStream';
 
-/** Share of the input budget a single tool result may take: small windows get shorter results and smaller pages. */
+/** The shortest limit a tool result gets, however small the window (see `toolSettings`). */
 const MIN_RESULT_CHARS = 2000;
 
 const defaultsOf = (s: Pick<AgentSettings, 'defaultContextWindow' | 'defaultMaxOutputTokens'>) => ({
