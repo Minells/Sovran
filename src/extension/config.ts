@@ -157,6 +157,8 @@ export interface HostSettings {
   agent: AgentSettings;
   includeActiveEditor: boolean;
   projectInstructions: boolean;
+  /** The user's instructions for every chat, at most CUSTOM_INSTRUCTIONS_MAX characters. */
+  customInstructions: string;
   persistSessions: boolean;
   openDiffOnProposal: boolean;
   mirrorToTerminal: boolean;
@@ -179,6 +181,14 @@ function readToolNames(key: string): string[] {
         ),
       ]
     : [];
+}
+
+/** Like AGENTS.md: instructions sent with every request stay short. */
+const CUSTOM_INSTRUCTIONS_MAX = 8000;
+
+function readCustomInstructions(): string {
+  const raw = userSetting<unknown>('agent.customInstructions', '');
+  return typeof raw === 'string' ? raw.trim().slice(0, CUSTOM_INSTRUCTIONS_MAX) : '';
 }
 
 export function readSettings(): HostSettings {
@@ -213,6 +223,9 @@ export function readSettings(): HostSettings {
     },
     includeActiveEditor: setting('context.includeActiveEditor', true),
     projectInstructions: setting('context.projectInstructions', true),
+    // User scope only: a cloned repository must not add instructions through `.vscode/settings.json` (AGENTS.md is
+    // the project's channel, and it is shown as such).
+    customInstructions: readCustomInstructions(),
     persistSessions: setting('sessions.persist', true),
     openDiffOnProposal: setting('diff.openOnProposal', true),
     // Command visibility is a safety property: a workspace must not be able to hide the terminal mirror.

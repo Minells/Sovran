@@ -2759,6 +2759,7 @@ export class SovranController implements vscode.Disposable {
         grants: this.grantsFor(session.id),
         signal: run.abort.signal,
         emit: (e) => this.onAgentEvent(session, e),
+        userInstructions: this.settings.customInstructions,
         projectInstructions: instructions?.content,
         projectInstructionsSource: instructions?.content.trim() ? {
           path: instructions.path, origin: 'instructions', startLine: 1,

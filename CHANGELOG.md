@@ -5,6 +5,11 @@ pre-releases and even minor versions are stable releases.
 
 ## [Unreleased]
 
+### Added
+
+- `sovran.agent.customInstructions`: your own instructions for every chat and workspace, sent after Sovran's rules and
+  before the project's `AGENTS.md`. Only user settings are honored.
+
 ### Changed
 
 - Models whose context window Sovran knows (set on the model or reported by the server) get limits that grow with it:

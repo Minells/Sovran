@@ -749,6 +749,7 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.autocomplete.model` | `""` | Follow the Act model when empty, or set a dedicated `providerId/modelId` with a supported FIM transport |
 | `sovran.configFile.enabled` | `true` | Use `~/.sovran/config.yaml` when it exists, kept in sync with `sovran.providers`. User scope only |
 | `sovran.agent.maxIterations` | `25` | Maximum model round-trips per request. Unless you set it, models whose context window Sovran knows get 50 from 32K tokens and 80 from 128K |
+| `sovran.agent.customInstructions` | `""` | Your instructions for every chat and workspace (languages, style, how to report changes). Sent after Sovran's rules and before `AGENTS.md`, up to 8,000 characters, and listed as *Your instructions* in the context sent. User settings only |
 | `sovran.tools.loading` | `auto` | `auto` sends the core tools and loads the others when a chat needs them ([details](#tools-loaded-when-needed)); `all` sends every tool with every request. User scope only |
 | `sovran.tools.disabled` / `sovran.tools.forceAsk` | `[]` | Native tool names to disable or always approve; user scope only |
 | `sovran.mcp.servers` | `[]` | MCP servers whose tools the agent can use in Act mode (see [MCP servers](#mcp-servers)). User scope only |

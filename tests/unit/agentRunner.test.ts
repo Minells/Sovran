@@ -578,3 +578,13 @@ describe('AgentRunner refusal guard', () => {
     expect(rejected.approvals.requests).toHaveLength(6);
   });
 });
+
+describe('AgentRunner user instructions', () => {
+  it('sends them in the system prompt and lists them in the context sent', async () => {
+    const t = setup([[text('ok')]]);
+    await t.run({ userInstructions: 'Answer in Italian.' });
+    expect(t.provider.requests[0]!.messages[0]!.content).toContain('# User instructions (from Sovran settings)\nAnswer in Italian.');
+    const context = t.events.find((e): e is Extract<AgentEvent, { type: 'context' }> => e.type === 'context')!;
+    expect(context.sources?.[0]).toMatchObject({ origin: 'user-instructions', external: true });
+  });
+});

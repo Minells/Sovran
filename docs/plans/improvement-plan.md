@@ -573,7 +573,7 @@ Ogni fase è una o più PR indipendenti da `main`, con commit Conventional Commi
 | 1 | A2 refactor di `run()` | — | `src/core/agent/agentRunner.ts`, `tests/unit/agentRunner.test.ts` (1 test nuovo) | fatto su `perf/large-context-models` | `npm run check`; diff dei test: nessun assert modificato |
 | 2a | B1 fase 1 recupero da `context_length` | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | fatto su `perf/large-context-models` | `npm run check` |
 | 2b | C5 guard sui fallimenti di protocollo | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | fatto su `perf/large-context-models` | `npm run check` |
-| 3a | B5 istruzioni utente | — | `package.json`, `src/extension/config.ts`, `src/core/agent/systemPrompt.ts`, controller (`startRun`), test | `feat/custom-instructions` | `npm run check`, `npm run test:extension` |
+| 3a | B5 istruzioni utente | — | `package.json`, `src/extension/config.ts`, `src/core/agent/systemPrompt.ts`, controller (`startRun`), test | fatto su `perf/large-context-models` | `npm run check`, `npm run test:extension` |
 | 3b | C3 guardrail personalizzati | — | `package.json`, `config.ts`, `commands.ts`, `policy.ts`, `approvals.test.ts`, `docs/DECISIONS.md` | `feat/custom-command-guardrails` | `npm run check` |
 | 3c | B6 export della chat | (meglio dopo 4b) | `src/core/sessions/export.ts`, `slashCommands.ts`, `src/extension/exportChat.ts`, `package.json`, test | `feat/export-chat` | `npm run check`, `npm run test:extension` |
 | 4a | A1 `ApprovalCoordinator` | 2a, 2b mergiate (riduce conflitti) | `SovranController.ts`, `src/extension/approvals.ts`, test nuovi | `refactor/controller-approvals` | `npm run check`, `npm run test:extension` |

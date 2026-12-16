@@ -106,6 +106,8 @@ export interface RunOptions {
   grants: SessionGrants;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
+  /** The user's instructions from Sovran's settings, sent in the system prompt of every request. */
+  userInstructions?: string;
   projectInstructions?: string;
   projectInstructionsSource?: ContextSource;
   /** Secrets to scrub from any error text (e.g. the provider API key). */
@@ -432,7 +434,13 @@ export class AgentRunner {
       budgetTokens: built.budgetTokens,
       contextWindow: built.contextWindow,
       breakdown: built.breakdown,
-      sources: [...(o.projectInstructionsSource ? [o.projectInstructionsSource] : []), ...built.sources],
+      sources: [
+        ...(o.userInstructions?.trim()
+          ? [{ path: 'sovran.agent.customInstructions', origin: 'user-instructions' as const, external: true }]
+          : []),
+        ...(o.projectInstructionsSource ? [o.projectInstructionsSource] : []),
+        ...built.sources,
+      ],
     });
     return built;
   }
@@ -615,6 +623,7 @@ export class AgentRunner {
       folders: this.deps.workspace.roots().map((r) => r.name),
       date: new Date(this.now()).toISOString().slice(0, 10),
       trusted: this.deps.workspace.isTrusted(),
+      userInstructions: o.userInstructions,
       projectInstructions: o.projectInstructions,
     });
     const { contextWindow, budgetTokens } = this.inputBudget(o);

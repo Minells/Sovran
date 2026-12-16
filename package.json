@@ -612,6 +612,15 @@
             "description": "Maximum model round-trips per request before the agent stops. Unless you set it, models whose context window Sovran knows get more: 50 from 32K tokens, 80 from 128K.",
             "order": 1
           },
+          "sovran.agent.customInstructions": {
+            "type": "string",
+            "scope": "application",
+            "default": "",
+            "maxLength": 8000,
+            "editPresentation": "multilineText",
+            "markdownDescription": "Your instructions for every chat and workspace, such as preferred languages, style or how to report changes. They are sent after Sovran's rules and before the project's `AGENTS.md`, up to 8,000 characters. Only user settings are honored.",
+            "order": 1
+          },
           "sovran.terminal.timeoutSeconds": {
             "type": "number",
             "scope": "application",

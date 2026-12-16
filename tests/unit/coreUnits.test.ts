@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { buildSystemPrompt } from '../../src/core/agent/systemPrompt';
 import { TaggedStreamParser } from '../../src/core/agent/taggedStream';
 import { parseToolCallBlock, repairJson } from '../../src/core/agent/promptedTools';
 import {
@@ -244,5 +245,25 @@ describe('token estimate calibration', () => {
     };
     expect(buildContext(options).estimatedTokens).toBe(8 + 2 * 2000);
     expect(buildContext({ ...options, charsPerToken: 5 }).estimatedTokens).toBe(8 + 2 * 1400);
+  });
+});
+
+describe('system prompt instructions', () => {
+  const base = {
+    mode: 'act' as const, toolMode: 'native' as const, tools: [], os: 'linux', shell: 'bash', folders: ['/w'],
+    date: '2026-12-16', trusted: true,
+  };
+
+  it('puts the user instructions after the rules and environment, and before the project instructions', () => {
+    const prompt = buildSystemPrompt({ ...base, userInstructions: ' Answer in Italian. ', projectInstructions: 'Use pnpm.' });
+    const user = prompt.indexOf('# User instructions (from Sovran settings)\nAnswer in Italian.');
+    expect(user).toBeGreaterThan(prompt.indexOf('# Rules'));
+    expect(user).toBeGreaterThan(prompt.indexOf('# Environment'));
+    expect(prompt.indexOf('# Project instructions (from AGENTS.md)\nUse pnpm.')).toBeGreaterThan(user);
+  });
+
+  it('leaves the prompt as it was without them', () => {
+    expect(buildSystemPrompt({ ...base, userInstructions: '  ' })).toBe(buildSystemPrompt(base));
+    expect(buildSystemPrompt(base)).not.toContain('User instructions');
   });
 });
