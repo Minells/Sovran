@@ -328,3 +328,124 @@ describe('AgentRunner', () => {
     expect(t.workspace.get('b.txt')).toBe('2');
   });
 });
+
+describe('AgentRunner parallel reads', () => {
+  /** Delays reads of the given files and records when each read starts and ends. */
+  function slowReads(workspace: MemoryWorkspace, delays: Record<string, number>) {
+    const log: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const read = workspace.readFile.bind(workspace);
+    workspace.readFile = async (abs: string) => {
+      const name = abs.split(/[\\/]/).at(-1)!;
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      log.push(`start ${name}`);
+      await new Promise((r) => setTimeout(r, delays[name] ?? 0));
+      log.push(`end ${name}`);
+      inFlight--;
+      return read(abs);
+    };
+    return { log, maxInFlight: () => maxInFlight };
+  }
+
+  it('runs the read-only calls of one reply together and commits their results in call order', async () => {
+    const t = setup(
+      [[call(0, 'read_file', { path: 'src/a.ts' }), call(1, 'read_file', { path: 'src/b.ts' })], [text('ok')]],
+      { files: { 'src/a.ts': 'const a = 1;\n', 'src/b.ts': 'const b = 2;\n' } },
+    );
+    // The first file is slower, so it finishes last: the transcript must still follow the calls.
+    const reads = slowReads(t.workspace, { 'a.ts': 30, 'b.ts': 1 });
+    const outcome = await t.run();
+    expect(outcome.reason).toBe('completed');
+    expect(reads.maxInFlight()).toBe(2);
+    expect(reads.log.indexOf('end b.ts')).toBeLessThan(reads.log.indexOf('end a.ts'));
+    expect(toolMsgs(t.session).map((m) => [m.toolCallId, m.status])).toEqual([['c0', 'success'], ['c1', 'success']]);
+    expect(toolMsgs(t.session)[0]!.content).toContain('const a = 1;');
+    const committed = t.events.flatMap((e) => (e.type === 'message_committed' && e.message.role === 'tool' ? [e.message.toolCallId] : []));
+    expect(committed).toEqual(['c0', 'c1']);
+  });
+
+  it('keeps writes one at a time, each after its own approval', async () => {
+    const writesAtRequest: number[] = [];
+    const approvals = new ScriptedApprovals(() => {
+      writesAtRequest.push(t.workspace.writes.length);
+      return { approved: true };
+    });
+    const t = setup(
+      [
+        [
+          call(0, 'write_file', { path: 'n1.ts', content: 'one' }),
+          call(1, 'write_file', { path: 'n2.ts', content: 'two' }),
+          call(2, 'edit_file', { path: 'src/a.ts', old_string: 'const a = 1;', new_string: 'const a = 3;' }),
+        ],
+        [text('ok')],
+      ],
+      { approvals },
+    );
+    await t.run();
+    // Each approval is asked only once the previous change is written.
+    expect(toolMsgs(t.session).map((m) => [m.toolCallId, m.status])).toEqual([
+      ['c0', 'success'],
+      ['c1', 'success'],
+      ['c2', 'success'],
+    ]);
+    expect(writesAtRequest).toEqual([0, 1, 2]);
+  });
+
+  it('asks for a protected read after the others, in its place in the transcript', async () => {
+    const approvals = new ScriptedApprovals(() => ({ approved: true }));
+    const t = setup(
+      [
+        [
+          call(0, 'read_file', { path: 'src/a.ts' }),
+          call(1, 'read_file', { path: '.env' }),
+          call(2, 'read_file', { path: 'src/b.ts' }),
+        ],
+        [text('ok')],
+      ],
+      { approvals, files: { 'src/a.ts': 'a', 'src/b.ts': 'b', '.env': 'KEY=value' } },
+    );
+    const reads = slowReads(t.workspace, {});
+    await t.run();
+    expect(approvals.requests).toHaveLength(1);
+    expect(approvals.requests[0]!.callId).toBe('c1');
+    // The protected file is read last, after its approval; the others did not wait for it.
+    expect(reads.log.filter((entry) => entry.startsWith('start'))).toEqual(['start a.ts', 'start b.ts', 'start .env']);
+    expect(toolMsgs(t.session).map((m) => [m.toolCallId, m.status])).toEqual([
+      ['c0', 'success'],
+      ['c1', 'success'],
+      ['c2', 'success'],
+    ]);
+  });
+
+  it('cancels every read in flight and answers each call', async () => {
+    const ac = new AbortController();
+    const t = setup(
+      [[call(0, 'read_file', { path: 'src/a.ts' }), call(1, 'read_file', { path: 'src/b.ts' }), call(2, 'write_file', { path: 'n.ts', content: 'x' })]],
+      { files: { 'src/a.ts': 'a', 'src/b.ts': 'b' } },
+    );
+    const read = t.workspace.readFile.bind(t.workspace);
+    t.workspace.readFile = async (abs: string) => {
+      ac.abort();
+      return read(abs);
+    };
+    const outcome = await t.run({ signal: ac.signal });
+    expect(outcome.reason).toBe('cancelled');
+    expect(toolMsgs(t.session).map((m) => [m.toolCallId, m.status])).toEqual([
+      ['c0', 'cancelled'],
+      ['c1', 'cancelled'],
+      ['c2', 'cancelled'],
+    ]);
+    expect(t.workspace.writes).toEqual([]);
+  });
+
+  it('stops on repeated identical failures inside a batch of reads', async () => {
+    const t = setup([
+      [call(0, 'read_file', { path: 'missing.ts' }), call(1, 'read_file', { path: 'missing.ts' }), call(2, 'read_file', { path: 'missing.ts' }), call(3, 'read_file', { path: 'src/a.ts' })],
+    ]);
+    const outcome = await t.run();
+    expect(outcome.error?.kind).toBe('loop_guard');
+    expect(toolMsgs(t.session).map((m) => m.status)).toEqual(['error', 'error', 'error', 'cancelled']);
+  });
+});

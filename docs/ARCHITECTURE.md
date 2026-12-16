@@ -148,8 +148,11 @@ sequenceDiagram
   `<tool_call>{"name": "...", "arguments": {...}}</tool_call>`. Results come back as
   `<tool_result name="..." id="...">...</tool_result>` in a user message. A streaming
   `TaggedStreamParser` hides `<tool_call>` and `<think>` blocks from visible text as they stream.
-- **Sequential execution.** Calls execute one at a time, even when the model emits several (safer
-  approvals, deterministic diffs).
+- **Sequential execution, parallel reads.** Writes, commands and MCP tools execute one at a time, even when the
+  model emits several (safer approvals, deterministic diffs). Consecutive read-only calls of one reply run together,
+  at most four at a time; one that needs approval (a protected path, a Web URL) waits and runs on its own after
+  them. Results are committed in call order, and cancellation and the loop guard treat them as if they ran one by
+  one.
 
 ### Events (core → host)
 

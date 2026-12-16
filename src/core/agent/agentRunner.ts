@@ -133,6 +133,8 @@ interface TurnResult {
 }
 
 const LOOP_GUARD_LIMIT = 3;
+/** Read-only calls of one reply that run at the same time (searches spawn processes; keep the machine responsive). */
+const MAX_PARALLEL_READS = 4;
 
 /** A busy or restarting server (rate limit, gateway errors) is asked again after these waits, then reported. */
 const RETRY_DELAYS_MS = [1000, 3000];
@@ -152,6 +154,28 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     const timer = setTimeout(done, ms);
     signal.addEventListener('abort', done, { once: true });
   });
+}
+
+/** Runs `fn` on every item, at most `limit` at a time, and settles all of them (in the order of `items`). */
+async function settleLimited<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const settled: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      try {
+        settled[index] = { status: 'fulfilled', value: await fn(items[index]!) };
+      } catch (reason) {
+        settled[index] = { status: 'rejected', reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return settled;
 }
 
 /**
@@ -386,31 +410,42 @@ export class AgentRunner {
       o.emit({ type: 'message_committed', message: { ...assistant } });
       if (turn.calls.length === 0) return { reason: 'completed' };
 
-      for (const [i, call] of turn.calls.entries()) {
+      for (let i = 0; i < turn.calls.length; ) {
         if (o.signal.aborted) {
           this.cancelRemaining(o, turn.calls.slice(i));
           return { reason: 'cancelled' };
         }
-        const result = await this.executeCall(call, o, offered, loadable);
-        o.session.messages.push(result);
-        o.emit({ type: 'message_committed', message: { ...result } });
-        if (result.status === 'cancelled') {
-          this.cancelRemaining(o, turn.calls.slice(i + 1));
-          return { reason: 'cancelled' };
-        }
-        const signature = `${call.name}:${canonicalArguments(call.arguments)}`;
-        if (result.status === 'error' || result.status === 'denied') {
-          const count = (failures.get(signature) ?? 0) + 1;
-          failures.set(signature, count);
-          if (count >= LOOP_GUARD_LIMIT) {
-            const message = `Stopped: the agent repeated the same failing action (${call.name}) ${count} times.`;
-            o.emit({ type: 'notice', level: 'warning', message });
-            this.cancelRemaining(o, turn.calls.slice(i + 1));
-            return { reason: 'error', error: { kind: 'loop_guard', message } };
+        // Consecutive read-only calls run together; anything else, and a lone read, runs on its own as before.
+        const reads = this.readBatch(turn.calls, i, offered);
+        const results = reads.length > 1
+          ? await this.executeReads(reads, o, offered, loadable)
+          : [await this.executeCall(turn.calls[i]!, o, offered, loadable)];
+        // Results are committed in the order of the calls, and the checks below run as if the calls ran one by one:
+        // a cancellation or the loop guard drops the results of the calls after it, as they would never have run.
+        for (const [j, result] of results.entries()) {
+          const index = i + j;
+          const call = turn.calls[index]!;
+          o.session.messages.push(result);
+          o.emit({ type: 'message_committed', message: { ...result } });
+          if (result.status === 'cancelled') {
+            this.cancelRemaining(o, turn.calls.slice(index + 1));
+            return { reason: 'cancelled' };
           }
-        } else {
-          failures.delete(signature);
+          const signature = `${call.name}:${canonicalArguments(call.arguments)}`;
+          if (result.status === 'error' || result.status === 'denied') {
+            const count = (failures.get(signature) ?? 0) + 1;
+            failures.set(signature, count);
+            if (count >= LOOP_GUARD_LIMIT) {
+              const message = `Stopped: the agent repeated the same failing action (${call.name}) ${count} times.`;
+              o.emit({ type: 'notice', level: 'warning', message });
+              this.cancelRemaining(o, turn.calls.slice(index + 1));
+              return { reason: 'error', error: { kind: 'loop_guard', message } };
+            }
+          } else {
+            failures.delete(signature);
+          }
         }
+        i += results.length;
       }
     }
 
@@ -747,12 +782,66 @@ export class AgentRunner {
     return { text: text.trim(), reasoning: reasoning.trim(), calls };
   }
 
+  /**
+   * The read-only calls starting at `start`, up to the first call that is not one: tools offered in this request with
+   * `risk: 'read'`, never MCP tools or `load_tools`. Whether each may run without asking is decided when it runs.
+   */
+  private readBatch(calls: readonly ToolCall[], start: number, offered: ReadonlyMap<string, AnyTool>): ToolCall[] {
+    const batch: ToolCall[] = [];
+    for (const call of calls.slice(start)) {
+      const tool = call.name === LOAD_TOOLS ? undefined : this.deps.registry.get(call.name);
+      if (!tool || tool.risk !== 'read' || tool.mcpPolicy || offered.get(call.name) !== tool) break;
+      batch.push(call);
+    }
+    return batch;
+  }
+
+  /**
+   * Runs read-only calls in parallel (at most MAX_PARALLEL_READS at a time), with the run's signal. A call that needs
+   * approval (a protected path, a Web URL) does not ask from here: it runs afterwards, on its own and in order, as if
+   * the calls ran one by one. Returns the results in the order of the calls.
+   */
+  private async executeReads(
+    calls: readonly ToolCall[],
+    o: RunOptions,
+    offered: ReadonlyMap<string, AnyTool>,
+    loadable: readonly LoadableUnit[],
+  ): Promise<ToolMessage[]> {
+    const settled = await settleLimited(calls, MAX_PARALLEL_READS, (call) =>
+      this.executeCall(call, o, offered, loadable, true),
+    );
+    // A call that throws ends the run, as it does when calls run one by one; the others have settled by now.
+    const failed = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
+    if (failed) throw failed.reason;
+    const results: ToolMessage[] = [];
+    for (const [i, s] of settled.entries()) {
+      const done = (s as PromiseFulfilledResult<ToolMessage | undefined>).value;
+      results.push(done ?? (await this.executeCall(calls[i]!, o, offered, loadable)));
+    }
+    return results;
+  }
+
+  private executeCall(
+    call: ToolCall,
+    o: RunOptions,
+    offered: ReadonlyMap<string, AnyTool>,
+    loadable?: readonly LoadableUnit[],
+  ): Promise<ToolMessage>;
+  /** With `deferApproval`, a call that would ask returns undefined before asking or emitting anything. */
+  private executeCall(
+    call: ToolCall,
+    o: RunOptions,
+    offered: ReadonlyMap<string, AnyTool>,
+    loadable: readonly LoadableUnit[],
+    deferApproval: true,
+  ): Promise<ToolMessage | undefined>;
   private async executeCall(
     call: ToolCall,
     o: RunOptions,
     offered: ReadonlyMap<string, AnyTool>,
     loadable: readonly LoadableUnit[] = [],
-  ): Promise<ToolMessage> {
+    deferApproval = false,
+  ): Promise<ToolMessage | undefined> {
     const started = this.now();
     const result = (status: ToolStatus, content: string, extra: Partial<ToolMessage> = {}): ToolMessage => ({
       role: 'tool',
@@ -888,6 +977,7 @@ export class AgentRunner {
     let approvedReason: string | undefined;
 
     if (decision.action === 'ask') {
+      if (deferApproval) return undefined;
       o.emit({ type: 'tool_phase', callId: call.id, toolName: tool.name, label, phase: 'awaiting_approval' });
       const detail = prepared.approval ?? {
         kind: 'read' as const,
