@@ -269,6 +269,17 @@ describe('the agent with images', () => {
     ]);
   });
 
+  it('treats a refusal of images as one even with a busy-server status, so it is not retried as is', async () => {
+    const provider = new ScriptedProvider([
+      new ProviderError('vision_unsupported', 'HTTP 503: not a multimodal model', undefined, 503),
+      [text('I only see its name')],
+    ]);
+    const { outcome, notices } = await run(provider, { id: 'coder' });
+    expect(outcome.reason).toBe('completed');
+    expect(typeof userContent(provider, 1)).toBe('string');
+    expect(notices).toEqual([expect.stringMatching(/coder does not accept images/)]);
+  });
+
   it('reports the refusal for a model configured to see images, and never sends them when configured not to', async () => {
     const strict = new ScriptedProvider([
       new ProviderError('vision_unsupported', 'HTTP 400: no images', 'hint'),

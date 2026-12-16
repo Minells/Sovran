@@ -134,6 +134,37 @@ export type CompactOptions = Pick<
 
 type ToolResultFactory = (status: ToolStatus, content: string, extra?: Partial<ToolMessage>) => ToolMessage;
 
+/** What a run keeps across its steps: the recoveries already used and the failures the loop guard counts. */
+interface RunState {
+  /** Native tool calling was refused, and the model switched to prompted tools. */
+  downgraded: boolean;
+  /** The server refused images: the rest of the run sends their names. */
+  visionRefused: boolean;
+  /** A request was sent again after the server found it too long for the window. */
+  overflowRetried: boolean;
+  /** Automatic compaction already ran. */
+  compacted: boolean;
+  /** Retries of the current step after a busy server. */
+  retries: number;
+  /** Failed calls by name and canonical arguments. */
+  failures: Map<string, number>;
+}
+
+/** The step a provider error ended. */
+interface FailedStep {
+  assistant: AssistantMessage;
+  toolMode: ResolvedToolMode;
+  vision: boolean;
+  /** The request sent, as estimated, and the budget it was fitted to; undefined when none was built. */
+  sent?: { estimatedTokens: number; budgetTokens: number };
+}
+
+/** A provider error the run recovers from: the step is sent again after the notice (and the wait, when there is one). */
+interface Recovery {
+  notice: string;
+  waitMs?: number;
+}
+
 interface TurnResult {
   text: string;
   reasoning: string;
@@ -210,14 +241,15 @@ export class AgentRunner {
   async run(o: RunOptions): Promise<RunOutcome> {
     this.charsPerToken = CHARS_PER_TOKEN;
     const key = capabilityKey(o.providerId, o.model.id);
-    const failures = new Map<string, number>();
-    let downgraded = false;
-    let visionRefused = false;
-    /** Whether a request was already sent again after the server found it too long for the window. */
-    let overflowRetried = false;
-    let compactedThisRun = false;
+    const state: RunState = {
+      downgraded: false,
+      visionRefused: false,
+      overflowRetried: false,
+      compacted: false,
+      retries: 0,
+      failures: new Map(),
+    };
     let iteration = 0;
-    let retries = 0;
 
     const latest = [...o.session.messages].reverse().find((m) => m.role === 'user');
     if (
@@ -266,13 +298,32 @@ export class AgentRunner {
       },
     }).catch(() => []) : Promise.resolve([]);
     let selected = await collect(failed?.error);
+    /** The targeted context of the next request: selected again after a newer command failed, each file checked again. */
+    const targetedFor = async () => {
+      const failure = lastFailure();
+      if (failure !== failed) {
+        failed = failure;
+        selected = await collect(failed?.error);
+      }
+      const checked: ContextAttachment[] = [];
+      if (target && allowed('read_file') && this.deps.workspace.isTrusted()) {
+        const policy = o.policy?.() ?? o.settings.policy;
+        for (const attachment of selected) {
+          if (o.signal.aborted || !allowed('read_file')) break;
+          if (await automaticFile(attachment.path, this.deps.workspace, policy.protectedPaths, target.excluded)) {
+            checked.push(attachment);
+          }
+        }
+      }
+      return latest && checked.length ? { messageId: latest.id, attachments: checked } : undefined;
+    };
 
     while (iteration < o.settings.maxIterations) {
       if (o.signal.aborted) return { reason: 'cancelled' };
       iteration++;
       const toolMode = resolveToolMode(o.model.toolMode, this.deps.capabilities.get(key));
       // A refusal in this run counts at once, whether or not the capability store kept it.
-      const vision = !visionRefused && resolveVision(o.model.vision, this.deps.capabilities.get(key));
+      const vision = !state.visionRefused && resolveVision(o.model.vision, this.deps.capabilities.get(key));
       o.emit({ type: 'iteration', iteration, maxIterations: o.settings.maxIterations });
 
       const assistant: AssistantMessage = {
@@ -285,171 +336,30 @@ export class AgentRunner {
       };
 
       let turn: TurnResult;
-      let offered: ReadonlyMap<string, AnyTool>;
-      let loadable: readonly LoadableUnit[];
-      /** The estimate of the request sent, when it can calibrate the ratio (images are estimated apart from text). */
-      let measured: number | undefined;
-      /** The size of the request sent, as estimated, and the budget it was fitted to. */
-      let sent: { estimatedTokens: number; budgetTokens: number } | undefined;
+      let built: Awaited<ReturnType<AgentRunner['prepareRequest']>>;
       try {
-        const failure = lastFailure();
-        if (failure !== failed) {
-          failed = failure;
-          selected = await collect(failed?.error);
-        }
-        const checked: ContextAttachment[] = [];
-        if (target && allowed('read_file') && this.deps.workspace.isTrusted()) {
-          const policy = o.policy?.() ?? o.settings.policy;
-          for (const attachment of selected) {
-            if (o.signal.aborted || !allowed('read_file')) break;
-            if (await automaticFile(attachment.path, this.deps.workspace, policy.protectedPaths, target.excluded)) {
-              checked.push(attachment);
-            }
-          }
-        }
-        const targeted = latest && checked.length ? { messageId: latest.id, attachments: checked } : undefined;
-        let built = this.buildRequest(o, toolMode, vision, targeted);
-        if (built.droppedTurns > 0 && o.autoCompact && !compactedThisRun) {
-          compactedThisRun = true;
-          if (await this.compact(o)) {
-            // The prompt changed from the start: a good moment to drop tools the conversation no longer uses.
-            this.prepareToolUnits(o);
-            built = this.buildRequest(o, toolMode, vision, targeted);
-          }
-          if (o.signal.aborted) return { reason: 'cancelled' };
-        }
-        if (built.droppedTurns > 0) {
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `Context window is full: ${built.droppedTurns} earlier exchange(s) are no longer sent to the model.`,
-          });
-        }
-        o.emit({
-          type: 'context',
-          estimatedTokens: built.estimatedTokens,
-          budgetTokens: built.budgetTokens,
-          contextWindow: built.contextWindow,
-          breakdown: built.breakdown,
-          sources: [...(o.projectInstructionsSource ? [o.projectInstructionsSource] : []), ...built.sources],
-        });
-        const request = built.request;
-        offered = built.offered;
-        loadable = built.loadable;
-        measured = request.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))
-          ? undefined
-          : built.estimatedTokens;
-        sent = { estimatedTokens: built.estimatedTokens, budgetTokens: built.budgetTokens };
+        built = await this.prepareRequest(o, state, toolMode, vision, await targetedFor());
+        if (!built) return { reason: 'cancelled' };
         o.session.messages.push(assistant);
         o.emit({ type: 'message_started', message: { ...assistant } });
-        turn = await this.streamTurn(assistant, request, toolMode, o);
+        turn = await this.streamTurn(assistant, built.request, toolMode, o);
       } catch (e) {
         const err =
           e instanceof ProviderError ? e : errorFromException(e, { url: o.providerId, secrets: o.secrets });
-        // Like tools: an unconfigured model that refuses images is remembered as text-only, and the step is retried
-        // with each image's name in its place. A model configured with `vision: true` reports the error instead.
-        if (err.kind === 'vision_unsupported' && vision && o.model.vision === undefined && !visionRefused) {
-          visionRefused = true;
-          this.deps.capabilities.set(key, {
-            ...this.deps.capabilities.get(key),
-            vision: false,
-            updatedAt: this.now(),
-          });
-          this.removeMessage(o, assistant.id);
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `${o.model.name ?? o.model.id} does not accept images. Sovran sent their names instead and retried; it will not send images to this model again.`,
-          });
-          iteration--;
-          continue;
-        }
-        if (
-          err.kind === 'tools_unsupported' &&
-          toolMode === 'native' &&
-          (o.model.toolMode ?? 'auto') === 'auto' &&
-          !downgraded
-        ) {
-          downgraded = true;
-          // Merge: the same record also holds the limits the server reported.
-          this.deps.capabilities.set(key, {
-            ...this.deps.capabilities.get(key),
-            toolMode: 'prompted',
-            updatedAt: this.now(),
-          });
-          this.removeMessage(o, assistant.id);
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `${o.model.name ?? o.model.id} rejected native tool calling. Sovran switched this model to prompted tools and retried.`,
-          });
-          iteration--;
-          continue;
-        }
-        // The server counts more tokens than Sovran estimated. Once per run: estimate more conservatively, so the next
-        // request is compacted (when automatic compaction is on) or trimmed to fit, and send it again. A second refusal
-        // is reported: then the configured window is probably larger than the one the server runs with.
-        if (
-          err.kind === 'context_length' &&
-          sent &&
-          !overflowRetried &&
-          !assistant.content &&
-          !assistant.reasoning &&
-          !o.signal.aborted
-        ) {
-          overflowRetried = true;
-          this.charsPerToken = overflowCharsPerToken(this.charsPerToken, sent.estimatedTokens, sent.budgetTokens);
-          this.removeMessage(o, assistant.id);
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `The conversation did not fit in the context window of ${o.model.name ?? o.model.id}. Sovran now counts its size more conservatively and retried with less of it.`,
-          });
-          iteration--;
-          continue;
-        }
-        // Only when nothing of the reply arrived: a retry must not repeat text the user already saw.
-        const wait = err.retryAfterMs ?? RETRY_DELAYS_MS[retries];
-        if (
-          err.status !== undefined &&
-          RETRY_STATUS.has(err.status) &&
-          wait !== undefined &&
-          retries < RETRY_DELAYS_MS.length &&
-          wait <= MAX_RETRY_AFTER_MS &&
-          !assistant.content &&
-          !assistant.reasoning &&
-          !o.signal.aborted
-        ) {
-          retries++;
-          this.removeMessage(o, assistant.id);
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `${o.model.name ?? o.model.id} is busy (HTTP ${err.status}). Retrying in ${Math.ceil(wait / 1000)} s (attempt ${retries} of ${RETRY_DELAYS_MS.length}).`,
-          });
-          await (this.deps.sleep ?? sleep)(wait, o.signal);
-          iteration--;
-          continue;
-        }
-        assistant.streaming = undefined;
-        if (err.kind === 'cancelled' || o.signal.aborted) {
-          this.commitOrDrop(o, assistant);
-          return { reason: 'cancelled' };
-        }
-        const info: ErrorInfo = {
-          kind: err.kind,
-          message: redact(err.message, o.secrets ?? []),
-          hint: err.hint,
-        };
-        assistant.error = info;
-        this.deps.logger.warn(`Provider error (${err.kind}): ${info.message}`);
-        o.emit({ type: 'message_committed', message: { ...assistant } });
-        return { reason: 'error', error: info };
+        const recovery = this.recoveryFor(err, o, key, state, { assistant, toolMode, vision, sent: built });
+        if (!recovery) return this.failTurn(o, assistant, err);
+        // The step is sent again: what was started of it goes, and the iteration keeps its number.
+        this.removeMessage(o, assistant.id);
+        o.emit({ type: 'notice', level: 'info', message: recovery.notice });
+        if (recovery.waitMs !== undefined) await (this.deps.sleep ?? sleep)(recovery.waitMs, o.signal);
+        iteration--;
+        continue;
       }
 
-      retries = 0;
-      if (measured !== undefined) {
-        this.charsPerToken = calibrateCharsPerToken(this.charsPerToken, measured, turn.promptTokens);
+      state.retries = 0;
+      // Images are estimated apart from text, so a request that carries any cannot calibrate the ratio.
+      if (!built.request.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))) {
+        this.charsPerToken = calibrateCharsPerToken(this.charsPerToken, built.estimatedTokens, turn.promptTokens);
       }
       assistant.streaming = undefined;
       assistant.content = turn.text;
@@ -463,43 +373,8 @@ export class AgentRunner {
       o.emit({ type: 'message_committed', message: { ...assistant } });
       if (turn.calls.length === 0) return { reason: 'completed' };
 
-      for (let i = 0; i < turn.calls.length; ) {
-        if (o.signal.aborted) {
-          this.cancelRemaining(o, turn.calls.slice(i));
-          return { reason: 'cancelled' };
-        }
-        // Consecutive read-only calls run together; anything else, and a lone read, runs on its own as before.
-        const reads = this.readBatch(turn.calls, i, offered);
-        const results = reads.length > 1
-          ? await this.executeReads(reads, o, offered, loadable)
-          : [await this.executeCall(turn.calls[i]!, o, offered, loadable)];
-        // Results are committed in the order of the calls, and the checks below run as if the calls ran one by one:
-        // a cancellation or the loop guard drops the results of the calls after it, as they would never have run.
-        for (const [j, result] of results.entries()) {
-          const index = i + j;
-          const call = turn.calls[index]!;
-          o.session.messages.push(result);
-          o.emit({ type: 'message_committed', message: { ...result } });
-          if (result.status === 'cancelled') {
-            this.cancelRemaining(o, turn.calls.slice(index + 1));
-            return { reason: 'cancelled' };
-          }
-          const signature = `${call.name}:${canonicalArguments(call.arguments)}`;
-          if (result.status === 'error' || result.status === 'denied') {
-            const count = (failures.get(signature) ?? 0) + 1;
-            failures.set(signature, count);
-            if (count >= LOOP_GUARD_LIMIT) {
-              const message = `Stopped: the agent repeated the same failing action (${call.name}) ${count} times.`;
-              o.emit({ type: 'notice', level: 'warning', message });
-              this.cancelRemaining(o, turn.calls.slice(index + 1));
-              return { reason: 'error', error: { kind: 'loop_guard', message } };
-            }
-          } else {
-            failures.delete(signature);
-          }
-        }
-        i += results.length;
-      }
+      const stopped = await this.runCalls(o, turn.calls, built.offered, built.loadable, state.failures);
+      if (stopped) return stopped;
     }
 
     o.emit({
@@ -508,6 +383,183 @@ export class AgentRunner {
       message: `Reached the limit of ${o.settings.maxIterations} steps. Send "continue" to keep going, or raise sovran.agent.maxIterations.`,
     });
     return { reason: 'max_iterations' };
+  }
+
+  /**
+   * Builds the next request, compacting the conversation first (once per run, when automatic compaction is on) if it
+   * no longer fits, and reports the context it fills. Undefined when the run was cancelled meanwhile.
+   */
+  private async prepareRequest(
+    o: RunOptions,
+    state: RunState,
+    toolMode: ResolvedToolMode,
+    vision: boolean,
+    targeted: { messageId: string; attachments: readonly ContextAttachment[] } | undefined,
+  ) {
+    let built = this.buildRequest(o, toolMode, vision, targeted);
+    if (built.droppedTurns > 0 && o.autoCompact && !state.compacted) {
+      state.compacted = true;
+      if (await this.compact(o)) {
+        // The prompt changed from the start: a good moment to drop tools the conversation no longer uses.
+        this.prepareToolUnits(o);
+        built = this.buildRequest(o, toolMode, vision, targeted);
+      }
+      if (o.signal.aborted) return undefined;
+    }
+    if (built.droppedTurns > 0) {
+      o.emit({
+        type: 'notice',
+        level: 'info',
+        message: `Context window is full: ${built.droppedTurns} earlier exchange(s) are no longer sent to the model.`,
+      });
+    }
+    o.emit({
+      type: 'context',
+      estimatedTokens: built.estimatedTokens,
+      budgetTokens: built.budgetTokens,
+      contextWindow: built.contextWindow,
+      breakdown: built.breakdown,
+      sources: [...(o.projectInstructionsSource ? [o.projectInstructionsSource] : []), ...built.sources],
+    });
+    return built;
+  }
+
+  /**
+   * How the run recovers from a provider error by sending the step again, or undefined when it does not. Each recovery
+   * is used at most once per run (busy servers: a few times per step) and is recorded in `state`. The order matters:
+   * a refusal of images or tools is not a busy server, whatever its status.
+   */
+  private recoveryFor(
+    err: ProviderError,
+    o: RunOptions,
+    key: string,
+    state: RunState,
+    step: FailedStep,
+  ): Recovery | undefined {
+    const name = o.model.name ?? o.model.id;
+    // Nothing of the reply arrived: sending the step again does not repeat text the user already saw.
+    const unseen = !step.assistant.content && !step.assistant.reasoning && !o.signal.aborted;
+    // Like tools: an unconfigured model that refuses images is remembered as text-only, and the step is retried with
+    // each image's name in its place. A model configured with `vision: true` reports the error instead.
+    if (err.kind === 'vision_unsupported' && step.vision && o.model.vision === undefined && !state.visionRefused) {
+      state.visionRefused = true;
+      this.deps.capabilities.set(key, { ...this.deps.capabilities.get(key), vision: false, updatedAt: this.now() });
+      return {
+        notice: `${name} does not accept images. Sovran sent their names instead and retried; it will not send images to this model again.`,
+      };
+    }
+    if (
+      err.kind === 'tools_unsupported' &&
+      step.toolMode === 'native' &&
+      (o.model.toolMode ?? 'auto') === 'auto' &&
+      !state.downgraded
+    ) {
+      state.downgraded = true;
+      // Merge: the same record also holds the limits the server reported.
+      this.deps.capabilities.set(key, {
+        ...this.deps.capabilities.get(key),
+        toolMode: 'prompted',
+        updatedAt: this.now(),
+      });
+      return {
+        notice: `${name} rejected native tool calling. Sovran switched this model to prompted tools and retried.`,
+      };
+    }
+    // The server counts more tokens than Sovran estimated. Once per run: estimate more conservatively, so the next
+    // request is compacted (when automatic compaction is on) or trimmed to fit. A second refusal is reported: then the
+    // configured window is probably larger than the one the server runs with.
+    if (err.kind === 'context_length' && step.sent && !state.overflowRetried && unseen) {
+      state.overflowRetried = true;
+      this.charsPerToken = overflowCharsPerToken(this.charsPerToken, step.sent.estimatedTokens, step.sent.budgetTokens);
+      return {
+        notice: `The conversation did not fit in the context window of ${name}. Sovran now counts its size more conservatively and retried with less of it.`,
+      };
+    }
+    const wait = err.retryAfterMs ?? RETRY_DELAYS_MS[state.retries];
+    if (
+      err.status !== undefined &&
+      RETRY_STATUS.has(err.status) &&
+      wait !== undefined &&
+      state.retries < RETRY_DELAYS_MS.length &&
+      wait <= MAX_RETRY_AFTER_MS &&
+      unseen
+    ) {
+      state.retries++;
+      return {
+        notice: `${name} is busy (HTTP ${err.status}). Retrying in ${Math.ceil(wait / 1000)} s (attempt ${state.retries} of ${RETRY_DELAYS_MS.length}).`,
+        waitMs: wait,
+      };
+    }
+    return undefined;
+  }
+
+  /** Ends the run on a provider error it does not recover from, keeping what arrived of the reply with the error. */
+  private failTurn(o: RunOptions, assistant: AssistantMessage, err: ProviderError): RunOutcome {
+    assistant.streaming = undefined;
+    if (err.kind === 'cancelled' || o.signal.aborted) {
+      this.commitOrDrop(o, assistant);
+      return { reason: 'cancelled' };
+    }
+    const info: ErrorInfo = {
+      kind: err.kind,
+      message: redact(err.message, o.secrets ?? []),
+      hint: err.hint,
+    };
+    assistant.error = info;
+    this.deps.logger.warn(`Provider error (${err.kind}): ${info.message}`);
+    o.emit({ type: 'message_committed', message: { ...assistant } });
+    return { reason: 'error', error: info };
+  }
+
+  /**
+   * Runs the tool calls of one reply and commits their results in order. Returns how the run ends when a call was
+   * cancelled or the loop guard stopped it; undefined when the run goes on.
+   */
+  private async runCalls(
+    o: RunOptions,
+    calls: readonly ToolCall[],
+    offered: ReadonlyMap<string, AnyTool>,
+    loadable: readonly LoadableUnit[],
+    failures: Map<string, number>,
+  ): Promise<RunOutcome | undefined> {
+    for (let i = 0; i < calls.length; ) {
+      if (o.signal.aborted) {
+        this.cancelRemaining(o, calls.slice(i));
+        return { reason: 'cancelled' };
+      }
+      // Consecutive read-only calls run together; anything else, and a lone read, runs on its own as before.
+      const reads = this.readBatch(calls, i, offered);
+      const results = reads.length > 1
+        ? await this.executeReads(reads, o, offered, loadable)
+        : [await this.executeCall(calls[i]!, o, offered, loadable)];
+      // Results are committed in the order of the calls, and the checks below run as if the calls ran one by one:
+      // a cancellation or the loop guard drops the results of the calls after it, as they would never have run.
+      for (const [j, result] of results.entries()) {
+        const index = i + j;
+        const call = calls[index]!;
+        o.session.messages.push(result);
+        o.emit({ type: 'message_committed', message: { ...result } });
+        if (result.status === 'cancelled') {
+          this.cancelRemaining(o, calls.slice(index + 1));
+          return { reason: 'cancelled' };
+        }
+        const signature = `${call.name}:${canonicalArguments(call.arguments)}`;
+        if (result.status === 'error' || result.status === 'denied') {
+          const count = (failures.get(signature) ?? 0) + 1;
+          failures.set(signature, count);
+          if (count >= LOOP_GUARD_LIMIT) {
+            const message = `Stopped: the agent repeated the same failing action (${call.name}) ${count} times.`;
+            o.emit({ type: 'notice', level: 'warning', message });
+            this.cancelRemaining(o, calls.slice(index + 1));
+            return { reason: 'error', error: { kind: 'loop_guard', message } };
+          }
+        } else {
+          failures.delete(signature);
+        }
+      }
+      i += results.length;
+    }
+    return undefined;
   }
 
   private buildRequest(
