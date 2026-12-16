@@ -449,3 +449,52 @@ describe('AgentRunner parallel reads', () => {
     expect(toolMsgs(t.session).map((m) => m.status)).toEqual(['error', 'error', 'error', 'cancelled']);
   });
 });
+
+describe('AgentRunner token calibration', () => {
+  const contexts = (events: AgentEvent[]) =>
+    events.flatMap((e) => (e.type === 'context' ? [e.estimatedTokens] : []));
+  const usage = (promptTokens: number) => ({ type: 'usage' as const, promptTokens });
+  /** Two requests: a read, then the answer. `report` says what the server counted for the first one. */
+  const twoTurns = (report?: number) => [
+    [call(0, 'read_file', { path: 'src/a.ts' }), ...(report ? [usage(report)] : [])],
+    [text('ok')],
+  ];
+
+  it('estimates the next request with the ratio the server reported', async () => {
+    const control = setup(twoTurns());
+    await control.run();
+    const [first, second] = contexts(control.events);
+    expect(first).toBeGreaterThan(1000);
+
+    // The server counted fewer tokens than estimated: the next estimate shrinks towards its count.
+    const sparse = setup(twoTurns(Math.round(first! * 0.8)));
+    await sparse.run();
+    const [sparseFirst, sparseSecond] = contexts(sparse.events);
+    expect(sparseFirst).toBe(first);
+    expect(sparseSecond).toBeLessThan(second!);
+
+    // It counted more: the next estimate grows.
+    const dense = setup(twoTurns(Math.round(first! * 1.3)));
+    await dense.run();
+    expect(contexts(dense.events)[1]).toBeGreaterThan(second!);
+  });
+
+  it('starts every run from the fixed ratio', async () => {
+    /** Two runs in one chat; only the first run's usage report differs. */
+    const twoRuns = async (report?: number) => {
+      const t = setup([...twoTurns(report), [text('again')]]);
+      await t.run();
+      const first = contexts(t.events);
+      t.session.messages.push({ role: 'user', id: 'u2', content: 'go', createdAt: 0 });
+      t.events.length = 0;
+      await t.run();
+      return { first, second: contexts(t.events) };
+    };
+    const plain = await twoRuns();
+    const calibrated = await twoRuns(100_000);
+    // The report changed the estimates of the first run...
+    expect(calibrated.first[1]).toBeGreaterThan(plain.first[1]!);
+    // ...but the next run starts again from 3.5 characters per token.
+    expect(calibrated.second[0]).toBe(plain.second[0]);
+  });
+});

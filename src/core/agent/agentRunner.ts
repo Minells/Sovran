@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { planCompaction, renderForSummary, summarize } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
-import { buildContext, CHARS_PER_TOKEN, estimateTokens } from '../context/contextManager';
+import { buildContext, calibrateCharsPerToken, CHARS_PER_TOKEN, estimateTokens } from '../context/contextManager';
 import { knownContextWindow, resultBudgetShare } from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
 import { commandPathRisks } from '../permissions/commands';
@@ -132,6 +132,8 @@ interface TurnResult {
   text: string;
   reasoning: string;
   calls: ToolCall[];
+  /** The prompt tokens the server counted for this request, when it reported usage. */
+  promptTokens?: number;
 }
 
 const LOOP_GUARD_LIMIT = 3;
@@ -187,6 +189,12 @@ async function settleLimited<T, R>(
 export class AgentRunner {
   private readonly newId: () => string;
   private readonly now: () => number;
+  /**
+   * Characters per token for the context estimates of the current run. It starts at CHARS_PER_TOKEN and moves towards
+   * what the server counts, when it reports usage; it is never kept between runs. Tool loading decisions keep the
+   * fixed ratio, so the units offered do not change in the middle of a run.
+   */
+  private charsPerToken = CHARS_PER_TOKEN;
 
   constructor(private readonly deps: AgentDeps) {
     this.newId = deps.newId ?? (() => randomUUID());
@@ -194,6 +202,7 @@ export class AgentRunner {
   }
 
   async run(o: RunOptions): Promise<RunOutcome> {
+    this.charsPerToken = CHARS_PER_TOKEN;
     const key = capabilityKey(o.providerId, o.model.id);
     const failures = new Map<string, number>();
     let downgraded = false;
@@ -269,6 +278,8 @@ export class AgentRunner {
       let turn: TurnResult;
       let offered: ReadonlyMap<string, AnyTool>;
       let loadable: readonly LoadableUnit[];
+      /** The estimate of the request sent, when it can calibrate the ratio (images are estimated apart from text). */
+      let measured: number | undefined;
       try {
         const failure = lastFailure();
         if (failure !== failed) {
@@ -314,6 +325,9 @@ export class AgentRunner {
         const request = built.request;
         offered = built.offered;
         loadable = built.loadable;
+        measured = request.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))
+          ? undefined
+          : built.estimatedTokens;
         o.session.messages.push(assistant);
         o.emit({ type: 'message_started', message: { ...assistant } });
         turn = await this.streamTurn(assistant, request, toolMode, o);
@@ -400,6 +414,9 @@ export class AgentRunner {
       }
 
       retries = 0;
+      if (measured !== undefined) {
+        this.charsPerToken = calibrateCharsPerToken(this.charsPerToken, measured, turn.promptTokens);
+      }
       assistant.streaming = undefined;
       assistant.content = turn.text;
       if (turn.reasoning) assistant.reasoning = turn.reasoning;
@@ -489,10 +506,12 @@ export class AgentRunner {
       projectInstructions: o.projectInstructions,
     });
     const { contextWindow, budgetTokens } = this.inputBudget(o);
-    const schemaTokens = toolMode === 'native' ? estimateTokens(JSON.stringify(schemas)) : 0;
+    const schemaTokens = toolMode === 'native' ? estimateTokens(JSON.stringify(schemas), this.charsPerToken) : 0;
     // Prompted tools are described inside the system prompt; the breakdown still counts them as tools.
     const promptedToolTokens =
-      toolMode === 'prompted' && schemas.length ? estimateTokens(renderToolInstructions(schemas)) : 0;
+      toolMode === 'prompted' && schemas.length
+        ? estimateTokens(renderToolInstructions(schemas), this.charsPerToken)
+        : 0;
     const messages = messagesForModel(o.session);
     const resume = o.resume;
     const anchor = resume ? messages.findIndex((m) => m.id === resume.afterMessageId) : -1;
@@ -520,6 +539,7 @@ export class AgentRunner {
       vision,
       targeted: targeted && continueId ? { ...targeted, messageId: continueId } : targeted,
       secrets: o.secrets,
+      charsPerToken: this.charsPerToken,
     });
     return {
       offered: new Map(tools.map((tool) => [tool.name, tool])),
@@ -563,7 +583,7 @@ export class AgentRunner {
    */
   private toolSettings(o: Pick<RunOptions, 'model' | 'settings'>): ToolSettings {
     const { budgetTokens, knownWindow } = this.inputBudget(o);
-    const cap = Math.floor(budgetTokens * resultBudgetShare(knownWindow) * CHARS_PER_TOKEN);
+    const cap = Math.floor(budgetTokens * resultBudgetShare(knownWindow) * this.charsPerToken);
     const maxToolResultChars = Math.min(o.settings.tools.maxToolResultChars, Math.max(MIN_RESULT_CHARS, cap));
     return { ...o.settings.tools, maxToolResultChars };
   }
@@ -708,6 +728,7 @@ export class AgentRunner {
     let text = '';
     let reasoning = '';
     let finishReason: string | null = null;
+    let promptTokens: number | undefined;
 
     const onSegments = (segments: { kind: string; text: string }[]) => {
       for (const s of segments) {
@@ -750,6 +771,7 @@ export class AgentRunner {
           break;
         }
         case 'usage':
+          if (ev.promptTokens) promptTokens = ev.promptTokens;
           o.emit({ type: 'usage', promptTokens: ev.promptTokens, completionTokens: ev.completionTokens });
           break;
         case 'finish':
@@ -790,7 +812,7 @@ export class AgentRunner {
         );
       }
     }
-    return { text: text.trim(), reasoning: reasoning.trim(), calls };
+    return { text: text.trim(), reasoning: reasoning.trim(), calls, ...(promptTokens ? { promptTokens } : {}) };
   }
 
   /**

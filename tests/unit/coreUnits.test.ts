@@ -2,7 +2,14 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TaggedStreamParser } from '../../src/core/agent/taggedStream';
 import { parseToolCallBlock, repairJson } from '../../src/core/agent/promptedTools';
-import { buildContext } from '../../src/core/context/contextManager';
+import {
+  buildContext,
+  calibrateCharsPerToken,
+  CHARS_PER_TOKEN,
+  estimateTokens,
+  MAX_CHARS_PER_TOKEN,
+  MIN_CHARS_PER_TOKEN,
+} from '../../src/core/context/contextManager';
 import { commandRiskHints, hasShellMetacharacters, matchesAllowList } from '../../src/core/permissions/commands';
 import { decide, type PolicyInput } from '../../src/core/permissions/policy';
 import { resolveToolMode } from '../../src/core/providers/capabilities';
@@ -175,5 +182,56 @@ describe('session model', () => {
     expect(fixed.messages).toHaveLength(2);
     expect(fixed.messages[1]).toMatchObject({ role: 'tool', toolCallId: 'c', status: 'cancelled' });
     expect((fixed.messages[0] as { streaming?: boolean }).streaming).toBeUndefined();
+  });
+});
+
+describe('token estimate calibration', () => {
+  /** One request of `chars` characters estimated with `current`, counted by a tokenizer with `trueRatio`. */
+  const step = (current: number, trueRatio: number, chars = 40_000) =>
+    calibrateCharsPerToken(current, Math.ceil(chars / current), Math.ceil(chars / trueRatio));
+
+  it('converges on the ratio the server counts', () => {
+    let ratio = CHARS_PER_TOKEN;
+    const seen: number[] = [];
+    for (let i = 0; i < 12; i++) seen.push((ratio = step(ratio, 4.1)));
+    expect(seen[0]).toBeGreaterThan(CHARS_PER_TOKEN);
+    expect(seen[0]).toBeLessThan(4.1);
+    expect(Math.abs(ratio - 4.1)).toBeLessThan(0.02);
+    // A denser tokenizer lowers the ratio, so the estimates grow.
+    let dense = CHARS_PER_TOKEN;
+    for (let i = 0; i < 12; i++) dense = step(dense, 3);
+    expect(Math.abs(dense - 3)).toBeLessThan(0.02);
+  });
+
+  it('stays within 2.5 and 5 characters per token', () => {
+    let low = CHARS_PER_TOKEN;
+    let high = CHARS_PER_TOKEN;
+    for (let i = 0; i < 30; i++) {
+      low = step(low, 1);
+      high = step(high, 12);
+    }
+    expect(low).toBe(MIN_CHARS_PER_TOKEN);
+    expect(high).toBe(MAX_CHARS_PER_TOKEN);
+  });
+
+  it('keeps the ratio without a usable report, or for a request too small to say much', () => {
+    expect(calibrateCharsPerToken(3.5, 10_000, undefined)).toBe(3.5);
+    expect(calibrateCharsPerToken(3.5, 10_000, 0)).toBe(3.5);
+    expect(calibrateCharsPerToken(3.5, 400, 200)).toBe(3.5);
+  });
+
+  it('estimates and builds the context with the calibrated ratio', () => {
+    expect(estimateTokens('x'.repeat(100))).toBe(29);
+    expect(estimateTokens('x'.repeat(100), 5)).toBe(20);
+    const options = {
+      systemPrompt: 's'.repeat(7000),
+      messages: [{ role: 'user' as const, id: 'u', content: 'q'.repeat(7000), createdAt: 0 }],
+      toolMode: 'native' as const,
+      budgetTokens: 100_000,
+      toolSchemaTokens: 0,
+      maxToolResultChars: 2000,
+    };
+    expect(buildContext(options).estimatedTokens).toBe(8 + 2 * 2000);
+    expect(buildContext({ ...options, charsPerToken: 5 }).estimatedTokens).toBe(8 + 2 * 1400);
   });
 });
