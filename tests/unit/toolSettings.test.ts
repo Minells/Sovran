@@ -94,11 +94,26 @@ describe('limits that scale with the model window', () => {
     expect(readSettings().agent).toMatchObject({ maxIterations: 40, adaptive: { maxIterations: false } });
   });
 
+  it('scales the tool result limit only while the user has not set it', () => {
+    expect(readSettings().agent).toMatchObject({
+      tools: { maxToolResultChars: 20_000 },
+      adaptive: { maxToolResultChars: true },
+    });
+    config.workspace['context.maxToolResultChars'] = 20_000;
+    expect(readSettings().agent).toMatchObject({
+      tools: { maxToolResultChars: 20_000 },
+      adaptive: { maxToolResultChars: false },
+    });
+  });
+
   it('keeps a step limit chosen in Settings even when it equals the default', async () => {
     config.defaults['agent.maxIterations'] = 25;
     config.defaults['context.autoCompact'] = true;
     await writeSetting({ key: 'agent.maxIterations', value: 25 });
     expect(config.user['agent.maxIterations']).toBe(25);
+    config.defaults['context.maxToolResultChars'] = 20_000;
+    await writeSetting({ key: 'context.maxToolResultChars', value: 20_000 });
+    expect(config.user['context.maxToolResultChars']).toBe(20_000);
     // Other keys still drop a value equal to the default, so settings.json stays minimal.
     config.user['context.autoCompact'] = false;
     await writeSetting({ key: 'context.autoCompact', value: true });

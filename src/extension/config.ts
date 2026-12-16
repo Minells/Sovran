@@ -4,7 +4,7 @@ import type { AgentSettings } from '../core/agent/agentRunner';
 import { mergeMcpEntries, parseMcpServers, type McpServerConfig } from '../core/mcp/config';
 import type { ApprovalMode } from '../core/permissions/policy';
 import type { Logger } from '../core/ports';
-import { DEFAULT_MAX_ITERATIONS } from '../core/context/scaling';
+import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../core/providers/limits';
 import type { ProviderConfig } from '../core/providers/types';
 import type { NativeToolSetting, SettingKey, SettingUpdate, SettingsView } from '../shared/protocol';
@@ -34,7 +34,7 @@ function isSet(key: string): boolean {
  * Keys whose default scales with the model's context window. A value written from the Settings view is kept even when
  * it equals the static default: the user chose it, so it must not start scaling again.
  */
-const ADAPTIVE_KEYS: readonly SettingKey[] = ['agent.maxIterations'];
+const ADAPTIVE_KEYS: readonly SettingKey[] = ['agent.maxIterations', 'context.maxToolResultChars'];
 
 const modelSchema = z.object({
   id: z.string().min(1),
@@ -197,13 +197,19 @@ export function readSettings(): HostSettings {
       },
       tools: {
         terminalTimeoutMs: Math.max(5, userSetting('terminal.timeoutSeconds', 120)) * 1000,
-        maxToolResultChars: Math.min(200_000, Math.max(2000, setting('context.maxToolResultChars', 20_000))),
+        maxToolResultChars: Math.min(
+          200_000,
+          Math.max(2000, setting('context.maxToolResultChars', DEFAULT_MAX_TOOL_RESULT_CHARS)),
+        ),
         protectedPaths,
       },
       defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
       defaultMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
       toolLoading: userSetting<string>('tools.loading', 'auto') === 'all' ? 'all' : 'auto',
-      adaptive: { maxIterations: !isSet('agent.maxIterations') },
+      adaptive: {
+        maxIterations: !isSet('agent.maxIterations'),
+        maxToolResultChars: !isSet('context.maxToolResultChars'),
+      },
     },
     includeActiveEditor: setting('context.includeActiveEditor', true),
     projectInstructions: setting('context.projectInstructions', true),

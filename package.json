@@ -872,7 +872,7 @@
             "default": 20000,
             "minimum": 2000,
             "maximum": 200000,
-            "description": "Maximum characters of a single tool result sent to the model. Models with small context windows get less: at most about 15% of their input budget.",
+            "description": "Maximum characters of a single tool result sent to the model. Unless you set it, models whose context window Sovran knows to be 128K tokens or more get 60000. A single result never takes more than a share of the input budget: 15%, 20% from 32K tokens, 30% from 128K.",
             "order": 4
           }
         }

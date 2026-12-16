@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { planCompaction, renderForSummary, summarize } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
 import { buildContext, CHARS_PER_TOKEN, estimateTokens } from '../context/contextManager';
+import { knownContextWindow, resultBudgetShare } from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
 import { commandPathRisks } from '../permissions/commands';
 import { decide, type AgentMode, type PolicySettings, type SessionGrants } from '../permissions/policy';
@@ -54,7 +55,6 @@ import type { WebFetchPort } from '../web/types';
 import { TaggedStreamParser } from './taggedStream';
 
 /** Share of the input budget a single tool result may take: small windows get shorter results and smaller pages. */
-const RESULT_BUDGET_SHARE = 0.15;
 const MIN_RESULT_CHARS = 2000;
 
 const defaultsOf = (s: Pick<AgentSettings, 'defaultContextWindow' | 'defaultMaxOutputTokens'>) => ({
@@ -558,19 +558,28 @@ export class AgentRunner {
   }
 
   /**
-   * Tool settings for this model. The result limit is the user's, lowered for small windows so that one result
-   * cannot take more than `RESULT_BUDGET_SHARE` of the input budget; tools then page at that size.
+   * Tool settings for this model. The result limit is the user's, lowered so that one result cannot take more than a
+   * share of the input budget (15%, more for large windows: see `resultBudgetShare`); tools then page at that size.
    */
   private toolSettings(o: Pick<RunOptions, 'model' | 'settings'>): ToolSettings {
-    const cap = Math.floor(this.inputBudget(o).budgetTokens * RESULT_BUDGET_SHARE * CHARS_PER_TOKEN);
+    const { budgetTokens, knownWindow } = this.inputBudget(o);
+    const cap = Math.floor(budgetTokens * resultBudgetShare(knownWindow) * CHARS_PER_TOKEN);
     const maxToolResultChars = Math.min(o.settings.tools.maxToolResultChars, Math.max(MIN_RESULT_CHARS, cap));
     return { ...o.settings.tools, maxToolResultChars };
   }
 
-  /** The model's context window and the part of it left for the request once the reply is reserved. */
+  /**
+   * The model's context window, the part of it left for the request once the reply is reserved, and the window to
+   * scale limits by (undefined when it is only the fallback for a model Sovran knows nothing about).
+   */
   private inputBudget(o: Pick<RunOptions, 'model' | 'settings'>) {
-    const { contextWindow, reserveTokens } = effectiveLimits(o.model, o.model.serverLimits, defaultsOf(o.settings));
-    return { contextWindow, budgetTokens: Math.max(1024, contextWindow - reserveTokens) };
+    const limits = effectiveLimits(o.model, o.model.serverLimits, defaultsOf(o.settings));
+    const { contextWindow, reserveTokens } = limits;
+    return {
+      contextWindow,
+      budgetTokens: Math.max(1024, contextWindow - reserveTokens),
+      knownWindow: knownContextWindow(limits),
+    };
   }
 
   /**

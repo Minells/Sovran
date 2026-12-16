@@ -813,7 +813,7 @@ export function SettingsView() {
             />
             <NumberSetting
               label="Maximum characters per tool result"
-              help="Longer file contents and command output are shortened in the middle."
+              help="Longer file contents and command output are shortened in the middle. Unless you set it, models with a 128K-token context window or more get 60,000."
               value={s.maxToolResultChars}
               min={2000}
               max={200_000}
