@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { planCompaction, renderForSummary, summarize } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
 import { buildContext, calibrateCharsPerToken, CHARS_PER_TOKEN, estimateTokens } from '../context/contextManager';
-import { knownContextWindow, resultBudgetShare } from '../context/scaling';
+import { knownContextWindow, resultBudgetShare, targetedContextLimits } from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
 import { commandPathRisks } from '../permissions/commands';
 import { decide, type AgentMode, type PolicySettings, type SessionGrants } from '../permissions/policy';
@@ -249,6 +249,7 @@ export class AgentRunner {
       excluded: target.excluded,
       allowed,
       secrets: o.secrets,
+      ...targetedContextLimits(this.inputBudget(o).knownWindow),
       tool: {
         workspace: this.deps.workspace,
         process: this.deps.process,

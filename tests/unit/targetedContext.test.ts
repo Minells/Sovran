@@ -6,10 +6,16 @@ import { FakeProcess, MemoryWorkspace } from '../fixtures/fakes';
 
 const lines = Array.from({ length: 45 }, (_, i) => `source line ${i + 1}`).join('\n');
 
-function select(workspace: WorkspacePort, prompt: string, allowed = () => true) {
+function select(
+  workspace: WorkspacePort,
+  prompt: string,
+  allowed = () => true,
+  limits: { maxFileBytes?: number; maxExcerpts?: number } = {},
+) {
   return selectTargetedContext({
     prompt,
     allowed,
+    ...limits,
     excluded: (_root, local) => local.startsWith('generated/'),
     tool: {
       workspace,
@@ -67,6 +73,28 @@ describe('targeted context', () => {
     );
     workspace.trusted = false;
     expect(await select(ws, 'Fix src/a.ts:17')).toEqual([]);
+  });
+
+  it('reads larger files and adds more excerpts when the limits allow it', async () => {
+    const files = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`src/f${i}.ts`, lines]));
+    const big = `${'// padding\n'.repeat(30_000)}export const big = 1;\n`;
+    const workspace = new MemoryWorkspace({ ...files, 'src/big.ts': big });
+    const frames = Array.from({ length: 15 }, (_, i) => `src/f${i}.ts:20`).join('\n');
+
+    const fewer = await select(workspace, `Fix this error:\n${frames}`);
+    expect(fewer).toHaveLength(10);
+    const more = await select(workspace, `Fix this error:\n${frames}`, undefined, { maxExcerpts: 20 });
+    expect(more.length).toBeGreaterThan(10);
+    expect(more.length).toBeLessThanOrEqual(20);
+    // Every frame now gets its excerpt, not only the first ten.
+    expect(new Set(more.map((a) => a.path))).toEqual(new Set(Object.keys(files)));
+
+    // 330 KB: over the default 256 KiB, within 512 KiB.
+    expect(big.length).toBeGreaterThan(256 * 1024);
+    expect(await select(workspace, 'Fix src/big.ts:30001')).toEqual([]);
+    const read = await select(workspace, 'Fix src/big.ts:30001', undefined, { maxFileBytes: 512 * 1024 });
+    expect(read.length).toBeGreaterThan(0);
+    expect(new Set(read.map((a) => a.path))).toEqual(new Set(['src/big.ts']));
   });
 
   it('keeps explicit attachments first and reports only the range that fits the wire budget', () => {

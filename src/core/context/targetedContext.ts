@@ -4,6 +4,7 @@ import { isProtectedPath } from '../permissions/policy';
 import type { SemanticLocation, WorkspacePort, WorkspaceRoot } from '../ports';
 import { isInside, resolveAndVerify } from '../security/paths';
 import { redactKnown } from '../security/redact';
+import { DEFAULT_TARGETED_MAX_EXCERPTS, DEFAULT_TARGETED_MAX_FILE_BYTES } from './scaling';
 import type { ContextAttachment, ContextOrigin } from '../sessions/model';
 import { isProbablyBinary } from '../tools/edits';
 import type { ToolContext } from '../tools/types';
@@ -49,8 +50,6 @@ interface Location {
 const FIX = /\b(?:fix|bug|error|failed|failing|failure|errore|correggi|sistem\w*|fallit\w*)\b/i;
 const REFACTOR = /\b(?:refactor\w*|rename|rinomin\w*|references?|riferimenti|usages?)\b/i;
 const REVIEW = /\b(?:review|diff|changes|modifiche|revisione)\b/i;
-const MAX_FILE_BYTES = 256 * 1024;
-const MAX_EXCERPTS = 10;
 
 export function stackLocations(text: string): Location[] {
   return Array.from(text.matchAll(/((?:[A-Za-z]:)?[.\w/\\@-]+\.[\w-]+):(\d+)(?::\d+)?/g), (m) => ({
@@ -71,10 +70,16 @@ export interface TargetedContextOptions {
   allowed: (name: string) => boolean;
   excluded: ExcludedFile;
   secrets?: readonly (string | undefined)[];
+  /** Larger files are not read (default 256 KiB; models with a large window may read more, see `targetedContextLimits`). */
+  maxFileBytes?: number;
+  /** At most this many excerpts are added (default 10). */
+  maxExcerpts?: number;
 }
 
 export async function selectTargetedContext(o: TargetedContextOptions): Promise<ContextAttachment[]> {
   const { workspace, signal } = o.tool;
+  const maxFileBytes = o.maxFileBytes ?? DEFAULT_TARGETED_MAX_FILE_BYTES;
+  const maxExcerpts = o.maxExcerpts ?? DEFAULT_TARGETED_MAX_EXCERPTS;
   const allowed = (name: string) => !signal.aborted && workspace.isTrusted() && o.allowed(name);
   if (!allowed('read_file')) return [];
   const checked = (file: string) =>
@@ -196,15 +201,15 @@ export async function selectTargetedContext(o: TargetedContextOptions): Promise<
   const result: Array<ContextAttachment & { canonical: string }> = [];
   const files = new Map<string, string[]>();
   for (const hint of [...stack, ...located].slice(0, 50)) {
-    if (!allowed('read_file') || result.length === MAX_EXCERPTS) break;
+    if (!allowed('read_file') || result.length === maxExcerpts) break;
     const file = await checked(hint.path);
     if (!file) continue;
     let lines = files.get(file.canonical);
     if (!lines) {
       const stat = await workspace.stat(file.absolute);
-      if (!allowed('read_file') || !stat || stat.type !== 'file' || stat.size > MAX_FILE_BYTES) continue;
+      if (!allowed('read_file') || !stat || stat.type !== 'file' || stat.size > maxFileBytes) continue;
       const text = await workspace.readFile(file.absolute).catch(() => '');
-      if (!text || text.length > MAX_FILE_BYTES || isProbablyBinary(text)) continue;
+      if (!text || text.length > maxFileBytes || isProbablyBinary(text)) continue;
       lines = text.split(/\r?\n/);
       files.set(file.canonical, lines);
     }
@@ -223,7 +228,7 @@ export async function selectTargetedContext(o: TargetedContextOptions): Promise<
         ];
       });
     }
-    for (const { startLine, endLine } of remaining.slice(0, MAX_EXCERPTS - result.length)) {
+    for (const { startLine, endLine } of remaining.slice(0, maxExcerpts - result.length)) {
       result.push({
         canonical: file.canonical,
         kind: 'selection',
