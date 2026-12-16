@@ -53,7 +53,7 @@ import { OpenAICompatibleProvider } from '../core/providers/openaiCompatible';
 import { parseModelReference, resolveInfillModel, selectActModel } from '../core/providers/modelSelection';
 import { normalizeApiKey, probeConnection } from '../core/providers/connection';
 import { effectiveLimits, type ModelInfo, type ServerLimits } from '../core/providers/limits';
-import { knownContextWindow, scaleAgentSettings } from '../core/context/scaling';
+import { attachmentLimits, knownContextWindow, scaleAgentSettings } from '../core/context/scaling';
 import type { ModelConfig, ProviderConfig } from '../core/providers/types';
 import {
   PathError,
@@ -142,9 +142,7 @@ import { ConfigFileBusyError, type ConfigFileHost } from './configFileHost';
 import type { McpHost } from './mcpHost';
 import type { HostLogger, ProviderSecrets, SovranStatusBar } from './services';
 
-const MAX_ATTACHMENT_CHARS = 50_000;
-const MAX_EDITOR_FILE_CHARS = 12_000;
-/** Larger files are refused rather than read into memory only to be truncated to MAX_ATTACHMENT_CHARS. */
+/** Larger files are refused rather than read into memory only to be truncated (see `attachmentLimits`). */
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 /** Converted documents kept for the send (and for files attached again), keyed by path and checked by size and mtime. */
 const DOCUMENT_CACHE_SIZE = 16;
@@ -1095,6 +1093,8 @@ export class SovranController implements vscode.Disposable {
 
   private async collectAttachments(surface: Surface): Promise<ContextAttachment[]> {
     const out: ContextAttachment[] = [];
+    // Models with a large window take more of each file; the request still fits everything to the budget.
+    const { maxEditorFileChars, maxAttachmentChars } = attachmentLimits(this.nextRunWindow());
     const ed = this.textEditor();
     if (surface.includeEditor && ed && ed.document.uri.scheme === 'file') {
       const rel = vscode.workspace.asRelativePath(
@@ -1115,8 +1115,8 @@ export class SovranController implements vscode.Disposable {
             path: rel,
             startLine: sel.start.line + 1,
             endLine: sel.end.line + 1,
-            content: text.slice(0, MAX_ATTACHMENT_CHARS),
-            truncated: text.length > MAX_ATTACHMENT_CHARS || undefined,
+            content: text.slice(0, maxAttachmentChars),
+            truncated: text.length > maxAttachmentChars || undefined,
           });
         } else {
           const text = ed.document.getText();
@@ -1124,8 +1124,8 @@ export class SovranController implements vscode.Disposable {
             kind: 'file',
             origin: 'editor',
             path: rel,
-            content: text.slice(0, MAX_EDITOR_FILE_CHARS),
-            truncated: text.length > MAX_EDITOR_FILE_CHARS || undefined,
+            content: text.slice(0, maxEditorFileChars),
+            truncated: text.length > maxEditorFileChars || undefined,
           });
         }
       }
@@ -1159,8 +1159,8 @@ export class SovranController implements vscode.Disposable {
           out.push({
             kind: 'file',
             path: a.path,
-            content: markdown.slice(0, MAX_ATTACHMENT_CHARS),
-            truncated: truncated || markdown.length > MAX_ATTACHMENT_CHARS || undefined,
+            content: markdown.slice(0, maxAttachmentChars),
+            truncated: truncated || markdown.length > maxAttachmentChars || undefined,
             format,
             ...(detail ? { detail } : {}),
             ...(a.external ? { external: true } : {}),
@@ -1176,8 +1176,8 @@ export class SovranController implements vscode.Disposable {
         out.push({
           kind: 'file',
           path: a.path,
-          content: text.slice(0, MAX_ATTACHMENT_CHARS),
-          truncated: text.length > MAX_ATTACHMENT_CHARS || undefined,
+          content: text.slice(0, maxAttachmentChars),
+          truncated: text.length > maxAttachmentChars || undefined,
           ...(a.external ? { external: true } : {}),
         });
       } catch (e) {
@@ -1311,7 +1311,7 @@ export class SovranController implements vscode.Disposable {
           absolute,
           stat,
           async () => new Uint8Array(await fs.readFile(absolute)),
-          MAX_ATTACHMENT_CHARS,
+          attachmentLimits(this.nextRunWindow()).maxAttachmentChars,
         ),
     );
   }
@@ -2581,16 +2581,28 @@ export class SovranController implements vscode.Disposable {
   }
 
   private resolveModel(session: Session): { provider: ProviderConfig; model: ModelConfig } | undefined {
+    const resolved = this.nextRunModel();
+    if (!resolved) {
+      this.notice('error', 'Add a model provider before chatting.', this.surfaceFor(session.id));
+      void this.setView(this.sidebar, 'providers');
+    }
+    return resolved;
+  }
+
+  /** The provider and model the next request uses, with the limits the server reported; undefined when none is set. */
+  private nextRunModel(): { provider: ProviderConfig; model: ModelConfig } | undefined {
     const sel = this.effectiveModel();
     const provider = sel && this.providers.find((p) => p.id === sel.providerId);
     const model = sel && provider?.models?.find((m) => m.id === sel.modelId);
-    if (!provider || !model) {
-      this.notice('error', 'Add a model provider before chatting.', this.surfaceFor(session.id));
-      void this.setView(this.sidebar, 'providers');
-      return undefined;
-    }
+    if (!provider || !model) return undefined;
     // A copy: the limits the server reported are used for this run and never written back to settings or the file.
     return { provider, model: { ...model, serverLimits: this.serverLimits(provider.id, model.id) } };
+  }
+
+  /** The known context window of the model the next request uses (see `knownWindow`). */
+  private nextRunWindow(): number | undefined {
+    const next = this.nextRunModel();
+    return next && this.knownWindow(next.model);
   }
 
   /**
