@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { planCompaction, renderForSummary, summarize } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
-import { buildContext, calibrateCharsPerToken, CHARS_PER_TOKEN, estimateTokens } from '../context/contextManager';
+import {
+  buildContext,
+  calibrateCharsPerToken,
+  CHARS_PER_TOKEN,
+  estimateTokens,
+  overflowCharsPerToken,
+} from '../context/contextManager';
 import { knownContextWindow, resultBudgetShare, targetedContextLimits } from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
 import { commandPathRisks } from '../permissions/commands';
@@ -207,6 +213,8 @@ export class AgentRunner {
     const failures = new Map<string, number>();
     let downgraded = false;
     let visionRefused = false;
+    /** Whether a request was already sent again after the server found it too long for the window. */
+    let overflowRetried = false;
     let compactedThisRun = false;
     let iteration = 0;
     let retries = 0;
@@ -281,6 +289,8 @@ export class AgentRunner {
       let loadable: readonly LoadableUnit[];
       /** The estimate of the request sent, when it can calibrate the ratio (images are estimated apart from text). */
       let measured: number | undefined;
+      /** The size of the request sent, as estimated, and the budget it was fitted to. */
+      let sent: { estimatedTokens: number; budgetTokens: number } | undefined;
       try {
         const failure = lastFailure();
         if (failure !== failed) {
@@ -329,6 +339,7 @@ export class AgentRunner {
         measured = request.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))
           ? undefined
           : built.estimatedTokens;
+        sent = { estimatedTokens: built.estimatedTokens, budgetTokens: built.budgetTokens };
         o.session.messages.push(assistant);
         o.emit({ type: 'message_started', message: { ...assistant } });
         turn = await this.streamTurn(assistant, request, toolMode, o);
@@ -371,6 +382,28 @@ export class AgentRunner {
             type: 'notice',
             level: 'info',
             message: `${o.model.name ?? o.model.id} rejected native tool calling. Sovran switched this model to prompted tools and retried.`,
+          });
+          iteration--;
+          continue;
+        }
+        // The server counts more tokens than Sovran estimated. Once per run: estimate more conservatively, so the next
+        // request is compacted (when automatic compaction is on) or trimmed to fit, and send it again. A second refusal
+        // is reported: then the configured window is probably larger than the one the server runs with.
+        if (
+          err.kind === 'context_length' &&
+          sent &&
+          !overflowRetried &&
+          !assistant.content &&
+          !assistant.reasoning &&
+          !o.signal.aborted
+        ) {
+          overflowRetried = true;
+          this.charsPerToken = overflowCharsPerToken(this.charsPerToken, sent.estimatedTokens, sent.budgetTokens);
+          this.removeMessage(o, assistant.id);
+          o.emit({
+            type: 'notice',
+            level: 'info',
+            message: `The conversation did not fit in the context window of ${o.model.name ?? o.model.id}. Sovran now counts its size more conservatively and retried with less of it.`,
           });
           iteration--;
           continue;

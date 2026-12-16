@@ -9,6 +9,7 @@ import {
   estimateTokens,
   MAX_CHARS_PER_TOKEN,
   MIN_CHARS_PER_TOKEN,
+  overflowCharsPerToken,
 } from '../../src/core/context/contextManager';
 import { commandRiskHints, hasShellMetacharacters, matchesAllowList } from '../../src/core/permissions/commands';
 import { decide, type PolicyInput } from '../../src/core/permissions/policy';
@@ -218,6 +219,16 @@ describe('token estimate calibration', () => {
     expect(calibrateCharsPerToken(3.5, 10_000, undefined)).toBe(3.5);
     expect(calibrateCharsPerToken(3.5, 10_000, 0)).toBe(3.5);
     expect(calibrateCharsPerToken(3.5, 400, 200)).toBe(3.5);
+  });
+
+  it('after an overflow, estimates the refused request above the budget', () => {
+    // Estimated at 9 000 of a 10 000 budget, but too long: the ratio drops by 10% (9 000 / 10 000), then 10% more.
+    expect(overflowCharsPerToken(3.5, 9000, 10_000)).toBeCloseTo(3.5 * 0.9 * 0.9);
+    const ratio = overflowCharsPerToken(3.5, 9000, 10_000);
+    expect(Math.ceil((9000 * 3.5) / ratio)).toBeGreaterThan(10_000);
+    // Always at least 10% lower, never below the minimum.
+    expect(overflowCharsPerToken(4, 12_000, 10_000)).toBeCloseTo(3.6);
+    expect(overflowCharsPerToken(3.5, 1000, 10_000)).toBe(MIN_CHARS_PER_TOKEN);
   });
 
   it('estimates and builds the context with the calibrated ratio', () => {

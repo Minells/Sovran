@@ -498,3 +498,48 @@ describe('AgentRunner token calibration', () => {
     expect(calibrated.second[0]).toBe(plain.second[0]);
   });
 });
+
+describe('AgentRunner context overflow', () => {
+  const overflow = () =>
+    new ProviderError('context_length', "HTTP 400: This model's maximum context length is 4000 tokens", 'Start a new chat', 400);
+  /** A model without tools, so the requests carry only the conversation, and a window it almost fills. */
+  const model = { id: 'm', toolMode: 'none' as const, contextWindow: 4000, maxOutputTokens: 500 };
+  /** Earlier exchanges that fit the budget by Sovran's estimate. */
+  const history = (session: Session) => {
+    const earlier = [1, 2, 3].flatMap((n) => [
+      { role: 'user' as const, id: `q${n}`, content: `question ${n} ${'x'.repeat(1800)}`, createdAt: 0 },
+      { role: 'assistant' as const, id: `a${n}`, content: `answer ${n} ${'y'.repeat(1800)}`, createdAt: 0 },
+    ]);
+    session.messages.unshift(...earlier);
+  };
+  const notices = (events: AgentEvent[]) => events.flatMap((e) => (e.type === 'notice' ? [e.message] : []));
+
+  it('sends less of the conversation once when the server finds it too long', async () => {
+    const t = setup([overflow(), [text('ok')]]);
+    history(t.session);
+    const outcome = await t.run({ model });
+    expect(outcome.reason).toBe('completed');
+    expect(t.provider.requests).toHaveLength(2);
+    expect(t.provider.requests[1]!.messages.length).toBeLessThan(t.provider.requests[0]!.messages.length);
+    expect(notices(t.events).some((n) => n.includes('did not fit in the context window'))).toBe(true);
+    // The refused attempt leaves nothing in the transcript.
+    expect(t.session.messages.filter((m) => m.role === 'assistant' && m.error)).toEqual([]);
+  });
+
+  it('summarizes earlier messages instead, when automatic compaction is on', async () => {
+    const t = setup([overflow(), [text('## Goal\nAnswer the questions')], [text('ok')]]);
+    history(t.session);
+    const outcome = await t.run({ model, autoCompact: true });
+    expect(outcome.reason).toBe('completed');
+    expect(t.session.compaction?.summary).toContain('Answer the questions');
+    expect(t.events.map((e) => e.type)).toContain('compacted');
+  });
+
+  it('reports a second refusal in the same run', async () => {
+    const t = setup([overflow(), overflow(), [text('never')]]);
+    history(t.session);
+    const outcome = await t.run({ model });
+    expect(outcome).toMatchObject({ reason: 'error', error: { kind: 'context_length', hint: 'Start a new chat' } });
+    expect(t.provider.requests).toHaveLength(2);
+  });
+});

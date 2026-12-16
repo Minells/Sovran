@@ -117,6 +117,12 @@ emits a notice and retries the same iteration once.
 limit) stores `vision: false` in the `CapabilityStore`, emits a notice and retries the iteration with each image's
 label in its place. The refusal applies to the rest of the run even if the store does not keep it.
 
+**Context overflow.** A `context_length` refusal before any of the reply arrived means the server counts more tokens
+than Sovran estimated. Once per run, the runner lowers the run's characters-per-token ratio so that the refused request
+estimates above the budget (and at least 10% lower, never below 2.5), emits a notice and retries the iteration: the
+next request is compacted when automatic compaction is on, and trimmed to fit otherwise. A second refusal is reported
+with its hint, since the configured window is then probably larger than the server's.
+
 ## 5. Agent loop
 
 ```mermaid

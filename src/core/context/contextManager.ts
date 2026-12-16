@@ -41,6 +41,17 @@ export function calibrateCharsPerToken(current: number, estimated: number, actua
   return Math.min(MAX_CHARS_PER_TOKEN, Math.max(MIN_CHARS_PER_TOKEN, next));
 }
 
+/**
+ * The ratio to use after the server refused a request as too long for the model's window. The request was estimated at
+ * `estimated` tokens and is in fact longer than `budgetTokens` (the window less the reply), so the ratio was at least
+ * budgetTokens / estimated times too high. The new ratio takes that out, and 10% more since the request may have been
+ * well over. It is always at least 10% below `current`, and never below MIN_CHARS_PER_TOKEN.
+ */
+export function overflowCharsPerToken(current: number, estimated: number, budgetTokens: number): number {
+  const bound = estimated > 0 && budgetTokens > 0 ? current * Math.min(1, estimated / budgetTokens) : current;
+  return Math.max(MIN_CHARS_PER_TOKEN, bound * 0.9);
+}
+
 /** Token estimates of the image parts built for a request (the parts themselves only carry a data URL). */
 const imageTokens = new WeakMap<WireContentPart, number>();
 

@@ -15,6 +15,8 @@ pre-releases and even minor versions are stable releases.
   still run one at a time, each with its own approval.
 - When the server reports token usage, a run estimates its context from what the server counts instead of a fixed
   ratio, so large models are no longer compacted or trimmed early.
+- When the server refuses a request as too long for the model's context window, Sovran summarizes or trims the
+  conversation and retries once, instead of stopping the run.
 
 ## [1.1.3] — 2026-12-04
 

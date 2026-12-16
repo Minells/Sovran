@@ -546,7 +546,7 @@ disponibili; tre crash di fila → `error` senza altri tentativi; `dispose()` du
 | A1 | Confermato | L (4 × S–M) | 4 |
 | A2 | Parzialmente confermato | S–M | 1 |
 | A3 | Parzialmente confermato | S | 0 |
-| B1 | Parzialmente confermato | S (fase 1) / L (fase 2) | 2 / rimandata |
+| B1 | Parzialmente confermato | S (fase 1) / L (fase 2) | fase 1 implementata (vedi sotto) / rimandata |
 | B2 | Parzialmente confermato | M | implementato (P1, vedi sotto) |
 | B3 | Parzialmente confermato | M | implementato (P5, vedi sotto) |
 | B4 | Respinto | — | — |
@@ -571,7 +571,7 @@ Ogni fase è una o più PR indipendenti da `main`, con commit Conventional Commi
 | 0 | A3 output del packaging | — | `package.json`, `.gitignore`, `docs/RELEASING.md`, `docs/DEVELOPMENT.md` | `chore/package-output-dir` | `npm run package`, `npm run verify:vsix -- .artifacts/*.vsix` |
 | 0b | C1/C7 note e bump facoltativo | — | `docs/IMPLEMENTATION_STATUS.md`, `package.json`, `package-lock.json`, `THIRD_PARTY_NOTICES.md`, `.github/dependabot.yml` | `chore/web-parser-bump` | `npm run check`, `npm run test -- tests/integration/webFetch.test.ts` |
 | 1 | A2 refactor di `run()` | — | `src/core/agent/agentRunner.ts`, `tests/unit/agentRunner.test.ts` (1 test nuovo) | `refactor/agent-runner-recovery` | `npm run check`; diff dei test: nessun assert modificato |
-| 2a | B1 fase 1 recupero da `context_length` | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | `feat/context-overflow-recovery` | `npm run check` |
+| 2a | B1 fase 1 recupero da `context_length` | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | fatto su `perf/large-context-models` | `npm run check` |
 | 2b | C5 guard sui fallimenti di protocollo | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | `feat/protocol-failure-guard` | `npm run check` |
 | 3a | B5 istruzioni utente | — | `package.json`, `src/extension/config.ts`, `src/core/agent/systemPrompt.ts`, controller (`startRun`), test | `feat/custom-instructions` | `npm run check`, `npm run test:extension` |
 | 3b | C3 guardrail personalizzati | — | `package.json`, `config.ts`, `commands.ts`, `policy.ts`, `approvals.test.ts`, `docs/DECISIONS.md` | `feat/custom-command-guardrails` | `npm run check` |
@@ -608,8 +608,11 @@ modelli con finestra ampia (≥128K), con un commit ciascuna più uno per le fas
 
 Rischio residuo: con un rapporto calibrato fino a 5 caratteri per token la stima può scendere fino al 30% sotto quella
 fissa. Se il server conta più token del previsto in un turno successivo (per esempio un file molto diverso dal resto),
-la richiesta può superare la finestra. B1 fase 1 (compattazione e retry su `context_length`) diventa quindi la
-prossima modifica da fare.
+la richiesta può superare la finestra. Per questo lo stesso branch implementa anche B1 fase 1: dopo un rifiuto
+`context_length`, prima che arrivi qualcosa della risposta, il runner abbassa il rapporto della run quanto basta perché
+la richiesta rifiutata risulti oltre il budget (almeno del 10%, mai sotto 2,5) e riprova una volta, compattando se la
+compattazione automatica è attiva e tagliando i turni vecchi altrimenti. Un secondo rifiuto viene segnalato con il suo
+suggerimento.
 
 ## Rischi e mitigazioni
 
