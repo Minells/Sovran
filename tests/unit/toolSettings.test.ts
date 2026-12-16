@@ -3,14 +3,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const config = vi.hoisted(() => ({
   user: {} as Record<string, unknown>,
   workspace: {} as Record<string, unknown>,
+  defaults: {} as Record<string, unknown>,
 }));
 
 vi.mock('vscode', () => ({
   ConfigurationTarget: { Global: 1 },
   workspace: {
     getConfiguration: () => ({
-      inspect: (key: string) => ({ globalValue: config.user[key], workspaceValue: config.workspace[key] }),
-      get: (_key: string, fallback: unknown) => fallback,
+      inspect: (key: string) => ({
+        globalValue: config.user[key],
+        workspaceValue: config.workspace[key],
+        defaultValue: config.defaults[key],
+      }),
+      get: (key: string, fallback: unknown) => config.workspace[key] ?? config.user[key] ?? fallback,
       update: async (key: string, value: unknown, target: number) => {
         expect(target).toBe(1);
         await Promise.resolve();
@@ -26,6 +31,7 @@ const { readSettings, readSettingsView, writeNativeToolOverride, writeSetting } 
 beforeEach(() => {
   config.user = {};
   config.workspace = {};
+  config.defaults = {};
 });
 
 describe('native tool settings', () => {
@@ -75,5 +81,27 @@ describe('native tool settings', () => {
     ]);
     expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
     expect(readSettingsView().disabledTools).toEqual(names.slice(1));
+  });
+});
+
+describe('limits that scale with the model window', () => {
+  it('scales the step limit only while the user has not set it, in any scope', () => {
+    expect(readSettings().agent).toMatchObject({ maxIterations: 25, adaptive: { maxIterations: true } });
+    config.user['agent.maxIterations'] = 25;
+    expect(readSettings().agent).toMatchObject({ maxIterations: 25, adaptive: { maxIterations: false } });
+    config.user = {};
+    config.workspace['agent.maxIterations'] = 40;
+    expect(readSettings().agent).toMatchObject({ maxIterations: 40, adaptive: { maxIterations: false } });
+  });
+
+  it('keeps a step limit chosen in Settings even when it equals the default', async () => {
+    config.defaults['agent.maxIterations'] = 25;
+    config.defaults['context.autoCompact'] = true;
+    await writeSetting({ key: 'agent.maxIterations', value: 25 });
+    expect(config.user['agent.maxIterations']).toBe(25);
+    // Other keys still drop a value equal to the default, so settings.json stays minimal.
+    config.user['context.autoCompact'] = false;
+    await writeSetting({ key: 'context.autoCompact', value: true });
+    expect(config.user['context.autoCompact']).toBeUndefined();
   });
 });

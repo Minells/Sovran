@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   info: [] as string[],
   warningAnswer: undefined as string | undefined,
+  configListeners: [] as Array<(e: { affectsConfiguration: (section: string) => boolean }) => unknown>,
 }));
 
 vi.mock('vscode', async () => {
@@ -45,7 +46,10 @@ vi.mock('vscode', async () => {
       }),
       onDidGrantWorkspaceTrust: event(),
       onDidChangeWorkspaceFolders: event(),
-      onDidChangeConfiguration: event(),
+      onDidChangeConfiguration: (listener: (typeof h.configListeners)[number]) => {
+        h.configListeners.push(listener);
+        return { dispose() {} };
+      },
     },
     window: {
       activeTextEditor: undefined,
@@ -143,6 +147,7 @@ let repo: InstanceType<typeof MemorySessionRepository>;
 let savedCheckpoints: Array<{ id: string; files: Array<{ absolutePath: string; before: string }> }>;
 
 beforeEach(async () => {
+  h.configListeners = [];
   h.info = [];
   h.warningAnswer = undefined;
   h.config = {
@@ -533,5 +538,47 @@ describe('images in a chat', () => {
     } finally {
       server.handler = original;
     }
+  });
+});
+
+describe('limits that scale with the model', () => {
+  /** Changes settings as settings.json would, and waits for the controller to apply them. */
+  const configure = async (values: Record<string, unknown>) => {
+    Object.assign(h.config, values);
+    await Promise.all(h.configListeners.map((listener) => listener({ affectsConfiguration: (s) => s.startsWith('sovran') })));
+  };
+  const modelWith = (contextWindow?: number) => ({
+    'sovran.providers': [
+      {
+        id: 'mock',
+        name: 'Mock',
+        baseUrl: server.baseUrl,
+        auth: { type: 'none' },
+        models: [{ id: 'm', toolMode: 'native', ...(contextWindow ? { contextWindow } : {}) }],
+      },
+    ],
+  });
+  /** The step limit of a run, read while it waits for the edit's approval. */
+  const runLimit = async () => {
+    const done = controller.handle({ type: 'send', text: 'edit a' });
+    await vi.waitFor(() => expect(approvalsOf(sidebar)).toHaveLength(1));
+    const limit = latest(sidebar, 'run')?.maxIterations;
+    controller.cancel();
+    await done;
+    return limit;
+  };
+
+  it('keeps 25 steps for a model whose window Sovran does not know', async () => {
+    expect(await runLimit()).toBe(25);
+  });
+
+  it('gives a model with a large window more steps when the user set no limit', async () => {
+    await configure(modelWith(131_072));
+    expect(await runLimit()).toBe(80);
+  });
+
+  it("keeps the user's limit, even when it equals the small-model default", async () => {
+    await configure({ ...modelWith(131_072), 'sovran.agent.maxIterations': 25 });
+    expect(await runLimit()).toBe(25);
   });
 });

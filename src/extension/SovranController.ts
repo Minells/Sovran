@@ -52,7 +52,8 @@ import { ProviderError, errorFromException } from '../core/providers/errors';
 import { OpenAICompatibleProvider } from '../core/providers/openaiCompatible';
 import { parseModelReference, resolveInfillModel, selectActModel } from '../core/providers/modelSelection';
 import { normalizeApiKey, probeConnection } from '../core/providers/connection';
-import type { ModelInfo, ServerLimits } from '../core/providers/limits';
+import { effectiveLimits, type ModelInfo, type ServerLimits } from '../core/providers/limits';
+import { knownContextWindow, scaleAgentSettings } from '../core/context/scaling';
 import type { ModelConfig, ProviderConfig } from '../core/providers/types';
 import {
   PathError,
@@ -2592,6 +2593,20 @@ export class SovranController implements vscode.Disposable {
     return { provider, model: { ...model, serverLimits: this.serverLimits(provider.id, model.id) } };
   }
 
+  /**
+   * The model's context window when Sovran knows it (the user's value or the one the server reported), for the limits
+   * that scale with it. Undefined for a model Sovran knows nothing about: it keeps the limits for small models.
+   */
+  private knownWindow(model: ModelConfig): number | undefined {
+    const { defaultContextWindow, defaultMaxOutputTokens } = this.settings.agent;
+    return knownContextWindow(
+      effectiveLimits(model, model.serverLimits, {
+        contextWindow: defaultContextWindow,
+        maxOutputTokens: defaultMaxOutputTokens,
+      }),
+    );
+  }
+
   /** A runner for one chat: its approval requests carry the chat, so they reach the surface that shows it. */
   private createRunner(provider: ProviderConfig, workspace: WorkspacePort, sessionId: string) {
     const approvals: ApprovalPort = {
@@ -2610,12 +2625,16 @@ export class SovranController implements vscode.Disposable {
     });
   }
 
-  private beginRun(session: Session, activity: RunView['activity']): ActiveRun {
+  private beginRun(
+    session: Session,
+    activity: RunView['activity'],
+    maxIterations = this.settings.agent.maxIterations,
+  ): ActiveRun {
     const abort = new AbortController();
     const view: RunView = {
       sessionId: session.id,
       iteration: 0,
-      maxIterations: this.settings.agent.maxIterations,
+      maxIterations,
       startedAt: Date.now(),
       activity,
     };
@@ -2673,7 +2692,9 @@ export class SovranController implements vscode.Disposable {
     void this.persist(session);
 
     const mode: AgentMode = vscode.workspace.isTrusted ? this.mode : 'plan';
-    const run = this.beginRun(session, { phase: 'thinking', label: 'Thinking' });
+    // Limits the user left unset scale with the model's window, for this run only.
+    const settings = scaleAgentSettings(this.settings.agent, this.knownWindow(model));
+    const run = this.beginRun(session, { phase: 'thinking', label: 'Thinking' }, settings.maxIterations);
     let secrets: readonly (string | undefined)[] = [];
     // Every write in this run goes through the recorder, so the run can be undone as a unit.
     // The checkpoint is saved as files change, not only when the run ends: after a crash or a window closed
@@ -2722,7 +2743,7 @@ export class SovranController implements vscode.Disposable {
         providerId: provider.id,
         model,
         mode,
-        settings: this.settings.agent,
+        settings,
         grants: this.grantsFor(session.id),
         signal: run.abort.signal,
         emit: (e) => this.onAgentEvent(session, e),

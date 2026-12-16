@@ -609,7 +609,7 @@
             "default": 25,
             "minimum": 1,
             "maximum": 200,
-            "description": "Maximum model round-trips per request before the agent stops.",
+            "description": "Maximum model round-trips per request before the agent stops. Unless you set it, models whose context window Sovran knows get more: 50 from 32K tokens, 80 from 128K.",
             "order": 1
           },
           "sovran.terminal.timeoutSeconds": {

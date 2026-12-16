@@ -70,6 +70,8 @@ export interface AgentSettings {
   defaultMaxOutputTokens: number;
   /** `auto` offers the core tools and loads the others on demand; missing means `all`, every tool each request. */
   toolLoading?: ToolLoadingMode;
+  /** Limits the user left unset: they scale with the model's context window (see `scaleAgentSettings`). */
+  adaptive?: { maxIterations?: boolean; maxToolResultChars?: boolean };
 }
 
 export interface AgentDeps {

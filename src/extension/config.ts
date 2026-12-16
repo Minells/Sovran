@@ -4,6 +4,7 @@ import type { AgentSettings } from '../core/agent/agentRunner';
 import { mergeMcpEntries, parseMcpServers, type McpServerConfig } from '../core/mcp/config';
 import type { ApprovalMode } from '../core/permissions/policy';
 import type { Logger } from '../core/ports';
+import { DEFAULT_MAX_ITERATIONS } from '../core/context/scaling';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../core/providers/limits';
 import type { ProviderConfig } from '../core/providers/types';
 import type { NativeToolSetting, SettingKey, SettingUpdate, SettingsView } from '../shared/protocol';
@@ -22,6 +23,18 @@ function userSetting<T>(key: string, fallback: T): T {
 function setting<T>(key: string, fallback: T): T {
   return vscode.workspace.getConfiguration(SECTION).get<T>(key, fallback);
 }
+
+/** Whether the user set `key` in any scope, even to its default value (a workspace may override these keys). */
+function isSet(key: string): boolean {
+  const i = vscode.workspace.getConfiguration(SECTION).inspect(key);
+  return i?.globalValue !== undefined || i?.workspaceValue !== undefined || i?.workspaceFolderValue !== undefined;
+}
+
+/**
+ * Keys whose default scales with the model's context window. A value written from the Settings view is kept even when
+ * it equals the static default: the user chose it, so it must not start scaling again.
+ */
+const ADAPTIVE_KEYS: readonly SettingKey[] = ['agent.maxIterations'];
 
 const modelSchema = z.object({
   id: z.string().min(1),
@@ -172,7 +185,7 @@ export function readSettings(): HostSettings {
   const protectedPaths = userSetting<string[]>('security.protectedPaths', []).filter((p) => typeof p === 'string');
   return {
     agent: {
-      maxIterations: Math.min(200, Math.max(1, setting('agent.maxIterations', 25))),
+      maxIterations: Math.min(200, Math.max(1, setting('agent.maxIterations', DEFAULT_MAX_ITERATIONS))),
       policy: {
         approvalMode: readDefaultApprovalMode(),
         disabledTools: readToolNames('tools.disabled'),
@@ -190,6 +203,7 @@ export function readSettings(): HostSettings {
       defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
       defaultMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
       toolLoading: userSetting<string>('tools.loading', 'auto') === 'all' ? 'all' : 'auto',
+      adaptive: { maxIterations: !isSet('agent.maxIterations') },
     },
     includeActiveEditor: setting('context.includeActiveEditor', true),
     projectInstructions: setting('context.projectInstructions', true),
@@ -259,7 +273,9 @@ export async function writeSetting(update: SettingUpdate): Promise<void> {
 
 async function writeUserSetting(update: SettingUpdate): Promise<void> {
   const config = vscode.workspace.getConfiguration(SECTION);
-  const isDefault = JSON.stringify(config.inspect(update.key)?.defaultValue) === JSON.stringify(update.value);
+  const isDefault =
+    !ADAPTIVE_KEYS.includes(update.key) &&
+    JSON.stringify(config.inspect(update.key)?.defaultValue) === JSON.stringify(update.value);
   await config.update(update.key, isDefault ? undefined : update.value, vscode.ConfigurationTarget.Global);
   // The new key supersedes the legacy one; clear it so the two can never disagree.
   if (update.key === 'approvals.mode' && config.inspect('approvals.fileEdits')?.globalValue !== undefined) {

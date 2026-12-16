@@ -755,7 +755,7 @@ export function SettingsView() {
           >
             <NumberSetting
               label="Maximum steps per request"
-              help="Model round-trips before Sovran stops and asks you to continue."
+              help="Model round-trips before Sovran stops and asks you to continue. Unless you set it, models with a large context window get more: 50 from 32K tokens, 80 from 128K."
               value={s.maxIterations}
               min={1}
               max={200}
