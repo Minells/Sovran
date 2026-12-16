@@ -19,7 +19,7 @@
 | `npm run test:extension` | Smoke tests in a real VS Code instance (`@vscode/test-electron`; needs network to download VS Code) |
 | `npm run check` | MCP license inventory + typecheck + lint + test (the CI gate) |
 | `npm run notices:mcp` / `npm run check:licenses` | Generate/verify optional MCP lock inventory; actual downloaded notices are collected on installation |
-| `npm run package` | Build a VSIX with `vsce` |
+| `npm run package` | Build a VSIX with `vsce` into `.artifacts/` |
 
 Press **F5** in VS Code ("Run SOVRAN") to build and launch an Extension Development Host.
 

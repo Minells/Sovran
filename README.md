@@ -285,7 +285,7 @@ resources, prompts or SSE-only servers). Read the [known limitations](docs/USER_
 git clone https://github.com/Minells/sovran.git
 cd sovran
 npm ci --ignore-scripts
-npm run package               # builds and creates sovran-<version>.vsix
+npm run package               # builds and creates .artifacts/sovran-<version>.vsix
 ```
 
 Use Node.js 22, the CI version. Press <kbd>F5</kbd> in VS Code to open an Extension Development Host.

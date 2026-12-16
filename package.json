@@ -925,7 +925,7 @@
     "notices:mcp": "node scripts/mcp-third-party-notices.mjs",
     "check:licenses": "node scripts/mcp-third-party-notices.mjs --check",
     "check": "npm run check:licenses && npm run typecheck && npm run lint && npm run test",
-    "package": "vsce package --no-dependencies",
+    "package": "node -e \"require('node:fs').mkdirSync('.artifacts', { recursive: true })\" && vsce package --no-dependencies --out .artifacts",
     "vscode:prepublish": "npm run build",
     "verify:vsix": "node scripts/verify-vsix.mjs"
   },
