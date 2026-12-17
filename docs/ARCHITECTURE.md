@@ -65,6 +65,11 @@ src/
   shared/protocol.ts         host ⇄ webview message contracts (types + zod schemas)
   extension/                 VS Code integration (composition root)
     extension.ts · SovranViewProvider.ts · SovranPanels.ts · webviewHtml.ts · SovranController.ts · config.ts · configFileHost.ts · mcpHost.ts · services.ts
+    SovranController.ts      coordinates chats and runs, and delegates to:
+      surfaces.ts            SurfaceHub: the sidebar and editor tabs, the last one used, messages, delta batching
+      providerStore.ts       ProviderStore: providers, config.yaml sync, API key status, server limits, chosen models
+      attachments.ts         AttachmentService: files, documents and images for the next message, @ suggestions
+      approvals.ts           ApprovalCoordinator: pending approvals per chat, diff previews, allow-list grants
     adapters/                VscodeWorkspace · NodeProcessRunner · DiffPresenter · FsSessionRepository · MementoCapabilityStore · NodeMcpTransports ·
                              WorkerDocumentConverter + documentWorker (bundled separately as dist/documentWorker.js)
 webview/                     React app (Vite) → dist/webview

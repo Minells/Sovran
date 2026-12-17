@@ -576,10 +576,10 @@ Ogni fase è una o più PR indipendenti da `main`, con commit Conventional Commi
 | 3a | B5 istruzioni utente | — | `package.json`, `src/extension/config.ts`, `src/core/agent/systemPrompt.ts`, controller (`startRun`), test | fatto su `perf/large-context-models` | `npm run check`, `npm run test:extension` |
 | 3b | C3 guardrail personalizzati | — | `package.json`, `config.ts`, `commands.ts`, `policy.ts`, `approvals.test.ts`, `docs/DECISIONS.md` | fatto su `perf/large-context-models` (ADR-036) | `npm run check` |
 | 3c | B6 export della chat | (meglio dopo 4b) | `src/core/sessions/export.ts`, `slashCommands.ts`, `src/extension/exportChat.ts`, `package.json`, test | fatto su `perf/large-context-models` (in `src/extension/exportChat.ts`, prima di A1) | `npm run check`, `npm run test:extension` |
-| 4a | A1 `ApprovalCoordinator` | 2a, 2b mergiate (riduce conflitti) | `SovranController.ts`, `src/extension/approvals.ts`, test nuovi | `refactor/controller-approvals` | `npm run check`, `npm run test:extension` |
-| 4b | A1 `AttachmentService` | 4a | `SovranController.ts`, `src/extension/attachments.ts`, `hostAttachments.test.ts` | `refactor/controller-attachments` | idem |
-| 4c | A1 `ProviderStore` | 4b | `SovranController.ts`, `src/extension/providerStore.ts`, test nuovi | `refactor/controller-providers` | idem |
-| 4d | A1 `SurfaceHub` | 4c | `SovranController.ts`, `src/extension/surfaces.ts` | `refactor/controller-surfaces` | idem |
+| 4a | A1 `ApprovalCoordinator` | 2a, 2b mergiate (riduce conflitti) | `SovranController.ts`, `src/extension/approvals.ts`, test nuovi | fatto su `refactor/controller-services` (`tests/unit/approvalCoordinator.test.ts`) | `npm run check`, `npm run test:extension` |
+| 4b | A1 `AttachmentService` | 4a | `SovranController.ts`, `src/extension/attachments.ts`, `hostAttachments.test.ts` | fatto su `refactor/controller-services` | idem |
+| 4c | A1 `ProviderStore` | 4b | `SovranController.ts`, `src/extension/providerStore.ts`, test nuovi | fatto su `refactor/controller-services` (`tests/unit/providerStore.test.ts`) | idem |
+| 4d | A1 `SurfaceHub` | 4c | `SovranController.ts`, `src/extension/surfaces.ts` | fatto su `refactor/controller-services` (`tests/unit/surfaceHub.test.ts`) | idem |
 | 5b | C6 riconnessione MCP | — | `src/core/mcp/hub.ts`, `src/core/mcp/status.ts`, webview (stato), `mcp.test.ts` | `feat/mcp-reconnect` | `npm run check`, `npm run test:extension` |
 | 5c | C2 runtime MCP separato | misura prima | `scripts/build-host.mjs`, `hub.ts`, `McpTransports.ts`, `.vscodeignore`, `scripts/verify-vsix.mjs` | `perf/lazy-mcp-runtime` | `npm run check`, `npm run build`, `npm run package`, `npm run verify:vsix`, `npm run test:extension` sul VSIX |
 
