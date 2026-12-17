@@ -130,11 +130,11 @@ const documents: DocumentConverterPort = {
 /** The sidebar's files, as the controller hands them to its attachment service when a message is sent. */
 const sidebar = () => {
   const c = controller as unknown as {
-    sidebar: unknown;
+    surfaces: { sidebar: unknown };
     attachTarget(s: unknown): AttachmentTarget;
     attachments: AttachmentService;
   };
-  return { service: c.attachments, target: c.attachTarget(c.sidebar) };
+  return { service: c.attachments, target: c.attachTarget(c.surfaces.sidebar) };
 };
 /** What the next message would carry: the send-time read of the sidebar's attachments. */
 const collect = (): Promise<ContextAttachment[]> => {

@@ -80,11 +80,10 @@ import type { ConfigFileHost } from './configFileHost';
 import { exportChat } from './exportChat';
 import { ApprovalCoordinator } from './approvals';
 import { ProviderStore } from './providerStore';
-import { AttachmentService, type AttachedFile, type AttachmentTarget } from './attachments';
+import { SIDEBAR, SurfaceHub, type PanelHost, type Surface } from './surfaces';
+import { AttachmentService, type AttachmentTarget } from './attachments';
 import type { McpHost } from './mcpHost';
 import type { HostLogger, ProviderSecrets, SovranStatusBar } from './services';
-
-const DELTA_FLUSH_MS = 40;
 
 export interface ControllerDeps {
   web?: WebFetchPort;
@@ -121,35 +120,6 @@ interface ActiveRun {
   view: RunView;
 }
 
-/** What the controller needs from an editor tab that shows a chat. */
-export interface PanelHost {
-  reveal(): void;
-  setTitle(title: string): void;
-  /** Whether the tab is the active editor (VS Code then reports no active text editor). */
-  readonly active: boolean;
-  /** Whether the tab is on screen (not behind another tab in its group). */
-  readonly visible: boolean;
-  readonly viewColumn: vscode.ViewColumn | undefined;
-}
-
-/**
- * A webview that shows Sovran: the Activity Bar view ("sidebar") or a chat in an editor tab ("panel"). Each has its own
- * chat, screen and composer context; providers, settings, modes and the chat list are shared by all of them.
- */
-interface Surface {
-  readonly id: string;
-  readonly kind: SurfaceKind;
-  /** Undefined while the webview is not resolved (the view is collapsed, or a tab is restoring). */
-  post: ((m: HostMessage) => void) | undefined;
-  session: Session;
-  /** Panels always show the chat; lists and settings open in the sidebar. */
-  view: View;
-  attachments: AttachedFile[];
-  includeEditor: boolean;
-  panel?: PanelHost;
-}
-
-const SIDEBAR = 'sidebar';
 /** Editor tab titles longer than this are shortened; the full title is in the chat header. */
 const MAX_TAB_TITLE = 40;
 
@@ -184,12 +154,8 @@ export class SovranController implements vscode.Disposable {
   private readonly loaded = new Map<string, Session>();
   /** Chats deleted in this window: a run still winding down must not save them back. */
   private readonly deleted = new Set<string>();
-  /** The Activity Bar view. It always exists; its webview comes and goes with the view. */
-  private readonly sidebar: Surface;
-  /** The sidebar first, then editor tabs in the order they were opened. */
-  private readonly surfaces = new Map<string, Surface>();
-  /** The surface the user worked in last: commands without a surface of their own (Ask About Selection) go there. */
-  private lastFocused: string = SIDEBAR;
+  /** The Activity Bar view (it always exists; its webview comes and goes with the view), then the editor tabs. */
+  private readonly surfaces: SurfaceHub;
   /** Runs in progress, by session id. Each chat runs on its own, so chats in different tabs work in parallel. */
   private readonly runs = new Map<string, ActiveRun>();
   private readonly approvals: ApprovalCoordinator;
@@ -200,9 +166,6 @@ export class SovranController implements vscode.Disposable {
   private lastTextEditor: vscode.TextEditor | undefined;
   private readonly grants = new Map<string, SessionGrants>();
   private readonly registry = createBuiltinRegistry();
-  private readonly deltas = new Map<string, Extract<HostMessage, { type: 'messageDelta' }>>();
-  private readonly outputs = new Map<string, Extract<HostMessage, { type: 'toolOutput' }>>();
-  private flushTimer: ReturnType<typeof setTimeout> | undefined;
   /** Debounced saves, per session: chats running in parallel must not cancel each other's save. */
   private readonly persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private editorTimer: ReturnType<typeof setTimeout> | undefined;
@@ -212,35 +175,35 @@ export class SovranController implements vscode.Disposable {
     this.approvals = new ApprovalCoordinator(
       {
         changed: (sessionId) => {
-          this.patchSession(sessionId, { approvals: this.approvals.viewsFor(sessionId) });
+          this.surfaces.patchSession(sessionId, { approvals: this.approvals.viewsFor(sessionId) });
           this.liveSessionsChanged();
         },
         visible: (sessionId) => {
-          const shown = this.surfaceFor(sessionId);
+          const shown = this.surfaces.surfaceFor(sessionId);
           return !!shown?.post && !(shown.panel && !shown.panel.visible);
         },
         reveal: (sessionId) => {
-          const s = this.surfaceFor(sessionId);
+          const s = this.surfaces.surfaceFor(sessionId);
           void (s ? this.revealSurface(s) : this.openInEditor(sessionId));
         },
-        editorColumn: (sessionId) => this.editorColumn(this.surfaceFor(sessionId)),
-        activeSessionId: () => this.target().session.id,
+        editorColumn: (sessionId) => this.editorColumn(this.surfaces.surfaceFor(sessionId)),
+        activeSessionId: () => this.surfaces.target().session.id,
         openDiffOnProposal: () => this.settings.openDiffOnProposal,
         allowCommand: async (entry, sessionId) => {
           await addAllowedCommand(entry);
           this.settings = readSettings(); // the running agent reads the policy live, so the next command benefits
-          this.notice(
+          this.surfaces.notice(
             'info',
             `Commands starting with "${entry}" now run without asking. Manage the list in Settings.`,
-            this.surfaceFor(sessionId),
+            this.surfaces.surfaceFor(sessionId),
           );
         },
         allowMcpTool: async (serverId, tool, sessionId) => {
           await this.deps.mcp?.allowTool(serverId, tool).catch((e: unknown) => {
-            this.notice(
+            this.surfaces.notice(
               'error',
               `Could not save "always allow" for ${tool}: ${e instanceof Error ? e.message : String(e)}`,
-              this.surfaceFor(sessionId),
+              this.surfaces.surfaceFor(sessionId),
             );
           });
         },
@@ -249,9 +212,9 @@ export class SovranController implements vscode.Disposable {
       this.deps.logger,
     );
     this.providerStore = new ProviderStore(deps, {
-      patch: (p) => this.patch(p),
-      send: (m) => this.send(m),
-      notice: (level, message) => this.notice(level, message),
+      patch: (p) => this.surfaces.patch(p),
+      send: (m) => this.surfaces.send(m),
+      notice: (level, message) => this.surfaces.notice(level, message),
       modelsChanged: () => this.updateStatusBar(),
     });
     this.attachments = new AttachmentService(deps, {
@@ -268,9 +231,8 @@ export class SovranController implements vscode.Disposable {
       },
     });
     if (deps.mcp) this.registry.addSource(deps.mcp.hub);
-    this.sidebar = this.createSurface(SIDEBAR, 'sidebar', newSession('act'));
-    this.surfaces.set(SIDEBAR, this.sidebar);
-    this.loaded.set(this.sidebar.session.id, this.sidebar.session);
+    this.surfaces = new SurfaceHub(this.createSurface(SIDEBAR, 'sidebar', newSession('act')));
+    this.loaded.set(this.surfaces.sidebar.session.id, this.surfaces.sidebar.session);
   }
 
   private createSurface(id: string, kind: SurfaceKind, session: Session, panel?: PanelHost): Surface {
@@ -289,14 +251,14 @@ export class SovranController implements vscode.Disposable {
   // ------------------------------------------------------------------ lifecycle
 
   async init() {
-    this.sidebar.includeEditor = this.settings.includeActiveEditor;
+    this.surfaces.sidebar.includeEditor = this.settings.includeActiveEditor;
     this.approvalMode = this.settings.agent.policy.approvalMode;
     // Choosing Auto as the start-up default in settings is itself the informed choice.
     this.autoConfirmed = this.approvalMode === 'auto';
     await this.providerStore.init();
     this.commands = await this.deps.commandLoader.load().catch(() => mergeCommands([]));
     if (!vscode.workspace.isTrusted) this.mode = 'plan';
-    this.sidebar.session.mode = this.mode;
+    this.surfaces.sidebar.session.mode = this.mode;
     this.sessions = await this.deps.repo.list().catch(() => []);
     this.updateEditorContext();
     this.updateStatusBar();
@@ -306,18 +268,18 @@ export class SovranController implements vscode.Disposable {
       vscode.window.onDidChangeTextEditorSelection(() => this.scheduleEditorUpdate()),
       vscode.workspace.onDidGrantWorkspaceTrust(async () => {
         this.commands = await this.deps.commandLoader.load();
-        this.patch({ workspace: this.workspaceView(), commands: this.commandViews() });
+        this.surfaces.patch({ workspace: this.workspaceView(), commands: this.commandViews() });
         this.refreshTools();
       }),
       this.deps.commandLoader.onDidChange(async () => {
         this.commands = await this.deps.commandLoader.load();
-        this.patch({ commands: this.commandViews() });
+        this.surfaces.patch({ commands: this.commandViews() });
       }),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => this.patch({ workspace: this.workspaceView() })),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => this.surfaces.patch({ workspace: this.workspaceView() })),
       ...(this.deps.mcp
         ? [
             this.deps.mcp.onDidChange(() => {
-              this.patch({ mcp: this.mcpView() });
+              this.surfaces.patch({ mcp: this.mcpView() });
               this.refreshTools();
             }),
           ]
@@ -335,7 +297,7 @@ export class SovranController implements vscode.Disposable {
         this.updateEditorContext();
         // `sovran.sessions.persist` decides where chats are kept, so the history may now be another list.
         this.sessions = await this.deps.repo.list().catch(() => this.sessions);
-        this.patch({
+        this.surfaces.patch({
           sessions: this.sessions,
           providers: this.providerStore.views(),
           selected: this.providerStore.selected,
@@ -354,11 +316,11 @@ export class SovranController implements vscode.Disposable {
 
   /** Connects the Activity Bar view's webview. */
   attach(post: (m: HostMessage) => void) {
-    this.sidebar.post = post;
+    this.surfaces.sidebar.post = post;
   }
 
   detach() {
-    this.sidebar.post = undefined;
+    this.surfaces.sidebar.post = undefined;
   }
 
   /**
@@ -374,9 +336,8 @@ export class SovranController implements vscode.Disposable {
     const session = (sessionId && (await this.loadSession(sessionId))) || this.blankSession();
     const surface = this.createSurface(id, 'panel', session, panel);
     surface.post = post;
-    this.surfaces.set(id, surface);
-    this.lastFocused = id;
-    const previous = this.surfaceFor(session.id, surface);
+    this.surfaces.add(surface);
+    const previous = this.surfaces.surfaceFor(session.id, surface);
     if (previous) this.showSession(previous, this.blankSession());
     panel.setTitle(this.tabTitle(session));
     this.liveSessionsChanged();
@@ -386,26 +347,14 @@ export class SovranController implements vscode.Disposable {
   removePanel(id: string) {
     const surface = this.surfaces.get(id);
     if (!surface || surface.kind !== 'panel') return;
-    this.surfaces.delete(id);
-    if (this.lastFocused === id) this.lastFocused = SIDEBAR;
+    this.surfaces.remove(id);
     this.forget(surface.session);
     this.liveSessionsChanged();
   }
 
   /** A surface received focus (its webview reported it, or its editor tab became active). */
   surfaceFocused(id: string) {
-    if (this.surfaces.has(id)) this.lastFocused = id;
-  }
-
-  /** The surface that commands without one of their own act on: the last one used that still exists. */
-  private target(): Surface {
-    return this.surfaces.get(this.lastFocused) ?? this.sidebar;
-  }
-
-  /** The surface showing `sessionId`, other than `except`. */
-  private surfaceFor(sessionId: string, except?: Surface): Surface | undefined {
-    for (const s of this.surfaces.values()) if (s !== except && s.session.id === sessionId) return s;
-    return undefined;
+    this.surfaces.focused(id);
   }
 
   private async revealSurface(s: Surface) {
@@ -431,7 +380,7 @@ export class SovranController implements vscode.Disposable {
 
   /** Drops an empty chat nobody shows any more from memory (it was never saved). */
   private forget(session: Session) {
-    if (session.messages.length === 0 && !this.surfaceFor(session.id) && !this.runs.has(session.id))
+    if (session.messages.length === 0 && !this.surfaces.surfaceFor(session.id) && !this.runs.has(session.id))
       this.loaded.delete(session.id);
   }
 
@@ -451,8 +400,8 @@ export class SovranController implements vscode.Disposable {
    * after it would add the text twice.
    */
   private sendState(surface: Surface) {
-    this.flush();
-    this.sendTo(surface, { type: 'state', state: this.snapshot(surface) });
+    this.surfaces.flush();
+    this.surfaces.sendTo(surface, { type: 'state', state: this.snapshot(surface) });
   }
 
   private tabTitle(session: Session): string {
@@ -465,9 +414,9 @@ export class SovranController implements vscode.Disposable {
 
   /** Sends the chat's header (title and messages) to the surface showing it and renames its editor tab. */
   private sessionChanged(session: Session) {
-    const surface = this.surfaceFor(session.id);
+    const surface = this.surfaces.surfaceFor(session.id);
     if (!surface) return;
-    this.patchSurface(surface, {
+    this.surfaces.patchSurface(surface, {
       session: { id: session.id, title: session.title, messages: session.messages },
     });
     surface.panel?.setTitle(this.tabTitle(session));
@@ -476,7 +425,7 @@ export class SovranController implements vscode.Disposable {
   /** Opens a chat in an editor tab, or focuses the tab that already shows it. Without an id, a new chat. */
   async openInEditor(sessionId?: string) {
     if (!this.deps.openPanel) return;
-    const shown = sessionId ? this.surfaceFor(sessionId) : undefined;
+    const shown = sessionId ? this.surfaces.surfaceFor(sessionId) : undefined;
     if (shown?.panel) return shown.panel.reveal();
     // The chat may not be loaded yet (opened from the list): its summary has the title.
     const title =
@@ -491,7 +440,7 @@ export class SovranController implements vscode.Disposable {
    * chat has nothing to move, so a new chat opens in the editor instead.
    */
   async moveSidebarToEditor() {
-    const session = this.sidebar.session;
+    const session = this.surfaces.sidebar.session;
     await this.openInEditor(session.messages.length ? session.id : undefined);
   }
 
@@ -499,7 +448,7 @@ export class SovranController implements vscode.Disposable {
     for (const run of this.runs.values()) run.abort.abort();
     for (const ac of this.titleRequests) ac.abort();
     for (const d of this.disposables) d.dispose();
-    clearTimeout(this.flushTimer);
+    this.surfaces.dispose();
     for (const t of this.persistTimers.values()) clearTimeout(t);
     clearTimeout(this.editorTimer);
   }
@@ -511,7 +460,7 @@ export class SovranController implements vscode.Disposable {
     const surface = this.surfaces.get(from);
     if (!surface) return;
     // Anything but the start-up handshake means the user is working in this surface.
-    if (msg.type !== 'ready') this.lastFocused = from;
+    if (msg.type !== 'ready') this.surfaces.focused(from);
     try {
       switch (msg.type) {
         case 'ready':
@@ -552,7 +501,7 @@ export class SovranController implements vscode.Disposable {
             : [...new Set([...excluded, msg.group])];
           session.updatedAt = Date.now();
           this.schedulePersist(session);
-          this.patchSurface(surface, this.toolsView(session));
+          this.surfaces.patchSurface(surface, this.toolsView(session));
           return;
         }
         case 'setApprovalMode':
@@ -588,10 +537,10 @@ export class SovranController implements vscode.Disposable {
           return await this.attachFiles(surface);
         case 'removeAttachment':
           surface.attachments = surface.attachments.filter((a) => a.id !== msg.id);
-          return this.patchSurface(surface, { context: this.contextView(surface) });
+          return this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
         case 'setIncludeEditor':
           surface.includeEditor = msg.value;
-          return this.patchSurface(surface, { context: this.contextView(surface) });
+          return this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
         case 'openFile':
           return await this.openFile(msg.path, msg.line, surface);
         case 'openExternal':
@@ -644,7 +593,7 @@ export class SovranController implements vscode.Disposable {
         case 'compact':
           return await this.compactNow(surface);
         case 'suggestFiles':
-          return this.sendTo(surface, {
+          return this.surfaces.sendTo(surface, {
             type: 'fileSuggestions',
             requestId: msg.requestId,
             items: await this.attachments.suggest(msg.query),
@@ -652,31 +601,31 @@ export class SovranController implements vscode.Disposable {
         case 'attachPath':
           return await this.attachPath(surface, msg.path);
         case 'listDirectory':
-          return this.sendTo(surface, {
+          return this.surfaces.sendTo(surface, {
             type: 'directoryListing',
             requestId: msg.requestId,
             listing: await this.attachments.listDirectory(msg.path),
           });
         case 'attachImage':
           if (this.attachments.attachPasted(this.attachTarget(surface), msg.data))
-            this.patchSurface(surface, { context: this.contextView(surface) });
+            this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
           return;
         case 'uploadFiles':
           if (await this.attachments.upload(this.attachTarget(surface)))
-            this.patchSurface(surface, { context: this.contextView(surface) });
+            this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
           return;
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.deps.logger.error(`Failed to handle ${msg.type}: ${message}`);
-      this.notice('error', message, surface);
+      this.surfaces.notice('error', message, surface);
     }
   }
 
   // ------------------------------------------------------------------ state projection
 
   /** The full state for one surface: its chat and screen, plus everything the surfaces share. */
-  snapshot(surface: Surface = this.sidebar): AppState {
+  snapshot(surface: Surface = this.surfaces.sidebar): AppState {
     const session = surface.session;
     return {
       surface: surface.kind,
@@ -782,7 +731,7 @@ export class SovranController implements vscode.Disposable {
   }
 
   private refreshTools(): void {
-    for (const surface of this.surfaces.values()) this.patchSurface(surface, this.toolsView(surface.session));
+    for (const surface of this.surfaces.values()) this.surfaces.patchSurface(surface, this.toolsView(surface.session));
   }
 
   /** Chats open in editor tabs or running, so the chat list can show where each one is and whether it needs you. */
@@ -792,14 +741,14 @@ export class SovranController implements vscode.Disposable {
     const awaiting = this.approvals.awaitingSessions();
     return [...ids].map((id) => ({
       id,
-      inEditor: this.surfaceFor(id)?.kind === 'panel',
+      inEditor: this.surfaces.surfaceFor(id)?.kind === 'panel',
       running: this.runs.has(id),
       needsApproval: awaiting.has(id),
     }));
   }
 
   private liveSessionsChanged() {
-    this.patch({ liveSessions: this.liveSessionViews() });
+    this.surfaces.patch({ liveSessions: this.liveSessionViews() });
   }
 
   private usageView(s: Session): AppState['usage'] {
@@ -826,48 +775,14 @@ export class SovranController implements vscode.Disposable {
     return vscode.workspace.asRelativePath(absPath, (vscode.workspace.workspaceFolders?.length ?? 0) > 1);
   }
 
-  /** Sends to every surface: state they all share (providers, settings, modes, the chat list). */
-  private send(m: HostMessage) {
-    for (const s of this.surfaces.values()) s.post?.(m);
-  }
-
-  private sendTo(surface: Surface, m: HostMessage) {
-    surface.post?.(m);
-  }
-
-  /** Sends to the surface showing the chat, if any (a chat runs on while its tab is closed). */
-  private sendToSession(sessionId: string, m: HostMessage) {
-    const s = this.surfaceFor(sessionId);
-    if (s) this.sendTo(s, m);
-  }
-
-  private patch(p: Partial<AppState>) {
-    this.send({ type: 'patch', patch: p });
-  }
-
-  private patchSurface(surface: Surface, p: Partial<AppState>) {
-    this.sendTo(surface, { type: 'patch', patch: p });
-  }
-
-  private patchSession(sessionId: string, p: Partial<AppState>) {
-    this.sendToSession(sessionId, { type: 'patch', patch: p });
-  }
-
   /** Each surface has its own attachments; the active editor is the same for all. */
   private patchContexts() {
-    for (const s of this.surfaces.values()) this.patchSurface(s, { context: this.contextView(s) });
+    for (const s of this.surfaces.values()) this.surfaces.patchSurface(s, { context: this.contextView(s) });
   }
 
   /** A notice for every surface, from services outside the controller (MCP servers). */
   showNotice(level: 'info' | 'warning' | 'error', message: string) {
-    this.notice(level, message);
-  }
-
-  /** Shows a notice in `to`, or in every surface when it concerns them all (providers, settings, the config file). */
-  private notice(level: 'info' | 'warning' | 'error', message: string, to?: Surface) {
-    const m: HostMessage = { type: 'notice', id: randomUUID(), level, message };
-    if (to) this.sendTo(to, m);
-    else this.send(m);
+    this.surfaces.notice(level, message);
   }
 
   private workspaceView(): AppState['workspace'] {
@@ -990,14 +905,14 @@ export class SovranController implements vscode.Disposable {
     return {
       attachments: surface.attachments,
       includeEditor: surface.includeEditor,
-      notice: (level, message) => this.notice(level, message, surface),
+      notice: (level, message) => this.surfaces.notice(level, message, surface),
     };
   }
 
   /** Quick pick of workspace files for the next message of `surface` (the last chat used, from the command). */
-  async attachFiles(surface: Surface = this.target()) {
+  async attachFiles(surface: Surface = this.surfaces.target()) {
     if (await this.attachments.pickWorkspaceFiles(this.attachTarget(surface)))
-      this.patchSurface(surface, { context: this.contextView(surface) });
+      this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
   }
 
   // ------------------------------------------------------------------ sessions
@@ -1005,57 +920,57 @@ export class SovranController implements vscode.Disposable {
   /** Changes what a surface shows. Chats in editor tabs only show chats: lists and settings open in the view. */
   private async setView(surface: Surface, view: View) {
     if (surface.kind === 'panel' && view !== 'chat') {
-      await this.setView(this.sidebar, view);
+      await this.setView(this.surfaces.sidebar, view);
       return this.deps.reveal();
     }
     surface.view = view;
-    this.patchSurface(surface, { view });
+    this.surfaces.patchSurface(surface, { view });
   }
 
   /** Shows a screen of the Activity Bar view (History, Settings, Providers). */
   showView(view: View) {
-    void this.setView(this.sidebar, view);
+    void this.setView(this.surfaces.sidebar, view);
   }
 
-  focusComposer(surface: Surface = this.target(), text?: string) {
+  focusComposer(surface: Surface = this.surfaces.target(), text?: string) {
     void this.setView(surface, 'chat');
-    this.sendTo(surface, { type: 'focusComposer', text });
+    this.surfaces.sendTo(surface, { type: 'focusComposer', text });
   }
 
   /** "Ask Sovran About Selection": the last chat used shows it, with the active file or selection attached. */
   async askAboutSelection() {
-    const surface = this.target();
+    const surface = this.surfaces.target();
     await this.revealSurface(surface);
     surface.includeEditor = true;
-    this.patchSurface(surface, { context: this.contextView(surface) });
+    this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
     this.focusComposer(surface);
   }
 
   /** Focuses the last Sovran surface used: the view, or the chat in an editor tab. */
   async focus() {
-    await this.revealSurface(this.target());
+    await this.revealSurface(this.surfaces.target());
   }
 
   /** Starts a new chat in `surface` (the view when called from its New Chat button or the command). */
-  newSession(surface: Surface = this.sidebar) {
+  newSession(surface: Surface = this.surfaces.sidebar) {
     if (surface.session.messages.length === 0) {
       void this.setView(surface, 'chat');
     } else {
       this.showSession(surface, this.blankSession());
     }
-    this.sendTo(surface, { type: 'focusComposer' });
+    this.surfaces.sendTo(surface, { type: 'focusComposer' });
   }
 
   /** Shows a chat in `surface`. A chat already open in another tab or in the view is focused there instead. */
   private async openSession(surface: Surface, id: string) {
-    const elsewhere = this.surfaceFor(id, surface);
+    const elsewhere = this.surfaces.surfaceFor(id, surface);
     if (elsewhere) return this.revealSurface(elsewhere);
     if (surface.session.id === id) return this.setView(surface, 'chat');
     const s = await this.loadSession(id);
     if (!s) {
-      this.notice('error', 'This chat could not be loaded. It may have been deleted.', surface);
+      this.surfaces.notice('error', 'This chat could not be loaded. It may have been deleted.', surface);
       this.sessions = await this.deps.repo.list();
-      this.patch({ sessions: this.sessions });
+      this.surfaces.patch({ sessions: this.sessions });
       return;
     }
     this.showSession(surface, s);
@@ -1088,9 +1003,9 @@ export class SovranController implements vscode.Disposable {
     this.grants.delete(id);
     this.sessions = await this.deps.repo.list();
     // The surface that showed it (the view or an editor tab) starts a new chat.
-    const shown = this.surfaceFor(id);
+    const shown = this.surfaces.surfaceFor(id);
     if (shown) this.showSession(shown, this.blankSession());
-    this.patch({ sessions: this.sessions });
+    this.surfaces.patch({ sessions: this.sessions });
   }
 
   private schedulePersist(session: Session) {
@@ -1114,7 +1029,7 @@ export class SovranController implements vscode.Disposable {
     try {
       await this.deps.repo.save(session);
       this.sessions = await this.deps.repo.list();
-      this.patch({ sessions: this.sessions });
+      this.surfaces.patch({ sessions: this.sessions });
     } catch (e) {
       this.deps.logger.error(`Saving session failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -1124,7 +1039,7 @@ export class SovranController implements vscode.Disposable {
 
   setMode(mode: AgentMode) {
     if (mode === 'act' && !vscode.workspace.isTrusted) {
-      this.notice(
+      this.surfaces.notice(
         'warning',
         'Act mode needs a trusted workspace. Use "Manage Workspace Trust" to trust this folder.',
       );
@@ -1134,7 +1049,7 @@ export class SovranController implements vscode.Disposable {
     // The mode is the window's, so it applies to every open chat.
     for (const s of this.surfaces.values()) s.session.mode = mode;
     this.updateStatusBar();
-    this.patch({ mode });
+    this.surfaces.patch({ mode });
     this.refreshTools();
   }
 
@@ -1148,11 +1063,11 @@ export class SovranController implements vscode.Disposable {
    */
   async setApprovalMode(mode: ApprovalMode): Promise<void> {
     if (mode !== 'ask' && !vscode.workspace.isTrusted) {
-      this.notice(
+      this.surfaces.notice(
         'warning',
         'Automatic approvals need a trusted workspace. Use "Manage Workspace Trust" to trust this folder.',
       );
-      return this.patch({ approvalMode: this.approvalMode });
+      return this.surfaces.patch({ approvalMode: this.approvalMode });
     }
     if (mode === 'auto' && !this.autoConfirmed) {
       const choice = await vscode.window.showWarningMessage(
@@ -1166,14 +1081,14 @@ export class SovranController implements vscode.Disposable {
         },
         'Turn On Auto',
       );
-      if (choice !== 'Turn On Auto') return this.patch({ approvalMode: this.approvalMode });
+      if (choice !== 'Turn On Auto') return this.surfaces.patch({ approvalMode: this.approvalMode });
       this.autoConfirmed = true;
     }
     // Plan mode stays read-only: the approval mode is remembered and applies when the user switches to Act.
     this.approvalMode = mode;
     this.deps.logger.info(`Approval mode: ${mode}`);
     this.updateStatusBar();
-    this.patch({ approvalMode: mode });
+    this.surfaces.patch({ approvalMode: mode });
   }
 
   async pickApprovalMode() {
@@ -1200,21 +1115,21 @@ export class SovranController implements vscode.Disposable {
       const ref = sel ? `${sel.providerId}/${sel.modelId}` : '';
       if (sel && !resolveInfillModel(this.providerStore.providers, ref, '')) return;
       await writeAutocompleteModel(ref);
-      return this.patch({ autocompleteModel: ref });
+      return this.surfaces.patch({ autocompleteModel: ref });
     }
     if (role === 'title') {
       if (sel && !this.providerStore.exists(sel)) return;
       await this.providerStore.choose('title', sel);
-      return this.patch({ titleModel: sel });
+      return this.surfaces.patch({ titleModel: sel });
     }
     if (role === 'plan') {
       if (sel && !this.providerStore.exists(sel)) return;
       await this.providerStore.choose('plan', sel);
-      this.patch({ planModel: sel });
+      this.surfaces.patch({ planModel: sel });
     } else {
       if (!this.providerStore.exists(sel)) return;
       await this.providerStore.choose('act', sel);
-      this.patch({ selected: sel });
+      this.surfaces.patch({ selected: sel });
     }
     this.updateStatusBar();
     this.refreshTools();
@@ -1226,7 +1141,7 @@ export class SovranController implements vscode.Disposable {
     if (!provider) return;
     if (select && provider.models?.some((m) => m.id === select))
       await this.setModel('act', { providerId, modelId: select });
-    this.patch({ providers: this.providerStore.views(), selected: this.providerStore.selected });
+    this.surfaces.patch({ providers: this.providerStore.views(), selected: this.providerStore.selected });
   }
 
   private async updateSetting(update: SettingUpdate) {
@@ -1253,10 +1168,10 @@ export class SovranController implements vscode.Disposable {
     if (!this.providerStore.exists(sel)) return;
     if (this.mode === 'plan') {
       await this.providerStore.choose('plan', sel);
-      this.patch({ planModel: sel });
+      this.surfaces.patch({ planModel: sel });
     } else {
       await this.providerStore.choose('act', sel);
-      this.patch({ selected: sel });
+      this.surfaces.patch({ selected: sel });
     }
     this.updateStatusBar();
     this.refreshTools();
@@ -1264,7 +1179,7 @@ export class SovranController implements vscode.Disposable {
 
   async pickModel() {
     if (this.providerStore.providers.length === 0) {
-      await this.setView(this.sidebar, 'providers');
+      await this.setView(this.surfaces.sidebar, 'providers');
       await this.deps.reveal();
       return;
     }
@@ -1314,10 +1229,10 @@ export class SovranController implements vscode.Disposable {
     if (pick.action === 'same') {
       await this.providerStore.choose('plan', null);
       this.updateStatusBar();
-      return this.patch({ planModel: null });
+      return this.surfaces.patch({ planModel: null });
     }
     if (pick.action === 'manage') {
-      await this.setView(this.sidebar, 'providers');
+      await this.setView(this.surfaces.sidebar, 'providers');
       return this.deps.reveal();
     }
     if (pick.action === 'discover') return this.discoverAndPick();
@@ -1381,17 +1296,17 @@ export class SovranController implements vscode.Disposable {
       if (!(await this.providerStore.addModels(provider.id, [pick.modelId]))) return;
     }
     await this.selectModel({ providerId: provider.id, modelId: pick.modelId });
-    this.patch({ providers: this.providerStore.views() });
+    this.surfaces.patch({ providers: this.providerStore.views() });
   }
 
-  private async saveProvider(input: ProviderInput, requestId?: string, from: Surface = this.sidebar) {
+  private async saveProvider(input: ProviderInput, requestId?: string, from: Surface = this.surfaces.sidebar) {
     const config = await this.providerStore.save(input);
     if (requestId) {
       // Guided setup: confirm the save, then test the connection and report the models the server offers.
-      this.sendTo(from, { type: 'providerSaved', requestId, providerId: config.id });
+      this.surfaces.sendTo(from, { type: 'providerSaved', requestId, providerId: config.id });
       await this.testProvider(requestId, config.id, from);
     } else {
-      this.notice('info', `Saved ${config.name}.`);
+      this.surfaces.notice('info', `Saved ${config.name}.`);
     }
   }
 
@@ -1399,7 +1314,7 @@ export class SovranController implements vscode.Disposable {
   private async testProvider(requestId: string, providerId: string, from: Surface) {
     const config = this.providerStore.providers.find((p) => p.id === providerId);
     if (!config) return;
-    this.sendTo(from, {
+    this.surfaces.sendTo(from, {
       type: 'providerTest',
       requestId,
       providerId,
@@ -1416,7 +1331,7 @@ export class SovranController implements vscode.Disposable {
   private async sendPrompt(surface: Surface, text: string) {
     const session = surface.session;
     if (this.runs.has(session.id)) {
-      this.notice(
+      this.surfaces.notice(
         'warning',
         'Sovran is still working in this chat. Stop it before sending another message.',
         surface,
@@ -1442,15 +1357,15 @@ export class SovranController implements vscode.Disposable {
     const images = await this.attachments.collectImages(this.attachTarget(surface), session.id);
     if (images.length) user.images = images;
     surface.attachments = [];
-    this.patchSurface(surface, { context: this.contextView(surface) });
+    this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
     await this.startRun(session, user);
   }
 
   private resolveModel(session: Session): { provider: ProviderConfig; model: ModelConfig } | undefined {
     const resolved = this.nextRunModel();
     if (!resolved) {
-      this.notice('error', 'Add a model provider before chatting.', this.surfaceFor(session.id));
-      void this.setView(this.sidebar, 'providers');
+      this.surfaces.notice('error', 'Add a model provider before chatting.', this.surfaces.surfaceFor(session.id));
+      void this.setView(this.surfaces.sidebar, 'providers');
     }
     return resolved;
   }
@@ -1518,7 +1433,7 @@ export class SovranController implements vscode.Disposable {
     };
     const run: ActiveRun = { sessionId: session.id, abort, view };
     this.runs.set(session.id, run);
-    this.patchSession(session.id, { run: view });
+    this.surfaces.patchSession(session.id, { run: view });
     this.updateStatusBar();
     this.liveSessionsChanged();
     return run;
@@ -1542,10 +1457,10 @@ export class SovranController implements vscode.Disposable {
     user.task = { status: 'running', actions: previous?.actions.slice() ?? [], changes: previous?.changes.slice() ?? [] };
     const task = user.task;
     if (provider.auth?.type !== 'none' && !this.providerStore.hasKey(provider.id)) {
-      this.notice(
+      this.surfaces.notice(
         'warning',
         `${provider.name} has no API key stored. Requests are sent without credentials.`,
-        this.surfaceFor(session.id),
+        this.surfaces.surfaceFor(session.id),
       );
     }
 
@@ -1559,7 +1474,7 @@ export class SovranController implements vscode.Disposable {
     session.updatedAt = Date.now();
     session.providerId = provider.id;
     session.modelId = model.id;
-    this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+    this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
     this.sessionChanged(session);
     void this.persist(session);
 
@@ -1656,18 +1571,18 @@ export class SovranController implements vscode.Disposable {
       task.status = run.abort.signal.aborted ? 'cancelled' : 'error';
       const message = redact(e instanceof Error ? e.message : String(e), secrets);
       this.deps.logger.error(`Run crashed: ${message}`);
-      this.notice('error', `The run stopped unexpectedly: ${message}`, this.surfaceFor(session.id));
+      this.surfaces.notice('error', `The run stopped unexpectedly: ${message}`, this.surfaces.surfaceFor(session.id));
     } finally {
-      this.flush();
+      this.surfaces.flush();
       this.approvals.drop(session.id);
       await checkpointSaves;
       await saveCheckpoint();
-      this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+      this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
       session.updatedAt = Date.now();
       this.cancelPersist(session.id);
       await this.persist(session);
       this.endRun(session);
-      this.patchSession(session.id, {
+      this.surfaces.patchSession(session.id, {
         run: null,
         approvals: [],
         grants: { edits: this.grantsFor(session.id).edits },
@@ -1721,7 +1636,7 @@ export class SovranController implements vscode.Disposable {
       // Every file is back as it was (an edit the same run reverted): nothing is left to undo.
       if (user.checkpoint?.id === id) {
         delete user.checkpoint;
-        this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+        this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
       }
       return;
     }
@@ -1739,7 +1654,7 @@ export class SovranController implements vscode.Disposable {
       return;
     }
     user.checkpoint = { id: checkpoint.id, files: merged.map((f) => this.rel(f.absolutePath)) };
-    this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+    this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
   }
 
   // ------------------------------------------------------------------ rollback, retry, rewind
@@ -1747,12 +1662,12 @@ export class SovranController implements vscode.Disposable {
   private async restoreCheckpoint(surface: Surface, messageId: string) {
     const session = surface.session;
     if (this.runs.has(session.id))
-      return this.notice('warning', 'Stop the current run before undoing changes.', surface);
+      return this.surfaces.notice('warning', 'Stop the current run before undoing changes.', surface);
     const user = session.messages.find((m): m is UserMessage => m.id === messageId && m.role === 'user');
     if (!user?.checkpoint || user.checkpoint.restoredAt) return;
     const checkpoint = await this.deps.checkpoints.load(session.id, user.checkpoint.id);
     if (!checkpoint)
-      return this.notice('error', 'The snapshot for these changes is no longer available.', surface);
+      return this.surfaces.notice('error', 'The snapshot for these changes is no longer available.', surface);
     const plan = await planRestore(checkpoint.files, this.deps.workspace);
     const modified = plan.filter((p) => p.state === 'modified');
     let includeModified = false;
@@ -1772,9 +1687,9 @@ export class SovranController implements vscode.Disposable {
     }
     const result = await restoreFiles(plan, this.deps.workspace, includeModified);
     user.checkpoint.restoredAt = Date.now();
-    this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+    this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
     await this.persist(session);
-    this.notice(
+    this.surfaces.notice(
       'info',
       `Undid changes to ${result.restored.length} file${result.restored.length === 1 ? '' : 's'}${result.skipped.length ? `; kept ${result.skipped.length} you changed` : ''}. Use Undo in the editor to reverse this.`,
       surface,
@@ -1813,7 +1728,7 @@ export class SovranController implements vscode.Disposable {
       u.checkpoint.restoredAt = Date.now();
     }
     if (skipped)
-      this.notice(
+      this.surfaces.notice(
         'warning',
         `Kept ${skipped} file${skipped === 1 ? '' : 's'} you changed after Sovran edited ${skipped === 1 ? 'it' : 'them'}.`,
         surface,
@@ -1829,7 +1744,7 @@ export class SovranController implements vscode.Disposable {
   private async retry(surface: Surface) {
     const session = surface.session;
     if (this.runs.has(session.id))
-      return this.notice('warning', 'Stop the current run before retrying.', surface);
+      return this.surfaces.notice('warning', 'Stop the current run before retrying.', surface);
     let i = session.messages.length - 1;
     while (i >= 0 && session.messages[i]!.role !== 'user') i--;
     if (i < 0) return;
@@ -1863,7 +1778,7 @@ export class SovranController implements vscode.Disposable {
   private async editMessage(surface: Surface, messageId: string, text: string) {
     const session = surface.session;
     if (this.runs.has(session.id))
-      return this.notice('warning', 'Stop the current run before editing a message.', surface);
+      return this.surfaces.notice('warning', 'Stop the current run before editing a message.', surface);
     const i = session.messages.findIndex((m) => m.id === messageId && m.role === 'user');
     if (i < 0) return;
     const original = session.messages[i] as UserMessage;
@@ -1892,33 +1807,38 @@ export class SovranController implements vscode.Disposable {
 
   /** Sends a full snapshot to the surface showing the chat, after its messages were cut (retry, edit). */
   private resync(session: Session) {
-    const surface = this.surfaceFor(session.id);
+    const surface = this.surfaces.surfaceFor(session.id);
     if (surface) this.sendState(surface);
   }
 
   /** Summarizes the older messages of `surface`'s chat (the last chat used, from the command). */
   /** Saves the chat shown on `surface` as Markdown, masking every key Sovran holds and credential-like text. */
-  async exportChat(surface: Surface = this.target()) {
+  async exportChat(surface: Surface = this.surfaces.target()) {
     const session = surface.session;
-    if (!session.messages.length) return this.notice('info', 'There is nothing to export in this chat yet.', surface);
+    if (!session.messages.length)
+      return this.surfaces.notice('info', 'There is nothing to export in this chat yet.', surface);
     try {
       const secrets = [
         ...(await Promise.all(this.providerStore.providers.map((p) => this.deps.secrets.get(p.id)))),
         ...(this.deps.mcp?.secrets() ?? []),
       ];
       const file = await exportChat(session, secrets);
-      if (file) this.notice('info', `Exported the chat to ${vscode.workspace.asRelativePath(file)}.`, surface);
+      if (file) this.surfaces.notice('info', `Exported the chat to ${vscode.workspace.asRelativePath(file)}.`, surface);
     } catch (e) {
-      this.notice('error', `Could not export the chat: ${e instanceof Error ? e.message : String(e)}`, surface);
+      this.surfaces.notice(
+        'error',
+        `Could not export the chat: ${e instanceof Error ? e.message : String(e)}`,
+        surface,
+      );
     }
   }
 
-  async compactNow(surface: Surface = this.target()) {
+  async compactNow(surface: Surface = this.surfaces.target()) {
     const session = surface.session;
     if (this.runs.has(session.id))
-      return this.notice('warning', 'Stop the current run before compacting.', surface);
+      return this.surfaces.notice('warning', 'Stop the current run before compacting.', surface);
     if (!planCompaction(messagesForModel(session), 1)) {
-      return this.notice('info', 'There is not enough conversation to summarize yet.', surface);
+      return this.surfaces.notice('info', 'There is not enough conversation to summarize yet.', surface);
     }
     const resolved = this.resolveModel(session);
     if (!resolved) return;
@@ -1939,29 +1859,29 @@ export class SovranController implements vscode.Disposable {
     } finally {
       this.endRun(session);
       await this.persist(session);
-      this.patchSession(session.id, { run: null });
+      this.surfaces.patchSession(session.id, { run: null });
     }
   }
 
   /** Attaches a workspace file named by the webview (`@` mention, attach menu). */
   private async attachPath(surface: Surface, p: string) {
     if (await this.attachments.attachWorkspacePath(this.attachTarget(surface), p))
-      this.patchSurface(surface, { context: this.contextView(surface) });
+      this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
   }
 
   /** Stops the run of one chat. Without an id ("Stop Agent"): the last chat used, or every run when it is idle. */
   cancel(sessionId?: string) {
     const ids = sessionId
       ? [sessionId]
-      : this.runs.has(this.target().session.id)
-        ? [this.target().session.id]
+      : this.runs.has(this.surfaces.target().session.id)
+        ? [this.surfaces.target().session.id]
         : [...this.runs.keys()];
     for (const id of ids) {
       const run = this.runs.get(id);
       if (!run) continue;
       run.abort.abort();
       run.view = { ...run.view, activity: { phase: 'thinking', label: 'Stopping' } };
-      this.patchSession(id, { run: run.view });
+      this.surfaces.patchSession(id, { run: run.view });
     }
   }
 
@@ -1997,12 +1917,12 @@ export class SovranController implements vscode.Disposable {
 
   /** Projects a run's events to the surface showing its chat. The chat may move between surfaces while it runs. */
   private onAgentEvent(session: Session, e: AgentEvent) {
-    const visible = !!this.surfaceFor(session.id);
+    const visible = !!this.surfaces.surfaceFor(session.id);
     const run = this.runs.get(session.id);
     const setActivity = (activity: RunView['activity'], extra: Partial<RunView> = {}) => {
       if (!run) return;
       run.view = { ...run.view, ...extra, activity };
-      this.patchSession(session.id, { run: run.view });
+      this.surfaces.patchSession(session.id, { run: run.view });
     };
     switch (e.type) {
       case 'iteration':
@@ -2011,7 +1931,7 @@ export class SovranController implements vscode.Disposable {
           { iteration: e.iteration, maxIterations: e.maxIterations },
         );
       case 'message_started':
-        this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: e.message });
+        this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: e.message });
         return;
       case 'text_delta':
       case 'reasoning_delta': {
@@ -2019,18 +1939,7 @@ export class SovranController implements vscode.Disposable {
         if (run && run.view.activity.phase === 'thinking' && field === 'content')
           setActivity({ phase: 'streaming', label: 'Writing' });
         if (!visible) return;
-        const key = `${e.messageId}:${field}`;
-        const prev = this.deltas.get(key);
-        if (prev) prev.text += e.text;
-        else
-          this.deltas.set(key, {
-            type: 'messageDelta',
-            sessionId: session.id,
-            messageId: e.messageId,
-            field,
-            text: e.text,
-          });
-        return this.scheduleFlush();
+        return this.surfaces.queueDelta(session.id, e.messageId, field, e.text);
       }
       case 'tool_call_streaming':
         return setActivity({
@@ -2039,12 +1948,12 @@ export class SovranController implements vscode.Disposable {
           toolName: e.name,
         });
       case 'message_committed':
-        this.flush();
-        this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: e.message });
+        this.surfaces.flush();
+        this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: e.message });
         return this.schedulePersist(session);
       case 'message_removed':
-        this.flush();
-        this.sendToSession(session.id, {
+        this.surfaces.flush();
+        this.surfaces.sendToSession(session.id, {
           type: 'messageRemoved',
           sessionId: session.id,
           messageId: e.messageId,
@@ -2054,27 +1963,18 @@ export class SovranController implements vscode.Disposable {
         return setActivity({ phase: e.phase, label: e.label, toolName: e.toolName, callId: e.callId });
       case 'tool_output': {
         if (!visible) return;
-        const prev = this.outputs.get(e.callId);
-        if (prev) prev.chunk += e.chunk;
-        else
-          this.outputs.set(e.callId, {
-            type: 'toolOutput',
-            sessionId: session.id,
-            callId: e.callId,
-            chunk: e.chunk,
-          });
-        return this.scheduleFlush();
+        return this.surfaces.queueOutput(session.id, e.callId, e.chunk);
       }
       case 'notice':
         // A chat with no surface (its tab was closed) has nobody to tell; the log still has it.
         if (!visible) return this.deps.logger.info(`Notice in a chat that is not shown: ${e.message}`);
-        return this.notice(e.level, e.message, this.surfaceFor(session.id));
+        return this.surfaces.notice(e.level, e.message, this.surfaces.surfaceFor(session.id));
       case 'context':
         {
           const user = session.messages.findLast((m): m is UserMessage => m.role === 'user');
           if (user?.task && e.sources) {
             user.task.context = e.sources;
-            this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+            this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
           }
         }
         session.usage = {
@@ -2084,7 +1984,7 @@ export class SovranController implements vscode.Disposable {
           updatedAt: Date.now(),
           ...(e.breakdown ? { breakdown: e.breakdown } : {}),
         };
-        this.patchSession(session.id, { usage: this.usageView(session) });
+        this.surfaces.patchSession(session.id, { usage: this.usageView(session) });
         return;
       case 'usage':
         if (e.promptTokens && session.usage) {
@@ -2094,46 +1994,32 @@ export class SovranController implements vscode.Disposable {
             source: 'server',
             updatedAt: Date.now(),
           };
-          this.patchSession(session.id, { usage: this.usageView(session) });
+          this.surfaces.patchSession(session.id, { usage: this.usageView(session) });
         }
         return;
       case 'tools_loaded':
         this.deps.logger.info(
           `Tools loaded (${e.reason}) · ${e.detail ? e.detail.join(' · ') : e.units.join(', ')}`,
         );
-        if (visible) this.patchSurface(this.surfaceFor(session.id)!, this.toolsView(session));
+        if (visible) this.surfaces.patchSurface(this.surfaces.surfaceFor(session.id)!, this.toolsView(session));
         return;
       case 'tools_unloaded':
         this.deps.logger.info(`Tools unloaded (no longer used) · ${e.units.join(', ')}`);
-        if (visible) this.patchSurface(this.surfaceFor(session.id)!, this.toolsView(session));
+        if (visible) this.surfaces.patchSurface(this.surfaces.surfaceFor(session.id)!, this.toolsView(session));
         return;
       case 'compaction_started':
         return setActivity({ phase: 'compacting', label: 'Summarizing earlier messages' });
       case 'compacted':
-        this.patchSession(session.id, { compaction: this.compactionView(session) });
+        this.surfaces.patchSession(session.id, { compaction: this.compactionView(session) });
         if (visible) {
-          this.notice(
+          this.surfaces.notice(
             'info',
             `Summarized ${e.compaction.summarizedCount} earlier messages to free context. The full transcript is still shown here.`,
-            this.surfaceFor(session.id),
+            this.surfaces.surfaceFor(session.id),
           );
         }
         return this.schedulePersist(session);
     }
-  }
-
-  private scheduleFlush() {
-    if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => this.flush(), DELTA_FLUSH_MS);
-  }
-
-  private flush() {
-    clearTimeout(this.flushTimer);
-    this.flushTimer = undefined;
-    for (const d of this.deltas.values()) this.sendToSession(d.sessionId, d);
-    for (const o of this.outputs.values()) this.sendToSession(o.sessionId, o);
-    this.deltas.clear();
-    this.outputs.clear();
   }
 
   // ------------------------------------------------------------------ approvals
@@ -2164,7 +2050,7 @@ export class SovranController implements vscode.Disposable {
     try {
       resolved = resolveWorkspacePath(p, this.deps.workspace.roots());
     } catch {
-      return this.notice('warning', `Cannot open ${p}: it is not inside the workspace.`, surface);
+      return this.surfaces.notice('warning', `Cannot open ${p}: it is not inside the workspace.`, surface);
     }
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved.absolute));
     const pos = new vscode.Position(Math.max(0, (line ?? 1) - 1), 0);
@@ -2188,7 +2074,7 @@ export class SovranController implements vscode.Disposable {
 
   private async insertCode(code: string, surface: Surface) {
     const ed = this.textEditor();
-    if (!ed) return this.notice('warning', 'Open a file to insert code.', surface);
+    if (!ed) return this.surfaces.notice('warning', 'Open a file to insert code.', surface);
     await ed.edit((b) => b.replace(ed.selection, code));
   }
 }
