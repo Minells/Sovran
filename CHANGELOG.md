@@ -17,10 +17,15 @@ pre-releases and even minor versions are stable releases.
 
 ### Changed
 
+- Commands no longer open the Sovran terminal by default: their output is in the chat, under each command. Turn
+  **Settings → Agent → Show commands in a terminal** (`sovran.terminal.mirrorToTerminal`) on to mirror them again.
 - Models whose context window Sovran knows (set on the model or reported by the server) get limits that grow with it:
   more steps per request (50 from 32K tokens, 80 from 128K), longer tool results, more of each attached file and more
   automatic context. Values you set yourself always win, and models with small or unknown windows keep the limits
   they had.
+- On models with a context window from 32K tokens, attached files take up to 40% of the request (50% from 128K), so
+  a file within the attachment limit is no longer cut when the request is built. From 128K, automatic and `/compact`
+  summaries may be twice as long.
 - Read-only tool calls in one reply (file reads, searches, Git status) run in parallel. Edits, commands and MCP tools
   still run one at a time, each with its own approval.
 - When the server reports token usage, a run estimates its context from what the server counts instead of a fixed

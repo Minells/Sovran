@@ -8,7 +8,7 @@ import {
   estimateTokens,
   overflowCharsPerToken,
 } from '../context/contextManager';
-import { knownContextWindow, resultBudgetShare, targetedContextLimits } from '../context/scaling';
+import { knownContextWindow, resultBudgetShare, summaryLimits, targetedContextLimits } from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
 import { commandPathRisks } from '../permissions/commands';
 import { decide, type AgentMode, type PolicySettings, type SessionGrants } from '../permissions/policy';
@@ -626,7 +626,7 @@ export class AgentRunner {
       userInstructions: o.userInstructions,
       projectInstructions: o.projectInstructions,
     });
-    const { contextWindow, budgetTokens } = this.inputBudget(o);
+    const { contextWindow, budgetTokens, knownWindow } = this.inputBudget(o);
     const schemaTokens = toolMode === 'native' ? estimateTokens(JSON.stringify(schemas), this.charsPerToken) : 0;
     // Prompted tools are described inside the system prompt; the breakdown still counts them as tools.
     const promptedToolTokens =
@@ -661,6 +661,7 @@ export class AgentRunner {
       targeted: targeted && continueId ? { ...targeted, messageId: continueId } : targeted,
       secrets: o.secrets,
       charsPerToken: this.charsPerToken,
+      contextWindow: knownWindow,
     });
     return {
       offered: new Map(tools.map((tool) => [tool.name, tool])),
@@ -809,14 +810,16 @@ export class AgentRunner {
     const firstKept = plan ? visible[plan.firstKeptIndex] : undefined;
     if (!plan || !firstKept) return false;
     o.emit({ type: 'compaction_started' });
-    const { contextWindow } = effectiveLimits(o.model, o.model.serverLimits, defaultsOf(o.settings));
-    const maxChars = Math.floor(Math.max(2048, contextWindow - 1500) * 3.5 * 0.85);
+    const limits = effectiveLimits(o.model, o.model.serverLimits, defaultsOf(o.settings));
+    const summary = summaryLimits(knownContextWindow(limits));
+    // The transcript leaves room for the summary and the prompt around it (1 500 tokens for the default summary).
+    const maxChars = Math.floor(Math.max(2048, limits.contextWindow - summary.maxTokens - 300) * 3.5 * 0.85);
     const previous = o.session.compaction;
     try {
       const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), previous?.summary, maxChars);
-      const summary = await summarize(this.deps.provider, o.model, transcript, o.signal);
+      const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary);
       const compaction = {
-        summary: redact(summary, o.secrets ?? []),
+        summary: redact(text, o.secrets ?? []),
         firstKeptId: firstKept.id,
         summarizedCount: (previous?.summarizedCount ?? 0) + plan.firstKeptIndex,
         createdAt: this.now(),

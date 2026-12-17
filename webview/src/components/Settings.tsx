@@ -837,7 +837,7 @@ export function SettingsView() {
             checked={s.mirrorToTerminal}
             onChange={toggle('terminal.mirrorToTerminal')}
             label="Show commands in a terminal"
-            description="Mirrors every command and its output to a Sovran terminal."
+            description="Also mirrors every command and its output to a Sovran terminal. The output is always in the chat, under each command."
           />
           <CheckRow
             checked={s.openDiffOnProposal}

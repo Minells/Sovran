@@ -34,8 +34,8 @@ Priorità di esecuzione, dalla meno rischiosa alla più invasiva:
 4. **Scomposizione di `SovranController`** (A1), in quattro PR di solo spostamento, ciascuna verificabile da sola.
 5. **Ottimizzazioni misurate** (B3, C6, C2): dopo le precedenti, ognuna preceduta da una misura.
 
-Rimandati o respinti, con motivazione: catena di fallback tra modelli (B1 fase 2, richiede una decisione del
-proprietario perché invia la conversazione a un altro endpoint), esecuzione parallela (B2), porte non standard (B4),
+Rimandati o respinti, con motivazione: catena di fallback tra modelli (B1 fase 2, respinta dal proprietario il
+2026-12-17 perché invierebbe la conversazione a un altro endpoint), esecuzione parallela (B2), porte non standard (B4),
 lazy load di `highlight.js` (C1), ricerca binaria in `fitAttachments` (C4), `^` sulle dipendenze (C7).
 
 ## Analisi per problematica
@@ -228,6 +228,10 @@ terminale) a un altro server. È quindi una decisione del proprietario, non un d
   `timeout`, `rate_limit` dopo i retry), mai per `auth` o `bad_request`. Implementazione: una `ProviderFactory` nelle
   `AgentDeps` e un `ModelTarget` (`provider`, `model`, `key`) ricalcolato a ogni passo invece delle costanti di
   `run()`. Ogni cambio di modello emette un notice esplicito con il nome dell'endpoint.
+- **Decisione (2026-12-17): fase 2 respinta dal proprietario.** Un cambio automatico di modello può mandare codice e
+  conversazione a un endpoint diverso da quello scelto, per esempio da un server locale a un provider cloud, e per chi
+  usa un solo server il guadagno è piccolo. Quando il modello fallisce dopo i retry la run si ferma con un errore
+  chiaro e **Try again**, e il modello si cambia a mano dal selettore. Nessun ADR: non si introduce nulla.
 
 **Sforzo:** fase 1 S (dopo A2); fase 2 L (runner, controller, impostazioni, UI, ADR).
 
@@ -569,7 +573,7 @@ entità nel tokenizer.
 | A1 | Confermato | L (4 × S–M) | 4 |
 | A2 | Parzialmente confermato | S–M | 1 |
 | A3 | Parzialmente confermato | S | 0 |
-| B1 | Parzialmente confermato | S (fase 1) / L (fase 2) | fase 1 implementata (vedi sotto) / rimandata |
+| B1 | Parzialmente confermato | S (fase 1) / L (fase 2) | fase 1 implementata (vedi sotto) / fase 2 respinta |
 | B2 | Parzialmente confermato | M | implementato (P1, vedi sotto) |
 | B3 | Parzialmente confermato | M | implementato (P5, vedi sotto) |
 | B4 | Respinto | — | — |
@@ -637,6 +641,45 @@ la richiesta rifiutata risulti oltre il budget (almeno del 10%, mai sotto 2,5) e
 compattazione automatica è attiva e tagliando i turni vecchi altrimenti. Un secondo rifiuto viene segnalato con il suo
 suggerimento.
 
+## Aggiornamento — verifica delle evidenze E1–E6 su contesto e latenza (2026-12-17)
+
+Un'analisi esterna proponeva sei limiti da rendere adattivi per i modelli con finestra ≥128K, sempre con il tier
+`base` invariato. Verifica sul codice di `feat/ui-ux-improvements`: **2 confermate e implementate, 4 respinte.** Ogni
+modifica fatta passa da `scaling.ts`; decisione registrata come ADR-038.
+
+| ID | Proposta | Esito | Motivo |
+|---|---|---|---|
+| E1 | Quota dei tool caricati in anticipo 10% / 15% / 25% | Respinta (rimandata a una misura) | Il 10% (ADR-034) non è un limite pensato per i modelli piccoli: è il compromesso, dichiarato aperto nel piano dei tool on demand, tra un round trip in più e accuratezza nella scelta del tool e prefill. Un'unità esclusa non è persa: il router e `load_tools` la caricano quando serve. Il 25% di 124K porterebbe ~31K token di definizioni in ogni richiesta, su hardware locale. Si cambia solo dopo una misura su Maia/GLM con un server MCP reale (tool scelti, tempo di prefill) |
+| E2 | Turni tenuti dalla compattazione 2 / 4 / 6 | Respinta | La premessa è falsa: la compattazione parte solo quando la richiesta non entra più nella finestra (`droppedTurns > 0`, una volta per run), non "anche se il modello ha spazio". Con 6, una chat con al più 6 messaggi utente (il caso tipico: un task lungo in pochi messaggi) non ha nulla da compattare (`planCompaction` → `null`) e i turni vengono scartati senza riassunto. Tenerne di più libera anche meno spazio. Se servirà, l'alternativa giusta è tenere i turni recenti per budget di token, non per numero |
+| E3 | Quota degli allegati 35% / 40% / 50% | Confermata, implementata | Incoerenza reale con P3: a 128K `attachmentLimits` ammette un file di 179 200 caratteri, ma `fitAttachments` gli lasciava ~40K token (~139K caratteri) e lo tagliava di nuovo. Con il 50% entra intero (test in `contextScaling.test.ts`). `base` resta 35% |
+| E4 | Riassunto 800 parole / 2 400 token da 128K | Confermata con correzione, implementata | La proposta leggeva la finestra con un fallback di 32 768 e una soglia fissa, fuori da `scaling.ts`: ora `summaryLimits(knownContextWindow(...))`, quindi un modello sconosciuto resta a 400/1 200. Il transcript lascia spazio alla risposta più lunga (`maxTokens + 300`, cioè i 1 500 di prima per il riassunto standard). Richiesta identica per `base` e `large` (test in `agentRunner.test.ts`) |
+| E5 | Letture parallele 8 da 128K | Respinta | Il limite protegge la macchina (le ricerche avviano `rg`), non dipende dalla finestra del modello: un modello da 128K locale carica anzi di più la stessa macchina. Il guadagno è di millisecondi contro secondi di latenza del modello. ADR-035 fissa "al massimo quattro" |
+| E6 | Terzo retry (8 s) da 128K | Respinta | I retry ripartono da zero dopo ogni passo riuscito (`state.retries = 0`), quindi sono per passo, non per sessione: 80 iterazioni non rendono un passo più fragile. La disponibilità del server non dipende dalla finestra. Dopo i retry la run si ferma con **Try again** (decisione su B1 fase 2) |
+
+Commit: `perf(core): scale attachment budget share by context window`,
+`perf(core): allow richer summaries for large context windows`. `webview/` e impostazioni non cambiano.
+
+## Aggiornamento — UI/UX e uso quotidiano (2026-12-17)
+
+Chiusi i punti A–C, la fase successiva riguarda l'esperienza d'uso di Sovran: chat, composer, approvazioni,
+impostazioni, stati di errore e flussi ricorrenti dell'utente. Branch: `feat/ui-ux-improvements`, da `main` (`86d997d`),
+che porta anche la decisione su B1 fase 2.
+
+Metodo, come per i punti precedenti:
+
+- Ogni richiesta del proprietario riceve un ID (`U1`, `U2`, …) ed è verificata sul codice prima di cambiarlo:
+  componente della webview (`webview/src/`), messaggi host ↔ webview (`src/shared/`), comandi e impostazioni
+  (`src/extension/`, `package.json`).
+- Un commit Conventional Commits per miglioria (`feat(ui): …`, `fix(ui): …`), con test della webview quando il
+  comportamento cambia (`webview/src/**/*.test.tsx`).
+- Nessun cambio al core dell'agente se non serve alla miglioria; un'impostazione nuova segue ADR-006 sugli scope.
+- Gate per ogni commit: `npm run check` e `npm run build`; `npm run test:extension` quando cambiano comandi,
+  impostazioni o messaggi host ↔ webview. Verifica manuale nella webview per i cambi visivi.
+
+| ID | Richiesta | Esito della verifica | File | Stato |
+|---|---|---|---|---|
+| U1 | Non aprire il terminale di VS Code a ogni comando: l'output si legge già nella tendina del comando in chat | Confermato. Lo fa `TerminalMirror` (`src/extension/adapters/NodeProcessRunner.ts`), che apre e porta in primo piano il terminale "Sovran" a ogni comando. Esiste già l'impostazione `sovran.terminal.mirrorToTerminal` (Settings → Agent), ma era attiva di default. L'output in chat non dipende dal mirror. Decisione del proprietario: default `false`, impostazione e mirror restano per chi li vuole, sempre `application`-scoped | `package.json`, `src/extension/config.ts`, `webview/src/components/Settings.tsx`, `webview/src/dev/mockHost.ts`, `tests/extension/suite.cjs`, `README.md`, `docs/USER_GUIDE.md`, `docs/PRODUCT_REQUIREMENTS.md`, `CHANGELOG.md` | fatto |
+
 ## Rischi e mitigazioni
 
 | Rischio | Dove | Mitigazione |
@@ -645,7 +688,7 @@ suggerimento.
 | Stato condiviso tra superfici rotto dalla scomposizione | A1 | Una unità per PR, solo spostamento; `surfaces.test.ts` e `test:extension` a ogni PR; interfacce di collaborazione strette invece di passare il controller |
 | Test che leggono membri privati | A1 (4b) | Migrazione esplicita di `hostAttachments.test.ts:131–136` verso `AttachmentService`, assert invariati |
 | Compattazione automatica che perde informazioni utili | B1 | Una sola volta per run, solo dopo un rifiuto reale del server, notice esplicito; `/compact` e rewind restano disponibili |
-| Fallback che invia dati a un endpoint non previsto | B1 fase 2 | Rimandata; opt-in, `application`-scoped, ADR e decisione del proprietario |
+| Fallback che invia dati a un endpoint non previsto | B1 fase 2 | Respinta dal proprietario (2026-12-17): nessun cambio automatico di modello |
 | Calibrazione dei token che causa overflow | B3 | Fattore applicato al budget con limite inferiore 0,85; nessun aggiornamento con immagini; B1 fase 1 come rete |
 | Guard che ferma esplorazioni legittime | C5 | Conta solo i fallimenti di protocollo, non exit code né rifiuti dell'utente |
 | Istruzioni iniettate da un repository | B5, C3 | Impostazioni `application`-scoped, lette solo dal valore globale (ADR-006), test dedicato |

@@ -282,6 +282,9 @@ Act mode is unavailable when the workspace is untrusted (Restricted Mode).
   2. Drop the oldest whole turns, never splitting an assistant tool-call message from its tool results.
   3. Middle-truncate the largest remaining tool results.
 - Individual tool results are capped at `context.maxToolResultChars` (20 000) with head and tail kept.
+- **Scaling by window** (`src/core/context/scaling.ts`, ADR-035 and ADR-038). With a known window from 32 768 or
+  128 000 tokens, steps per request, result sizes, attachment sizes and targeted context grow. Attachments may fill
+  35% of the budget left after the system prompt and tools, 40% from 32 768 tokens and 50% from 128 000.
 
 ### Document attachments
 
@@ -438,7 +441,8 @@ proposal's diff editor contributes Apply and Reject (`sovran.acceptProposal`/`re
 - **Rewind.** Retry and edit truncate the conversation at a user message. Discarded responses' checkpoints can be
   restored in reverse chronological order.
 - **Compaction.** `planCompaction` cuts at a user-message boundary, so tool calls are never split from their results.
-  `summarize` runs a tool-free completion with a structured prompt. `Session.compaction.firstKeptId` marks the boundary:
+  `summarize` runs a tool-free completion with a structured prompt: at most 400 words in 1 200 tokens, 800 words in
+  2 400 tokens for windows from 128 000 tokens (`summaryLimits`). `Session.compaction.firstKeptId` marks the boundary:
   `messagesForModel()` sends only later messages, and `buildContext` puts the summary in the system prompt. The UI still
   shows the full transcript. Auto-compaction triggers at most once per run, and only when whole turns would otherwise be dropped.
 - **Search.** `WorkspacePort.searchText` is optional. The VS Code host implements it with the bundled ripgrep, passing

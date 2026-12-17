@@ -176,7 +176,7 @@ The current mode is always visible in the composer and the status bar.
 
 Errors tell you what went wrong and how to fix it.
 
-**Native to VS Code.** Proposed edits open in the native diff editor and are applied as undoable edits (Ctrl+Z works). Commands are mirrored in a Sovran terminal. Other native touches:
+**Native to VS Code.** Proposed edits open in the native diff editor and are applied as undoable edits (Ctrl+Z works). Command output is in the chat, under each command, and can also be mirrored in a Sovran terminal (**Settings → Agent → Show commands in a terminal**). Other native touches:
 
 - The model picker is a Quick Pick, and the status bar shows the model and mode.
 - The UI follows your theme, including high contrast.
@@ -761,7 +761,7 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.approvals.alwaysAskCommands` | `[]` | Your own guardrails: commands that always ask, also in Auto mode and when allowed, for example `[{ "command": "aws s3 rm", "reason": "Deletes cloud storage." }]`. The words match as a command (also after `&&`, `\|` or `xargs`), not as an argument, ignoring case; they are not a regular expression. At most 100 entries. User settings only. Also editable in **Settings → Approvals → Approval defaults and exceptions** |
 | `sovran.security.protectedPaths` | `.env`, keys, `.git/` and others | Always ask before reading, changing or naming these in a command, in every mode. Their contents are excluded from search |
 | `sovran.terminal.timeoutSeconds` | `120` | Command timeout |
-| `sovran.terminal.mirrorToTerminal` | `true` | Show command output in a Sovran terminal |
+| `sovran.terminal.mirrorToTerminal` | `false` | Also show command output in a Sovran terminal. The output is always in the chat: click a command to expand it. User settings only |
 | `sovran.terminal.hideSecretVariables` | `false` | Remove credential-like environment variables (`*TOKEN*`, `*SECRET*`, `*API_KEY*`…) from the agent's commands |
 | `sovran.context.includeActiveEditor` | `true` | Attach the active file or selection by default |
 | `sovran.context.maxToolResultChars` | `20000` | Size cap for each tool result sent to the model. Unless you set it, models with a known window of 128K tokens or more get 60000. One result never takes more than a share of the model's input budget (15%, 20% from 32K tokens, 30% from 128K), so small windows page sooner |

@@ -45,8 +45,25 @@ export function renderForSummary(messages: readonly SessionMessage[], previousSu
   return truncateMiddle(lines.join('\n'), Math.max(2000, maxChars));
 }
 
+/** How long a summary may be: the words asked of the model and the tokens it may write (see `summaryLimits`). */
+export interface SummaryLimits {
+  words: number;
+  maxTokens: number;
+}
+
+/** The summary prompt for a word limit: `SUMMARY_SYSTEM_PROMPT` itself for the default 400 words. */
+export function summaryPrompt(words: number): string {
+  return SUMMARY_SYSTEM_PROMPT.replace('at most 400 words.', `at most ${words} words.`);
+}
+
 /** Runs a tool-free completion that summarizes the transcript. */
-export async function summarize(provider: ChatProvider, model: ModelConfig, transcript: string, signal: AbortSignal): Promise<string> {
+export async function summarize(
+  provider: ChatProvider,
+  model: ModelConfig,
+  transcript: string,
+  signal: AbortSignal,
+  limits: SummaryLimits = { words: 400, maxTokens: 1200 },
+): Promise<string> {
   const parser = new TaggedStreamParser({ think: 'stream' });
   let text = '';
   const take = (segments: { kind: string; text: string }[]) => {
@@ -56,10 +73,10 @@ export async function summarize(provider: ChatProvider, model: ModelConfig, tran
     {
       model: model.id,
       messages: [
-        { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
+        { role: 'system', content: summaryPrompt(limits.words) },
         { role: 'user', content: `Summarize this conversation:\n\n${transcript}` },
       ],
-      maxTokens: 1200,
+      maxTokens: limits.maxTokens,
     },
     signal,
   )) {

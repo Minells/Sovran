@@ -12,6 +12,7 @@ import type {
 import { truncateMiddle } from '../tools/edits';
 import { FORMAT_LABELS } from '../documents/types';
 import { redactKnown } from '../security/redact';
+import { attachmentBudgetShare } from './scaling';
 
 /** Tells the model what a converted document's Markdown is (the value of the `note` attribute). */
 export const DOCUMENT_NOTE = 'Text extracted from the file by Sovran. Images, charts and page layout are not included.';
@@ -146,6 +147,8 @@ export interface BuildContextOptions {
   secrets?: readonly (string | undefined)[];
   /** Characters per token for the estimates, when calibrated from what the server counted (default CHARS_PER_TOKEN). */
   charsPerToken?: number;
+  /** The model's known context window (undefined when unknown): attachments may fill more of a larger one. */
+  contextWindow?: number;
 }
 
 export interface BuildContextResult {
@@ -174,7 +177,7 @@ function fitAttachments(o: BuildContextOptions, fixed: number): Map<string, Cont
     source.endLine !== undefined && candidate.endLine !== undefined &&
     source.startLine <= candidate.startLine && source.endLine >= candidate.endLine,
   ));
-  let remaining = Math.max(0, Math.floor((o.budgetTokens - fixed) * 0.35));
+  let remaining = Math.max(0, Math.floor((o.budgetTokens - fixed) * attachmentBudgetShare(o.contextWindow)));
   for (const message of [...o.messages].reverse()) {
     if (message.role !== 'user' || remaining <= 0) continue;
     const attachments = message.attachments ?? [];

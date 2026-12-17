@@ -45,7 +45,7 @@ IDs are referenced by tests and the roadmap. **P0** is required for v0.1 (previe
 | FR-A2 | Plan mode is read-only by construction. Act mode allows write and exec with approvals | P0 |
 | FR-A3 | The ten built-in tools from ARCHITECTURE §6, with schema validation | P0 |
 | FR-A4 | Edits previewed in the native diff editor. Approve or reject inline. Undo through the editor | P0 |
-| FR-A5 | Commands previewed and approved, output streamed and mirrored to a VS Code terminal | P0 |
+| FR-A5 | Commands previewed and approved, output streamed to the chat and optionally mirrored to a VS Code terminal | P0 |
 | FR-A6 | Live activity indicator (current tool, step n of max) | P0 |
 | FR-A7 | "Allow edits for this session" grant | P1 |
 | FR-A8 | `AGENTS.md` project instructions (trusted workspaces only) | P1 |

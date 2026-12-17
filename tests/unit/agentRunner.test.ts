@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AgentRunner, type AgentSettings, type RunOptions } from '../../src/core/agent/agentRunner';
 import type { AgentEvent } from '../../src/core/agent/events';
+import { SUMMARY_SYSTEM_PROMPT } from '../../src/core/context/compaction';
 import { MemoryCapabilityStore } from '../../src/core/providers/capabilities';
 import { ProviderError } from '../../src/core/providers/errors';
 import { repairInterruptedSession, type Session, type ToolMessage } from '../../src/core/sessions/model';
@@ -50,7 +51,7 @@ function setup(turns: ConstructorParameters<typeof ScriptedProvider>[0], opts: {
       emit: (e) => events.push(e),
       ...over,
     });
-  return { provider, workspace, approvals, process, capabilities, session, events, run };
+  return { provider, workspace, approvals, process, capabilities, session, events, run, runner };
 }
 
 const toolMsgs = (s: Session) => s.messages.filter((m): m is ToolMessage => m.role === 'tool');
@@ -533,6 +534,30 @@ describe('AgentRunner context overflow', () => {
     expect(outcome.reason).toBe('completed');
     expect(t.session.compaction?.summary).toContain('Answer the questions');
     expect(t.events.map((e) => e.type)).toContain('compacted');
+  });
+
+  it('asks for a longer summary on a model with an extra large window only', async () => {
+    const summaryRequest = async (contextWindow: number | undefined) => {
+      const t = setup([[text('## Goal\nAnswer the questions')]]);
+      history(t.session);
+      const compacted = await t.runner.compact({
+        session: t.session,
+        model: { id: 'm', contextWindow },
+        settings,
+        signal: new AbortController().signal,
+        emit: (e) => t.events.push(e),
+      });
+      expect(compacted).toBe(true);
+      const request = t.provider.requests[0]!;
+      return { maxTokens: request.maxTokens, system: String(request.messages[0]!.content) };
+    };
+    const small = await summaryRequest(undefined);
+    expect(small.maxTokens).toBe(1200);
+    expect(small.system).toBe(SUMMARY_SYSTEM_PROMPT);
+    const large = await summaryRequest(131_072);
+    expect(large.maxTokens).toBe(2400);
+    expect(large.system).toContain('at most 800 words.');
+    expect(large.system).not.toContain('400 words');
   });
 
   it('reports a second refusal in the same run', async () => {
