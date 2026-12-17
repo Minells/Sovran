@@ -29,7 +29,6 @@ import {
   type ModelChoiceKey,
 } from '../core/config/configFile';
 import type { AgentEvent } from '../core/agent/events';
-import { matchesAllowList, suggestAllowPrefix } from '../core/permissions/commands';
 import type { AgentMode, ApprovalMode, SessionGrants } from '../core/permissions/policy';
 import { TOOL_GROUP_LABELS, normalizeExcludedGroups } from '../core/tools/groups';
 import { CORE_UNIT, unitOf } from '../core/tools/loading';
@@ -38,8 +37,6 @@ import { estimateTokens } from '../core/context/contextManager';
 import { isProtectedPath } from '../core/permissions/policy';
 import type {
   ApprovalPort,
-  ApprovalRequest,
-  ApprovalResponse,
   DirEntry,
   DocumentConverterPort,
   FileStat,
@@ -93,7 +90,6 @@ import { createBuiltinRegistry } from '../core/tools/builtin';
 import type { WebFetchPort } from '../core/web/types';
 import type {
   AppState,
-  ApprovalView,
   AttachmentView,
   ConfigFileView,
   DirectoryEntryView,
@@ -113,7 +109,7 @@ import type {
   WebviewMessage,
 } from '../shared/protocol';
 import { endpointLocation } from '../shared/endpoints';
-import { DiffPresenter } from './adapters/DiffPresenter';
+import type { DiffPresenter } from './adapters/DiffPresenter';
 import type { CommandLoader, FileIndex } from './workspaceServices';
 import type { NodeProcessRunner } from './adapters/NodeProcessRunner';
 import type { VscodeWorkspace } from './adapters/VscodeWorkspace';
@@ -140,6 +136,7 @@ import {
 } from './config';
 import { ConfigFileBusyError, type ConfigFileHost } from './configFileHost';
 import { exportChat } from './exportChat';
+import { ApprovalCoordinator } from './approvals';
 import type { McpHost } from './mcpHost';
 import type { HostLogger, ProviderSecrets, SovranStatusBar } from './services';
 
@@ -200,13 +197,6 @@ export interface ControllerDeps {
    * shows a placeholder. It registers itself with `addPanel`.
    */
   openPanel?: (sessionId: string | undefined, title: string) => Promise<void>;
-}
-
-interface PendingApproval {
-  sessionId: string;
-  view: ApprovalView;
-  settle: (r: ApprovalResponse) => void;
-  request: ApprovalRequest;
 }
 
 interface ActiveRun {
@@ -333,7 +323,7 @@ export class SovranController implements vscode.Disposable {
   private lastFocused: string = SIDEBAR;
   /** Runs in progress, by session id. Each chat runs on its own, so chats in different tabs work in parallel. */
   private readonly runs = new Map<string, ActiveRun>();
-  private readonly approvals = new Map<string, PendingApproval>();
+  private readonly approvals: ApprovalCoordinator;
   private editor: EditorContextView | null = null;
   /** The last focused text editor: a chat in an editor tab is the active editor, but the code beside it still counts. */
   private lastTextEditor: vscode.TextEditor | undefined;
@@ -348,6 +338,45 @@ export class SovranController implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(private readonly deps: ControllerDeps) {
+    this.approvals = new ApprovalCoordinator(
+      {
+        changed: (sessionId) => {
+          this.patchSession(sessionId, { approvals: this.approvals.viewsFor(sessionId) });
+          this.liveSessionsChanged();
+        },
+        visible: (sessionId) => {
+          const shown = this.surfaceFor(sessionId);
+          return !!shown?.post && !(shown.panel && !shown.panel.visible);
+        },
+        reveal: (sessionId) => {
+          const s = this.surfaceFor(sessionId);
+          void (s ? this.revealSurface(s) : this.openInEditor(sessionId));
+        },
+        editorColumn: (sessionId) => this.editorColumn(this.surfaceFor(sessionId)),
+        activeSessionId: () => this.target().session.id,
+        openDiffOnProposal: () => this.settings.openDiffOnProposal,
+        allowCommand: async (entry, sessionId) => {
+          await addAllowedCommand(entry);
+          this.settings = readSettings(); // the running agent reads the policy live, so the next command benefits
+          this.notice(
+            'info',
+            `Commands starting with "${entry}" now run without asking. Manage the list in Settings.`,
+            this.surfaceFor(sessionId),
+          );
+        },
+        allowMcpTool: async (serverId, tool, sessionId) => {
+          await this.deps.mcp?.allowTool(serverId, tool).catch((e: unknown) => {
+            this.notice(
+              'error',
+              `Could not save "always allow" for ${tool}: ${e instanceof Error ? e.message : String(e)}`,
+              this.surfaceFor(sessionId),
+            );
+          });
+        },
+      },
+      this.deps.diff,
+      this.deps.logger,
+    );
     if (deps.mcp) this.registry.addSource(deps.mcp.hub);
     this.sidebar = this.createSurface(SIDEBAR, 'sidebar', newSession('act'));
     this.surfaces.set(SIDEBAR, this.sidebar);
@@ -614,14 +643,14 @@ export class SovranController implements vscode.Disposable {
         case 'cancel':
           return this.cancel(surface.session.id);
         case 'approval':
-          return await this.resolveApproval(
+          return await this.approvals.resolve(
             msg.id,
             { approved: msg.approved, grant: msg.grant, feedback: msg.feedback },
             msg.allowCommand,
             msg.allowTool,
           );
         case 'openApprovalDiff':
-          return await this.showApprovalDiff(msg.id);
+          return await this.approvals.showDiff(msg.id);
         case 'newSession':
           return this.newSession(surface);
         case 'openSession':
@@ -773,7 +802,7 @@ export class SovranController implements vscode.Disposable {
       liveSessions: this.liveSessionViews(),
       session: { id: session.id, title: session.title, messages: session.messages },
       run: this.runs.get(session.id)?.view ?? null,
-      approvals: this.approvalsFor(session.id),
+      approvals: this.approvals.viewsFor(session.id),
       context: this.contextView(surface),
       grants: { edits: this.grantsFor(session.id).edits },
       planModel: this.planModel,
@@ -872,7 +901,7 @@ export class SovranController implements vscode.Disposable {
   private liveSessionViews(): LiveSessionView[] {
     const ids = new Set<string>(this.runs.keys());
     for (const s of this.surfaces.values()) if (s.kind === 'panel') ids.add(s.session.id);
-    const awaiting = new Set([...this.approvals.values()].map((a) => a.sessionId));
+    const awaiting = this.approvals.awaitingSessions();
     return [...ids].map((id) => ({
       id,
       inEditor: this.surfaceFor(id)?.kind === 'panel',
@@ -984,9 +1013,6 @@ export class SovranController implements vscode.Disposable {
     }));
   }
 
-  private approvalsFor(sessionId: string): ApprovalView[] {
-    return [...this.approvals.values()].filter((a) => a.sessionId === sessionId).map((a) => a.view);
-  }
 
   private contextView(surface: Surface) {
     return {
@@ -2624,7 +2650,7 @@ export class SovranController implements vscode.Disposable {
   /** A runner for one chat: its approval requests carry the chat, so they reach the surface that shows it. */
   private createRunner(provider: ProviderConfig, workspace: WorkspacePort, sessionId: string) {
     const approvals: ApprovalPort = {
-      request: (request, signal) => this.request(sessionId, request, signal),
+      request: (request, signal) => this.approvals.request(sessionId, request, signal),
     };
     return new AgentRunner({
       provider: this.createProvider(provider),
@@ -2664,12 +2690,6 @@ export class SovranController implements vscode.Disposable {
     this.runs.delete(session.id);
     this.updateStatusBar();
     this.liveSessionsChanged();
-  }
-
-  /** Settles the chat's pending approvals as rejected (its run ended or was stopped). Other chats keep theirs. */
-  private dropApprovals(sessionId: string) {
-    for (const a of [...this.approvals.values()])
-      if (a.sessionId === sessionId) a.settle({ approved: false });
   }
 
   /** Appends `user` (if needed) and runs the agent for it. `mergeInto` keeps an earlier checkpoint when retrying. */
@@ -2801,7 +2821,7 @@ export class SovranController implements vscode.Disposable {
       this.notice('error', `The run stopped unexpectedly: ${message}`, this.surfaceFor(session.id));
     } finally {
       this.flush();
-      this.dropApprovals(session.id);
+      this.approvals.drop(session.id);
       await checkpointSaves;
       await saveCheckpoint();
       this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
@@ -3291,180 +3311,12 @@ export class SovranController implements vscode.Disposable {
 
   // ------------------------------------------------------------------ approvals
 
-  /** The approval port of one chat's runs (see createRunner): the request is shown by the surface showing that chat. */
-  private request(
-    sessionId: string,
-    request: ApprovalRequest,
-    signal: AbortSignal,
-  ): Promise<ApprovalResponse> {
-    return new Promise<ApprovalResponse>((resolve, reject) => {
-      const d = request.detail;
-      const view: ApprovalView = {
-        id: request.id,
-        callId: request.callId,
-        toolName: request.toolName,
-        title: request.title,
-        detail:
-          d.kind === 'web'
-            ? { kind: 'web', url: d.url }
-            : d.kind === 'git'
-              ? {
-                  kind: 'git',
-                  operation: d.operation,
-                  repository: d.repository,
-                  branch: d.branch,
-                  files: [...d.files],
-                  ...(d.message !== undefined ? { message: d.message } : {}),
-                  ...(d.target ? { target: d.target } : {}),
-                  preview: d.preview,
-                  warnings: [...d.warnings],
-                }
-              : d.kind === 'edit'
-                ? {
-                    kind: 'edit',
-                    path: d.path,
-                    isNew: d.isNew,
-                    diff: d.diff,
-                    added: d.added,
-                    removed: d.removed,
-                  }
-                : d.kind === 'command'
-                  ? {
-                      kind: 'command',
-                      command: d.command,
-                      cwd: d.cwd,
-                      warnings: d.warnings,
-                      allowPrefix: d.warnings.length ? null : suggestAllowPrefix(d.command),
-                    }
-                  : d.kind === 'mcp'
-                    ? {
-                        kind: 'mcp',
-                        server: d.server,
-                        tool: d.tool,
-                        ...(d.title ? { title: d.title } : {}),
-                        arguments: d.arguments,
-                        hints: d.hints,
-                        ...(d.requiresApproval ? { requiresApproval: true } : {}),
-                      }
-                    : { kind: 'read', path: d.path, reason: d.reason },
-        ...(request.reason ? { reason: request.reason } : {}),
-      };
-      const cleanup = () => {
-        signal.removeEventListener('abort', onAbort);
-        this.approvals.delete(request.id);
-        if (d.kind === 'edit') void this.deps.diff.release(request.id);
-        this.approvalsChanged(sessionId);
-      };
-      const onAbort = () => {
-        cleanup();
-        reject(new Error('cancelled'));
-      };
-      if (signal.aborted) return reject(new Error('cancelled'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      this.approvals.set(request.id, {
-        sessionId,
-        view,
-        request,
-        settle: (r) => {
-          cleanup();
-          resolve(r);
-        },
-      });
-      const shown = this.surfaceFor(sessionId);
-      if (d.kind === 'edit') {
-        this.deps.diff.register(request.id, d.proposedContent);
-        if (this.settings.openDiffOnProposal)
-          void this.deps.diff.show(request.id, d.path, d.absolutePath, d.isNew, this.editorColumn(shown));
-      }
-      this.approvalsChanged(sessionId);
-      // Nobody sees the request: the view is collapsed, or the chat's tab is closed or behind another tab.
-      if (!shown?.post || (shown.panel && !shown.panel.visible)) {
-        void vscode.window
-          .showInformationMessage(`Sovran needs your approval: ${request.title}`, 'Review')
-          .then((c) => {
-            if (!c) return;
-            const s = this.surfaceFor(sessionId);
-            void (s ? this.revealSurface(s) : this.openInEditor(sessionId));
-          });
-      }
-    });
-  }
-
-  private approvalsChanged(sessionId: string) {
-    this.patchSession(sessionId, { approvals: this.approvalsFor(sessionId) });
-    this.liveSessionsChanged();
-    // Enables Apply and Reject on the proposal's diff editor.
-    void vscode.commands.executeCommand('setContext', 'sovran.approvalPending', this.approvals.size > 0);
-  }
-
-  private async showApprovalDiff(id: string) {
-    const pending = this.approvals.get(id);
-    const d = pending?.request.detail;
-    if (pending && d?.kind === 'edit')
-      await this.deps.diff.show(
-        id,
-        d.path,
-        d.absolutePath,
-        d.isNew,
-        this.editorColumn(this.surfaceFor(pending.sessionId)),
-      );
-  }
-
   /**
    * Apply or Reject from a proposal's diff editor, or from the command palette. `uri` is the diff the button belongs
    * to; without it, the file change waiting in the last chat used (or the only one waiting).
    */
   async decideProposal(approved: boolean, uri?: unknown) {
-    const edits = [...this.approvals.values()].filter((a) => a.request.detail.kind === 'edit');
-    const fromDiff = DiffPresenter.approvalId(uri);
-    const pending = fromDiff
-      ? edits.find((a) => a.request.id === fromDiff)
-      : (edits.find((a) => a.sessionId === this.target().session.id) ??
-        (edits.length === 1 ? edits[0] : undefined));
-    if (!pending) {
-      void vscode.window.showInformationMessage('No file change is waiting for your approval.');
-      return;
-    }
-    await this.resolveApproval(pending.request.id, { approved });
-  }
-
-  private async resolveApproval(
-    id: string,
-    response: ApprovalResponse,
-    allowCommand?: string,
-    allowTool?: boolean,
-  ) {
-    const pending = this.approvals.get(id);
-    if (!pending) return;
-    const detail = pending.request.detail;
-    // Grants only apply to the kind of action they describe.
-    if (response.grant === 'session-edits' && detail.kind !== 'edit') delete response.grant;
-    if (response.approved && allowCommand && detail.kind === 'command') {
-      // "Always allow": the entry must match the command being approved, so it cannot widen anything else.
-      if (matchesAllowList(detail.command, [allowCommand])) {
-        await addAllowedCommand(allowCommand);
-        this.settings = readSettings(); // the running agent reads the policy live, so the next command benefits
-        this.notice(
-          'info',
-          `Commands starting with "${allowCommand}" now run without asking. Manage the list in Settings.`,
-          this.surfaceFor(pending.sessionId),
-        );
-      } else {
-        this.deps.logger.warn('Ignored an allow-list entry that does not match the approved command.');
-      }
-    }
-    // "Always allow" on an MCP tool: the tool named by the pending request, never one the webview names.
-    if (response.approved && allowTool && detail.kind === 'mcp' && !detail.requiresApproval) {
-      // The call runs either way: failing to save the choice must not leave the run waiting.
-      await this.deps.mcp?.allowTool(detail.serverId, detail.tool).catch((e: unknown) => {
-        this.notice(
-          'error',
-          `Could not save "always allow" for ${detail.tool}: ${e instanceof Error ? e.message : String(e)}`,
-          this.surfaceFor(pending.sessionId),
-        );
-      });
-    }
-    pending.settle(response);
+    await this.approvals.decideProposal(approved, uri);
   }
 
   // ------------------------------------------------------------------ editor helpers
