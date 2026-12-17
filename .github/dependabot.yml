@@ -14,6 +14,10 @@ updates:
       # The VS Code API types follow engines.vscode (1.95), so the code cannot use newer APIs. Move them together.
       - dependency-name: '@types/vscode'
         versions: ['>1.95.0']
+      # The Node types follow the Node line Sovran is built and tested with (22); a newer major describes APIs that
+      # VS Code's Node (20.18 for 1.95) does not have. Move them with the minimum VS Code version.
+      - dependency-name: '@types/node'
+        versions: ['>=23']
     groups:
       development:
         dependency-type: development
