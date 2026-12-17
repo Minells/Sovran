@@ -11,6 +11,9 @@ updates:
         versions: ['>=11']
       - dependency-name: pdfjs-dist
         versions: ['>=5.5']
+      # The VS Code API types follow engines.vscode (1.95), so the code cannot use newer APIs. Move them together.
+      - dependency-name: '@types/vscode'
+        versions: ['>1.95.0']
     groups:
       development:
         dependency-type: development

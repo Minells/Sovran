@@ -33,6 +33,8 @@ pre-releases and even minor versions are stable releases.
 - An MCP server that stops after working for a while is reconnected automatically, up to three times, and shows
   **Reconnecting…** meanwhile. A server that fails right at start, or has a configuration problem, still waits for
   **Try again**.
+- Update the MCP client SDK to 2.5.0. It adds `@opentelemetry/api` as a dependency; Sovran does not turn telemetry
+  on, so nothing is traced or sent.
 
 ### Security
 
