@@ -34,8 +34,8 @@ Priorità di esecuzione, dalla meno rischiosa alla più invasiva:
 4. **Scomposizione di `SovranController`** (A1), in quattro PR di solo spostamento, ciascuna verificabile da sola.
 5. **Ottimizzazioni misurate** (B3, C6, C2): dopo le precedenti, ognuna preceduta da una misura.
 
-Rimandati o respinti, con motivazione: catena di fallback tra modelli (B1 fase 2, richiede una decisione del
-proprietario perché invia la conversazione a un altro endpoint), esecuzione parallela (B2), porte non standard (B4),
+Rimandati o respinti, con motivazione: catena di fallback tra modelli (B1 fase 2, respinta dal proprietario il
+2026-12-17 perché invierebbe la conversazione a un altro endpoint), esecuzione parallela (B2), porte non standard (B4),
 lazy load di `highlight.js` (C1), ricerca binaria in `fitAttachments` (C4), `^` sulle dipendenze (C7).
 
 ## Analisi per problematica
@@ -228,6 +228,10 @@ terminale) a un altro server. È quindi una decisione del proprietario, non un d
   `timeout`, `rate_limit` dopo i retry), mai per `auth` o `bad_request`. Implementazione: una `ProviderFactory` nelle
   `AgentDeps` e un `ModelTarget` (`provider`, `model`, `key`) ricalcolato a ogni passo invece delle costanti di
   `run()`. Ogni cambio di modello emette un notice esplicito con il nome dell'endpoint.
+- **Decisione (2026-12-17): fase 2 respinta dal proprietario.** Un cambio automatico di modello può mandare codice e
+  conversazione a un endpoint diverso da quello scelto, per esempio da un server locale a un provider cloud, e per chi
+  usa un solo server il guadagno è piccolo. Quando il modello fallisce dopo i retry la run si ferma con un errore
+  chiaro e **Try again**, e il modello si cambia a mano dal selettore. Nessun ADR: non si introduce nulla.
 
 **Sforzo:** fase 1 S (dopo A2); fase 2 L (runner, controller, impostazioni, UI, ADR).
 
@@ -569,7 +573,7 @@ entità nel tokenizer.
 | A1 | Confermato | L (4 × S–M) | 4 |
 | A2 | Parzialmente confermato | S–M | 1 |
 | A3 | Parzialmente confermato | S | 0 |
-| B1 | Parzialmente confermato | S (fase 1) / L (fase 2) | fase 1 implementata (vedi sotto) / rimandata |
+| B1 | Parzialmente confermato | S (fase 1) / L (fase 2) | fase 1 implementata (vedi sotto) / fase 2 respinta |
 | B2 | Parzialmente confermato | M | implementato (P1, vedi sotto) |
 | B3 | Parzialmente confermato | M | implementato (P5, vedi sotto) |
 | B4 | Respinto | — | — |
@@ -645,7 +649,7 @@ suggerimento.
 | Stato condiviso tra superfici rotto dalla scomposizione | A1 | Una unità per PR, solo spostamento; `surfaces.test.ts` e `test:extension` a ogni PR; interfacce di collaborazione strette invece di passare il controller |
 | Test che leggono membri privati | A1 (4b) | Migrazione esplicita di `hostAttachments.test.ts:131–136` verso `AttachmentService`, assert invariati |
 | Compattazione automatica che perde informazioni utili | B1 | Una sola volta per run, solo dopo un rifiuto reale del server, notice esplicito; `/compact` e rewind restano disponibili |
-| Fallback che invia dati a un endpoint non previsto | B1 fase 2 | Rimandata; opt-in, `application`-scoped, ADR e decisione del proprietario |
+| Fallback che invia dati a un endpoint non previsto | B1 fase 2 | Respinta dal proprietario (2026-12-17): nessun cambio automatico di modello |
 | Calibrazione dei token che causa overflow | B3 | Fattore applicato al budget con limite inferiore 0,85; nessun aggiornamento con immagini; B1 fase 1 come rete |
 | Guard che ferma esplorazioni legittime | C5 | Conta solo i fallimenti di protocollo, non exit code né rifiuti dell'utente |
 | Istruzioni iniettate da un repository | B5, C3 | Impostazioni `application`-scoped, lette solo dal valore globale (ADR-006), test dedicato |
