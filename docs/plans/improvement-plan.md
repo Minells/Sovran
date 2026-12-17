@@ -428,6 +428,22 @@ Va misurato prima. Il rischio principale è di packaging: un file nuovo in `dist
 **Sforzo:** M. **Test:** `mcp.test.ts` e `mcpTransports.test.ts` con la factory iniettata; `npm run test:extension`
 sul VSIX (CI lo fa già con `SOVRAN_TEST_VSIX`); `verify:vsix` aggiornato.
 
+**Misura (2026-12-17, Apple M5, Node 26, build di produzione minificata):**
+
+| Cosa | Byte | Tempo |
+|---|---|---|
+| `dist/extension.js` intero | 1.371.452 | parsing ~15 ms |
+| Parte dell'SDK (client, transport stdio e HTTP, senza zod) | ~373.000 | parsing ~4,5 ms, `require` completo ~14 ms (mediana di 15 avvii) |
+
+zod resta comunque nel bundle host, perché lo usano protocollo, impostazioni e tool. Un runtime separato dovrebbe
+quindi includerne una seconda copia (~440 KB), oppure tenerlo esterno e risolverlo a runtime.
+
+**Esito: non si procede.** Il risparmio è di circa 14 ms per finestra. Avviene all'evento `onStartupFinished`, cioè
+dopo che la finestra è pronta, e solo per chi non ha server MCP configurati: chi li ha carica l'SDK subito, perché i
+server partono all'attivazione. Non è percepibile. Il costo invece è reale: un file in più che deve entrare nel VSIX
+(`.vscodeignore`, `verify-vsix.mjs`), il core che smette di importare le classi di errore dell'SDK, e zod duplicato o
+risolto a runtime. Si rivaluta se l'SDK cresce di molto o se l'attivazione diventa bloccante.
+
 ### C3 — `HIGH_RISK` non estensibile
 
 **Stato:** Parzialmente confermato.
@@ -581,7 +597,7 @@ Ogni fase è una o più PR indipendenti da `main`, con commit Conventional Commi
 | 4c | A1 `ProviderStore` | 4b | `SovranController.ts`, `src/extension/providerStore.ts`, test nuovi | fatto su `refactor/controller-services` (`tests/unit/providerStore.test.ts`) | idem |
 | 4d | A1 `SurfaceHub` | 4c | `SovranController.ts`, `src/extension/surfaces.ts` | fatto su `refactor/controller-services` (`tests/unit/surfaceHub.test.ts`) | idem |
 | 5b | C6 riconnessione MCP | — | `src/core/mcp/hub.ts`, `src/core/mcp/status.ts`, webview (stato), `mcp.test.ts` | fatto su `refactor/controller-services` (ADR-037) | `npm run check`, `npm run test:extension` |
-| 5c | C2 runtime MCP separato | misura prima | `scripts/build-host.mjs`, `hub.ts`, `McpTransports.ts`, `.vscodeignore`, `scripts/verify-vsix.mjs` | `perf/lazy-mcp-runtime` | `npm run check`, `npm run build`, `npm run package`, `npm run verify:vsix`, `npm run test:extension` sul VSIX |
+| 5c | C2 runtime MCP separato | misura prima | `scripts/build-host.mjs`, `hub.ts`, `McpTransports.ts`, `.vscodeignore`, `scripts/verify-vsix.mjs` | misurato: ~14 ms all'attivazione, non si procede (vedi C2) | `npm run check`, `npm run build`, `npm run package`, `npm run verify:vsix`, `npm run test:extension` sul VSIX |
 
 Esempi di messaggi di commit: `refactor(core): extract provider error recovery from AgentRunner.run`,
 `feat(core): compact and retry once when the context window overflows`,
