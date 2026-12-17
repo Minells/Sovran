@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { randomUUID } from 'node:crypto';
-import type { PanelHost, SovranController } from './SovranController';
+import type { SovranController } from './SovranController';
+import type { PanelHost } from './surfaces';
 import type { HostLogger } from './services';
 import { parseWebviewMessage, webviewHtml, webviewOptions } from './webviewHtml';
 

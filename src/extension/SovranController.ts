@@ -1,9 +1,6 @@
 import * as vscode from 'vscode';
-import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { workspaceGlob } from '../core/security/globs';
 import { AgentRunner } from '../core/agent/agentRunner';
 import { neutralizeClosingTags } from '../core/agent/promptedTools';
 import {
@@ -18,69 +15,26 @@ import {
 import { TaskChanges } from '../core/checkpoints/taskChanges';
 import { expandCommand, mergeCommands, parseSlash, type SlashCommand } from '../core/commands/slashCommands';
 import { planCompaction } from '../core/context/compaction';
-import { automaticFile } from '../core/context/targetedContext';
-import {
-  configFileTemplate,
-  mergeProviders,
-  parseConfigFile,
-  sameProviders,
-  updateConfigText,
-  type FileConfig,
-  type ModelChoiceKey,
-} from '../core/config/configFile';
 import type { AgentEvent } from '../core/agent/events';
-import { matchesAllowList, suggestAllowPrefix } from '../core/permissions/commands';
 import type { AgentMode, ApprovalMode, SessionGrants } from '../core/permissions/policy';
 import { TOOL_GROUP_LABELS, normalizeExcludedGroups } from '../core/tools/groups';
 import { CORE_UNIT, unitOf } from '../core/tools/loading';
 import type { RoutingHints } from '../core/tools/routing';
 import { estimateTokens } from '../core/context/contextManager';
 import { isProtectedPath } from '../core/permissions/policy';
-import type {
-  ApprovalPort,
-  ApprovalRequest,
-  ApprovalResponse,
-  DirEntry,
-  DocumentConverterPort,
-  FileStat,
-  ImageStorePort,
-  WorkspacePort,
-  WorkspaceRoot,
-} from '../core/ports';
-import { capabilityKey, resolveVision, type CapabilityStore } from '../core/providers/capabilities';
+import type { ApprovalPort, DocumentConverterPort, ImageStorePort, WorkspacePort } from '../core/ports';
+import type { CapabilityStore } from '../core/providers/capabilities';
 import { ProviderError, errorFromException } from '../core/providers/errors';
-import { OpenAICompatibleProvider } from '../core/providers/openaiCompatible';
-import { parseModelReference, resolveInfillModel, selectActModel } from '../core/providers/modelSelection';
-import { normalizeApiKey, probeConnection } from '../core/providers/connection';
-import { effectiveLimits, type ModelInfo, type ServerLimits } from '../core/providers/limits';
-import { attachmentLimits, knownContextWindow, scaleAgentSettings } from '../core/context/scaling';
+import { resolveInfillModel } from '../core/providers/modelSelection';
+import { effectiveLimits, type ModelInfo } from '../core/providers/limits';
+import { knownContextWindow, scaleAgentSettings } from '../core/context/scaling';
 import type { ModelConfig, ProviderConfig } from '../core/providers/types';
-import {
-  PathError,
-  policyPaths,
-  resolveAndVerify,
-  resolveWorkspacePath,
-  type ResolvedPath,
-} from '../core/security/paths';
-import { compareEntries, displayPath } from '../core/util/files';
-import {
-  decodeText,
-  describeDocumentError,
-  describeUnsupported,
-  sniffFile,
-  type TextEncodingName,
-} from '../core/documents/detect';
-import { DOCUMENT_LIMITS, DocumentError, type DocumentResult } from '../core/documents/types';
-import { DocumentReader } from '../core/documents/reader';
-import { IMAGE_LIMITS, imageInfo, type ImageInfo, type ImageMime } from '../core/images/images';
-import { imageId } from '../core/images/imageId';
+import { policyPaths, resolveAndVerify, resolveWorkspacePath } from '../core/security/paths';
 import {
   DEFAULT_TITLE,
   deriveTitle,
   messagesForModel,
   repairInterruptedSession,
-  type ContextAttachment,
-  type ImageAttachment,
   type Session,
   type SessionRepository,
   type SessionSummary,
@@ -93,18 +47,10 @@ import { createBuiltinRegistry } from '../core/tools/builtin';
 import type { WebFetchPort } from '../core/web/types';
 import type {
   AppState,
-  ApprovalView,
-  AttachmentView,
-  ConfigFileView,
-  DirectoryEntryView,
-  DirectoryListingView,
   EditorContextView,
-  FileSuggestionView,
   HostMessage,
   LiveSessionView,
   ProviderInput,
-  ProviderTestResult,
-  ProviderView,
   RunView,
   SelectedModel,
   SettingUpdate,
@@ -113,65 +59,31 @@ import type {
   WebviewMessage,
 } from '../shared/protocol';
 import { endpointLocation } from '../shared/endpoints';
-import { DiffPresenter } from './adapters/DiffPresenter';
+import type { DiffPresenter } from './adapters/DiffPresenter';
 import type { CommandLoader, FileIndex } from './workspaceServices';
 import type { NodeProcessRunner } from './adapters/NodeProcessRunner';
 import type { VscodeWorkspace } from './adapters/VscodeWorkspace';
 import { excludesWorkspaceFile } from './workspaceFilePolicy';
 import {
   addAllowedCommand,
-  readDefaultModel,
   readAutocompleteModel,
-  readPlanModel,
   readConfigFileEnabled,
-  readProviders,
   readSettings,
   readSettingsView,
-  readTitleModel,
   writeConfigFileEnabled,
   writeAutocompleteModel,
-  writeDefaultModel,
   writeNativeToolOverride,
-  writePlanModel,
-  writeProviders,
   writeSetting,
-  writeTitleModel,
   type HostSettings,
 } from './config';
-import { ConfigFileBusyError, type ConfigFileHost } from './configFileHost';
+import type { ConfigFileHost } from './configFileHost';
 import { exportChat } from './exportChat';
+import { ApprovalCoordinator } from './approvals';
+import { ProviderStore } from './providerStore';
+import { SIDEBAR, SurfaceHub, type PanelHost, type Surface } from './surfaces';
+import { AttachmentService, type AttachmentTarget } from './attachments';
 import type { McpHost } from './mcpHost';
 import type { HostLogger, ProviderSecrets, SovranStatusBar } from './services';
-
-/** Larger files are refused rather than read into memory only to be truncated (see `attachmentLimits`). */
-const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
-/** Converted documents kept for the send (and for files attached again), keyed by path and checked by size and mtime. */
-const DOCUMENT_CACHE_SIZE = 16;
-const TOO_MANY_IMAGES = `A message can carry up to ${IMAGE_LIMITS.maxPerMessage} images. Send these first, then attach more.`;
-const tooLargeImage = (shown: string) =>
-  `${shown} is larger than ${IMAGE_LIMITS.maxBytes / 1024 / 1024} MB. Send a smaller copy (a crop, or JPEG instead of PNG).`;
-/** What the chip shows of an image. */
-const imageView = (i: ImageInfo): NonNullable<AttachmentView['image']> => ({
-  mime: i.mime,
-  ...(i.width && i.height ? { width: i.width, height: i.height } : {}),
-});
-/** Entries sent per folder to the attach menu. */
-const MAX_LISTING = 500;
-/** Never shown in the attach menu: version-control internals and dependency folders. */
-const BROWSE_HIDDEN = new Set(['.git', '.hg', '.svn', 'node_modules']);
-const DELTA_FLUSH_MS = 40;
-
-/** The first bytes of a file, enough to tell text from binary without reading all of it. */
-async function readHead(absolute: string, length = 8000): Promise<Uint8Array> {
-  const handle = await fs.open(absolute, 'r');
-  try {
-    const buffer = new Uint8Array(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
 
 export interface ControllerDeps {
   web?: WebFetchPort;
@@ -202,73 +114,12 @@ export interface ControllerDeps {
   openPanel?: (sessionId: string | undefined, title: string) => Promise<void>;
 }
 
-interface PendingApproval {
-  sessionId: string;
-  view: ApprovalView;
-  settle: (r: ApprovalResponse) => void;
-  request: ApprovalRequest;
-}
-
 interface ActiveRun {
   sessionId: string;
   abort: AbortController;
   view: RunView;
 }
 
-/** What the controller needs from an editor tab that shows a chat. */
-export interface PanelHost {
-  reveal(): void;
-  setTitle(title: string): void;
-  /** Whether the tab is the active editor (VS Code then reports no active text editor). */
-  readonly active: boolean;
-  /** Whether the tab is on screen (not behind another tab in its group). */
-  readonly visible: boolean;
-  readonly viewColumn: vscode.ViewColumn | undefined;
-}
-
-/**
- * A webview that shows Sovran: the Activity Bar view ("sidebar") or a chat in an editor tab ("panel"). Each has its own
- * chat, screen and composer context; providers, settings, modes and the chat list are shared by all of them.
- */
-interface Surface {
-  readonly id: string;
-  readonly kind: SurfaceKind;
-  /** Undefined while the webview is not resolved (the view is collapsed, or a tab is restoring). */
-  post: ((m: HostMessage) => void) | undefined;
-  session: Session;
-  /** Panels always show the chat; lists and settings open in the sidebar. */
-  view: View;
-  attachments: AttachedFile[];
-  includeEditor: boolean;
-  panel?: PanelHost;
-}
-
-/**
- * A file for the next message. `format` marks a document (converted to Markdown when the message is sent);
- * `encoding` a text file that is not UTF-8. Plain UTF-8 text has neither.
- */
-type AttachedFile = AttachmentView & {
-  absolute: string;
-  encoding?: Exclude<TextEncodingName, 'utf-8'>;
-  /** The bytes of a pasted image (it has no file to read at send time). */
-  pasted?: Uint8Array;
-};
-
-/** Whether a file can be attached, from its size and first bytes. A document still has to be converted. */
-type FileCheck =
-  | { problem: string }
-  | { problem?: undefined; kind: 'text'; encoding: TextEncodingName }
-  | { problem?: undefined; kind: 'document'; container: 'pdf' | 'zip'; textFallback: boolean; stat: FileStat }
-  | { problem?: undefined; kind: 'image'; mime: ImageMime; stat: FileStat };
-
-/** What a checked file becomes in the message: text in some encoding, or a converted document. */
-type FileContent =
-  | { problem: string }
-  | { problem?: undefined; encoding: TextEncodingName; document?: undefined; image?: undefined }
-  | { problem?: undefined; encoding?: undefined; document: DocumentResult; image?: undefined }
-  | { problem?: undefined; encoding?: undefined; document?: undefined; image: ImageInfo; data: Uint8Array };
-
-const SIDEBAR = 'sidebar';
 /** Editor tab titles longer than this are shortened; the full title is in the chat header. */
 const MAX_TAB_TITLE = 40;
 
@@ -289,32 +140,10 @@ const newSession = (mode: AgentMode): Session => {
  */
 export class SovranController implements vscode.Disposable {
   private settings: HostSettings = readSettings();
-  /** Providers in use: Settings' (which mirror the config file while it is synced). */
-  private providers: ProviderConfig[] = [];
-  /** Providers from `sovran.providers`, the store the UI writes to. */
-  private settingsProviders: ProviderConfig[] = [];
-  /** Providers from the last valid version of the config file. */
-  private fileProviders: ProviderConfig[] = [];
-  /** The config file is enabled, exists and was valid once: it and Settings mirror each other. */
-  private syncing = false;
-  /** Settings could not be updated from the file (for example settings.json has errors): use the file's providers. */
-  private settingsStale = false;
-  /** `providerId|baseUrl` whose model limits were already read in this session. */
-  private readonly limitsChecked = new Set<string>();
-  private configFileView: ConfigFileView = { path: '', state: 'missing', providers: 0, problems: [] };
+  /** Providers, their keys and limits, the config file, and the models chosen for each role. */
+  private readonly providerStore: ProviderStore;
   /** In-flight title requests, aborted on dispose. */
   private readonly titleRequests = new Set<AbortController>();
-  /** Document conversions for attachments and read_file, cached by file (see DOCUMENT_CACHE_SIZE). */
-  private reader?: DocumentReader;
-  private get documentReader(): DocumentReader {
-    return (this.reader ??= new DocumentReader(this.deps.documents, DOCUMENT_CACHE_SIZE));
-  }
-  /** Config file loads and writes run one after the other (a save and a Settings change must not interleave). */
-  private configQueue: Promise<void> = Promise.resolve();
-  private keyStatus = new Map<string, boolean>();
-  private selected: SelectedModel | null = null;
-  private planModel: SelectedModel | null = null;
-  private titleModel: SelectedModel | null = null;
   private commands: SlashCommand[] = mergeCommands([]);
   private mode: AgentMode = 'act';
   /** Approval mode for this window. Starts from `sovran.approvals.mode`; the composer and Settings change it. */
@@ -325,33 +154,85 @@ export class SovranController implements vscode.Disposable {
   private readonly loaded = new Map<string, Session>();
   /** Chats deleted in this window: a run still winding down must not save them back. */
   private readonly deleted = new Set<string>();
-  /** The Activity Bar view. It always exists; its webview comes and goes with the view. */
-  private readonly sidebar: Surface;
-  /** The sidebar first, then editor tabs in the order they were opened. */
-  private readonly surfaces = new Map<string, Surface>();
-  /** The surface the user worked in last: commands without a surface of their own (Ask About Selection) go there. */
-  private lastFocused: string = SIDEBAR;
+  /** The Activity Bar view (it always exists; its webview comes and goes with the view), then the editor tabs. */
+  private readonly surfaces: SurfaceHub;
   /** Runs in progress, by session id. Each chat runs on its own, so chats in different tabs work in parallel. */
   private readonly runs = new Map<string, ActiveRun>();
-  private readonly approvals = new Map<string, PendingApproval>();
+  private readonly approvals: ApprovalCoordinator;
+  /** Files, documents and images for the next message of each surface. */
+  private readonly attachments: AttachmentService;
   private editor: EditorContextView | null = null;
   /** The last focused text editor: a chat in an editor tab is the active editor, but the code beside it still counts. */
   private lastTextEditor: vscode.TextEditor | undefined;
   private readonly grants = new Map<string, SessionGrants>();
   private readonly registry = createBuiltinRegistry();
-  private readonly deltas = new Map<string, Extract<HostMessage, { type: 'messageDelta' }>>();
-  private readonly outputs = new Map<string, Extract<HostMessage, { type: 'toolOutput' }>>();
-  private flushTimer: ReturnType<typeof setTimeout> | undefined;
   /** Debounced saves, per session: chats running in parallel must not cancel each other's save. */
   private readonly persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private editorTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(private readonly deps: ControllerDeps) {
+    this.approvals = new ApprovalCoordinator(
+      {
+        changed: (sessionId) => {
+          this.surfaces.patchSession(sessionId, { approvals: this.approvals.viewsFor(sessionId) });
+          this.liveSessionsChanged();
+        },
+        visible: (sessionId) => {
+          const shown = this.surfaces.surfaceFor(sessionId);
+          return !!shown?.post && !(shown.panel && !shown.panel.visible);
+        },
+        reveal: (sessionId) => {
+          const s = this.surfaces.surfaceFor(sessionId);
+          void (s ? this.revealSurface(s) : this.openInEditor(sessionId));
+        },
+        editorColumn: (sessionId) => this.editorColumn(this.surfaces.surfaceFor(sessionId)),
+        activeSessionId: () => this.surfaces.target().session.id,
+        openDiffOnProposal: () => this.settings.openDiffOnProposal,
+        allowCommand: async (entry, sessionId) => {
+          await addAllowedCommand(entry);
+          this.settings = readSettings(); // the running agent reads the policy live, so the next command benefits
+          this.surfaces.notice(
+            'info',
+            `Commands starting with "${entry}" now run without asking. Manage the list in Settings.`,
+            this.surfaces.surfaceFor(sessionId),
+          );
+        },
+        allowMcpTool: async (serverId, tool, sessionId) => {
+          await this.deps.mcp?.allowTool(serverId, tool).catch((e: unknown) => {
+            this.surfaces.notice(
+              'error',
+              `Could not save "always allow" for ${tool}: ${e instanceof Error ? e.message : String(e)}`,
+              this.surfaces.surfaceFor(sessionId),
+            );
+          });
+        },
+      },
+      this.deps.diff,
+      this.deps.logger,
+    );
+    this.providerStore = new ProviderStore(deps, {
+      patch: (p) => this.surfaces.patch(p),
+      send: (m) => this.surfaces.send(m),
+      notice: (level, message) => this.surfaces.notice(level, message),
+      modelsChanged: () => this.updateStatusBar(),
+    });
+    this.attachments = new AttachmentService(deps, {
+      textEditor: () => this.textEditor(),
+      editorBlock: (uri, rel) => this.editorBlock(uri, rel),
+      protectedPaths: () => this.settings.agent.policy.protectedPaths,
+      nextRunWindow: () => this.nextRunWindow(),
+      chosenModel: () => {
+        const sel = this.effectiveModel();
+        const model = sel
+          ? this.providerStore.providers.find((p) => p.id === sel.providerId)?.models?.find((m) => m.id === sel.modelId)
+          : undefined;
+        return sel && model ? { providerId: sel.providerId, model } : undefined;
+      },
+    });
     if (deps.mcp) this.registry.addSource(deps.mcp.hub);
-    this.sidebar = this.createSurface(SIDEBAR, 'sidebar', newSession('act'));
-    this.surfaces.set(SIDEBAR, this.sidebar);
-    this.loaded.set(this.sidebar.session.id, this.sidebar.session);
+    this.surfaces = new SurfaceHub(this.createSurface(SIDEBAR, 'sidebar', newSession('act')));
+    this.loaded.set(this.surfaces.sidebar.session.id, this.surfaces.sidebar.session);
   }
 
   private createSurface(id: string, kind: SurfaceKind, session: Session, panel?: PanelHost): Surface {
@@ -370,19 +251,14 @@ export class SovranController implements vscode.Disposable {
   // ------------------------------------------------------------------ lifecycle
 
   async init() {
-    this.sidebar.includeEditor = this.settings.includeActiveEditor;
+    this.surfaces.sidebar.includeEditor = this.settings.includeActiveEditor;
     this.approvalMode = this.settings.agent.policy.approvalMode;
     // Choosing Auto as the start-up default in settings is itself the informed choice.
     this.autoConfirmed = this.approvalMode === 'auto';
-    this.configFileView.path = this.deps.configFile.displayPath;
-    await this.reloadProviders();
-    await this.reloadConfigFile('startup');
-    this.selected = this.validSelection(parseModelReference(readDefaultModel()));
-    this.planModel = this.parseModelRef(readPlanModel());
-    this.titleModel = this.parseModelRef(readTitleModel());
+    await this.providerStore.init();
     this.commands = await this.deps.commandLoader.load().catch(() => mergeCommands([]));
     if (!vscode.workspace.isTrusted) this.mode = 'plan';
-    this.sidebar.session.mode = this.mode;
+    this.surfaces.sidebar.session.mode = this.mode;
     this.sessions = await this.deps.repo.list().catch(() => []);
     this.updateEditorContext();
     this.updateStatusBar();
@@ -392,46 +268,41 @@ export class SovranController implements vscode.Disposable {
       vscode.window.onDidChangeTextEditorSelection(() => this.scheduleEditorUpdate()),
       vscode.workspace.onDidGrantWorkspaceTrust(async () => {
         this.commands = await this.deps.commandLoader.load();
-        this.patch({ workspace: this.workspaceView(), commands: this.commandViews() });
+        this.surfaces.patch({ workspace: this.workspaceView(), commands: this.commandViews() });
         this.refreshTools();
       }),
       this.deps.commandLoader.onDidChange(async () => {
         this.commands = await this.deps.commandLoader.load();
-        this.patch({ commands: this.commandViews() });
+        this.surfaces.patch({ commands: this.commandViews() });
       }),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => this.patch({ workspace: this.workspaceView() })),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => this.surfaces.patch({ workspace: this.workspaceView() })),
       ...(this.deps.mcp
         ? [
             this.deps.mcp.onDidChange(() => {
-              this.patch({ mcp: this.mcpView() });
+              this.surfaces.patch({ mcp: this.mcpView() });
               this.refreshTools();
             }),
           ]
         : []),
-      this.deps.configFile.onDidChange(() => void this.reloadConfigFile('change')),
+      this.deps.configFile.onDidChange(() => void this.providerStore.reloadConfigFile('change')),
       vscode.workspace.onDidChangeConfiguration(async (e) => {
         if (!e.affectsConfiguration('sovran')) return;
         this.settings = readSettings();
-        await this.reloadProviders();
+        await this.providerStore.reload();
         if (e.affectsConfiguration('sovran.configFile.enabled'))
-          void this.reloadConfigFile(readConfigFileEnabled() ? 'enable' : 'startup');
-        // Providers or model choices changed in Settings (the panel, the composer or settings.json): mirror them.
-        else if (this.syncing) void this.queueConfig(() => this.pushSettingsToFile());
-        this.selected = this.validSelection(
-          e.affectsConfiguration('sovran.defaultModel') ? parseModelReference(readDefaultModel()) : this.selected,
-        );
-        this.planModel = this.parseModelRef(readPlanModel());
-        this.titleModel = this.parseModelRef(readTitleModel());
+          void this.providerStore.reloadConfigFile(readConfigFileEnabled() ? 'enable' : 'startup');
+        else this.providerStore.settingsChanged();
+        this.providerStore.readChoices(e.affectsConfiguration('sovran.defaultModel'));
         this.updateStatusBar();
         this.updateEditorContext();
         // `sovran.sessions.persist` decides where chats are kept, so the history may now be another list.
         this.sessions = await this.deps.repo.list().catch(() => this.sessions);
-        this.patch({
+        this.surfaces.patch({
           sessions: this.sessions,
-          providers: this.providerViews(),
-          selected: this.selected,
-          planModel: this.planModel,
-          titleModel: this.titleModel,
+          providers: this.providerStore.views(),
+          selected: this.providerStore.selected,
+          planModel: this.providerStore.planModel,
+          titleModel: this.providerStore.titleModel,
           autocompleteModel: readAutocompleteModel(),
           settings: readSettingsView(this.settings),
         });
@@ -445,11 +316,11 @@ export class SovranController implements vscode.Disposable {
 
   /** Connects the Activity Bar view's webview. */
   attach(post: (m: HostMessage) => void) {
-    this.sidebar.post = post;
+    this.surfaces.sidebar.post = post;
   }
 
   detach() {
-    this.sidebar.post = undefined;
+    this.surfaces.sidebar.post = undefined;
   }
 
   /**
@@ -465,9 +336,8 @@ export class SovranController implements vscode.Disposable {
     const session = (sessionId && (await this.loadSession(sessionId))) || this.blankSession();
     const surface = this.createSurface(id, 'panel', session, panel);
     surface.post = post;
-    this.surfaces.set(id, surface);
-    this.lastFocused = id;
-    const previous = this.surfaceFor(session.id, surface);
+    this.surfaces.add(surface);
+    const previous = this.surfaces.surfaceFor(session.id, surface);
     if (previous) this.showSession(previous, this.blankSession());
     panel.setTitle(this.tabTitle(session));
     this.liveSessionsChanged();
@@ -477,26 +347,14 @@ export class SovranController implements vscode.Disposable {
   removePanel(id: string) {
     const surface = this.surfaces.get(id);
     if (!surface || surface.kind !== 'panel') return;
-    this.surfaces.delete(id);
-    if (this.lastFocused === id) this.lastFocused = SIDEBAR;
+    this.surfaces.remove(id);
     this.forget(surface.session);
     this.liveSessionsChanged();
   }
 
   /** A surface received focus (its webview reported it, or its editor tab became active). */
   surfaceFocused(id: string) {
-    if (this.surfaces.has(id)) this.lastFocused = id;
-  }
-
-  /** The surface that commands without one of their own act on: the last one used that still exists. */
-  private target(): Surface {
-    return this.surfaces.get(this.lastFocused) ?? this.sidebar;
-  }
-
-  /** The surface showing `sessionId`, other than `except`. */
-  private surfaceFor(sessionId: string, except?: Surface): Surface | undefined {
-    for (const s of this.surfaces.values()) if (s !== except && s.session.id === sessionId) return s;
-    return undefined;
+    this.surfaces.focused(id);
   }
 
   private async revealSurface(s: Surface) {
@@ -522,7 +380,7 @@ export class SovranController implements vscode.Disposable {
 
   /** Drops an empty chat nobody shows any more from memory (it was never saved). */
   private forget(session: Session) {
-    if (session.messages.length === 0 && !this.surfaceFor(session.id) && !this.runs.has(session.id))
+    if (session.messages.length === 0 && !this.surfaces.surfaceFor(session.id) && !this.runs.has(session.id))
       this.loaded.delete(session.id);
   }
 
@@ -542,8 +400,8 @@ export class SovranController implements vscode.Disposable {
    * after it would add the text twice.
    */
   private sendState(surface: Surface) {
-    this.flush();
-    this.sendTo(surface, { type: 'state', state: this.snapshot(surface) });
+    this.surfaces.flush();
+    this.surfaces.sendTo(surface, { type: 'state', state: this.snapshot(surface) });
   }
 
   private tabTitle(session: Session): string {
@@ -556,9 +414,9 @@ export class SovranController implements vscode.Disposable {
 
   /** Sends the chat's header (title and messages) to the surface showing it and renames its editor tab. */
   private sessionChanged(session: Session) {
-    const surface = this.surfaceFor(session.id);
+    const surface = this.surfaces.surfaceFor(session.id);
     if (!surface) return;
-    this.patchSurface(surface, {
+    this.surfaces.patchSurface(surface, {
       session: { id: session.id, title: session.title, messages: session.messages },
     });
     surface.panel?.setTitle(this.tabTitle(session));
@@ -567,7 +425,7 @@ export class SovranController implements vscode.Disposable {
   /** Opens a chat in an editor tab, or focuses the tab that already shows it. Without an id, a new chat. */
   async openInEditor(sessionId?: string) {
     if (!this.deps.openPanel) return;
-    const shown = sessionId ? this.surfaceFor(sessionId) : undefined;
+    const shown = sessionId ? this.surfaces.surfaceFor(sessionId) : undefined;
     if (shown?.panel) return shown.panel.reveal();
     // The chat may not be loaded yet (opened from the list): its summary has the title.
     const title =
@@ -582,7 +440,7 @@ export class SovranController implements vscode.Disposable {
    * chat has nothing to move, so a new chat opens in the editor instead.
    */
   async moveSidebarToEditor() {
-    const session = this.sidebar.session;
+    const session = this.surfaces.sidebar.session;
     await this.openInEditor(session.messages.length ? session.id : undefined);
   }
 
@@ -590,7 +448,7 @@ export class SovranController implements vscode.Disposable {
     for (const run of this.runs.values()) run.abort.abort();
     for (const ac of this.titleRequests) ac.abort();
     for (const d of this.disposables) d.dispose();
-    clearTimeout(this.flushTimer);
+    this.surfaces.dispose();
     for (const t of this.persistTimers.values()) clearTimeout(t);
     clearTimeout(this.editorTimer);
   }
@@ -602,7 +460,7 @@ export class SovranController implements vscode.Disposable {
     const surface = this.surfaces.get(from);
     if (!surface) return;
     // Anything but the start-up handshake means the user is working in this surface.
-    if (msg.type !== 'ready') this.lastFocused = from;
+    if (msg.type !== 'ready') this.surfaces.focused(from);
     try {
       switch (msg.type) {
         case 'ready':
@@ -614,14 +472,14 @@ export class SovranController implements vscode.Disposable {
         case 'cancel':
           return this.cancel(surface.session.id);
         case 'approval':
-          return await this.resolveApproval(
+          return await this.approvals.resolve(
             msg.id,
             { approved: msg.approved, grant: msg.grant, feedback: msg.feedback },
             msg.allowCommand,
             msg.allowTool,
           );
         case 'openApprovalDiff':
-          return await this.showApprovalDiff(msg.id);
+          return await this.approvals.showDiff(msg.id);
         case 'newSession':
           return this.newSession(surface);
         case 'openSession':
@@ -643,7 +501,7 @@ export class SovranController implements vscode.Disposable {
             : [...new Set([...excluded, msg.group])];
           session.updatedAt = Date.now();
           this.schedulePersist(session);
-          this.patchSurface(surface, this.toolsView(session));
+          this.surfaces.patchSurface(surface, this.toolsView(session));
           return;
         }
         case 'setApprovalMode':
@@ -658,11 +516,11 @@ export class SovranController implements vscode.Disposable {
             msg.providerId && msg.modelId ? { providerId: msg.providerId, modelId: msg.modelId } : null,
           );
         case 'openConfigFile':
-          return await this.openConfigFile();
+          return await this.providerStore.openConfigFile();
         case 'reloadConfigFile':
-          return await this.reloadConfigFile('change');
+          return await this.providerStore.reloadConfigFile('change');
         case 'stopConfigFile':
-          return await this.stopConfigFile();
+          return await this.providerStore.stopConfigFile();
         case 'useConfigFile':
           return await writeConfigFileEnabled(true); // onDidChangeConfiguration syncs, Settings winning the merge
         case 'addModels':
@@ -679,10 +537,10 @@ export class SovranController implements vscode.Disposable {
           return await this.attachFiles(surface);
         case 'removeAttachment':
           surface.attachments = surface.attachments.filter((a) => a.id !== msg.id);
-          return this.patchSurface(surface, { context: this.contextView(surface) });
+          return this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
         case 'setIncludeEditor':
           surface.includeEditor = msg.value;
-          return this.patchSurface(surface, { context: this.contextView(surface) });
+          return this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
         case 'openFile':
           return await this.openFile(msg.path, msg.line, surface);
         case 'openExternal':
@@ -694,11 +552,11 @@ export class SovranController implements vscode.Disposable {
         case 'saveProvider':
           return await this.saveProvider(msg.provider, msg.requestId, surface);
         case 'deleteProvider':
-          return await this.deleteProvider(msg.id);
+          return await this.providerStore.delete(msg.id);
         case 'testProvider':
           return await this.testProvider(msg.requestId, msg.providerId, surface);
         case 'setApiKey':
-          return await this.promptApiKey(msg.providerId);
+          return await this.providerStore.promptApiKey(msg.providerId);
         case 'openSettings':
           await vscode.commands.executeCommand('workbench.action.openSettings', 'sovran');
           return;
@@ -735,55 +593,63 @@ export class SovranController implements vscode.Disposable {
         case 'compact':
           return await this.compactNow(surface);
         case 'suggestFiles':
-          return this.sendTo(surface, {
+          return this.surfaces.sendTo(surface, {
             type: 'fileSuggestions',
             requestId: msg.requestId,
-            items: await this.suggestFiles(msg.query),
+            items: await this.attachments.suggest(msg.query),
           });
         case 'attachPath':
           return await this.attachPath(surface, msg.path);
         case 'listDirectory':
-          return await this.listDirectory(surface, msg.requestId, msg.path);
+          return this.surfaces.sendTo(surface, {
+            type: 'directoryListing',
+            requestId: msg.requestId,
+            listing: await this.attachments.listDirectory(msg.path),
+          });
         case 'attachImage':
-          return this.attachPastedImage(surface, msg.data);
+          if (this.attachments.attachPasted(this.attachTarget(surface), msg.data))
+            this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
+          return;
         case 'uploadFiles':
-          return await this.uploadFiles(surface);
+          if (await this.attachments.upload(this.attachTarget(surface)))
+            this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
+          return;
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.deps.logger.error(`Failed to handle ${msg.type}: ${message}`);
-      this.notice('error', message, surface);
+      this.surfaces.notice('error', message, surface);
     }
   }
 
   // ------------------------------------------------------------------ state projection
 
   /** The full state for one surface: its chat and screen, plus everything the surfaces share. */
-  snapshot(surface: Surface = this.sidebar): AppState {
+  snapshot(surface: Surface = this.surfaces.sidebar): AppState {
     const session = surface.session;
     return {
       surface: surface.kind,
       view: surface.view,
       workspace: this.workspaceView(),
-      providers: this.providerViews(),
-      selected: this.selected,
+      providers: this.providerStore.views(),
+      selected: this.providerStore.selected,
       mode: this.mode,
       approvalMode: this.approvalMode,
       sessions: this.sessions,
       liveSessions: this.liveSessionViews(),
       session: { id: session.id, title: session.title, messages: session.messages },
       run: this.runs.get(session.id)?.view ?? null,
-      approvals: this.approvalsFor(session.id),
+      approvals: this.approvals.viewsFor(session.id),
       context: this.contextView(surface),
       grants: { edits: this.grantsFor(session.id).edits },
-      planModel: this.planModel,
-      titleModel: this.titleModel,
+      planModel: this.providerStore.planModel,
+      titleModel: this.providerStore.titleModel,
       autocompleteModel: readAutocompleteModel(),
       usage: this.usageView(session),
       compaction: this.compactionView(session),
       commands: this.commandViews(),
       settings: readSettingsView(this.settings),
-      configFile: this.configFileView,
+      configFile: this.providerStore.configFile,
       mcp: this.mcpView(),
       ...this.toolsView(session),
     };
@@ -796,7 +662,7 @@ export class SovranController implements vscode.Disposable {
   private toolsView(session: Session): Pick<AppState, 'toolGroups' | 'nativeTools' | 'toolAvailability'> {
     const definitions = this.registry.all();
     const modelSelection = this.effectiveModel();
-    const model = this.providers
+    const model = this.providerStore.providers
       .find((provider) => provider.id === modelSelection?.providerId)
       ?.models?.find((item) => item.id === modelSelection?.modelId);
     const toolAvailability = !model ? 'no-model' : model.toolMode === 'none' ? 'model-disabled' : 'available';
@@ -865,24 +731,24 @@ export class SovranController implements vscode.Disposable {
   }
 
   private refreshTools(): void {
-    for (const surface of this.surfaces.values()) this.patchSurface(surface, this.toolsView(surface.session));
+    for (const surface of this.surfaces.values()) this.surfaces.patchSurface(surface, this.toolsView(surface.session));
   }
 
   /** Chats open in editor tabs or running, so the chat list can show where each one is and whether it needs you. */
   private liveSessionViews(): LiveSessionView[] {
     const ids = new Set<string>(this.runs.keys());
     for (const s of this.surfaces.values()) if (s.kind === 'panel') ids.add(s.session.id);
-    const awaiting = new Set([...this.approvals.values()].map((a) => a.sessionId));
+    const awaiting = this.approvals.awaitingSessions();
     return [...ids].map((id) => ({
       id,
-      inEditor: this.surfaceFor(id)?.kind === 'panel',
+      inEditor: this.surfaces.surfaceFor(id)?.kind === 'panel',
       running: this.runs.has(id),
       needsApproval: awaiting.has(id),
     }));
   }
 
   private liveSessionsChanged() {
-    this.patch({ liveSessions: this.liveSessionViews() });
+    this.surfaces.patch({ liveSessions: this.liveSessionViews() });
   }
 
   private usageView(s: Session): AppState['usage'] {
@@ -909,48 +775,14 @@ export class SovranController implements vscode.Disposable {
     return vscode.workspace.asRelativePath(absPath, (vscode.workspace.workspaceFolders?.length ?? 0) > 1);
   }
 
-  /** Sends to every surface: state they all share (providers, settings, modes, the chat list). */
-  private send(m: HostMessage) {
-    for (const s of this.surfaces.values()) s.post?.(m);
-  }
-
-  private sendTo(surface: Surface, m: HostMessage) {
-    surface.post?.(m);
-  }
-
-  /** Sends to the surface showing the chat, if any (a chat runs on while its tab is closed). */
-  private sendToSession(sessionId: string, m: HostMessage) {
-    const s = this.surfaceFor(sessionId);
-    if (s) this.sendTo(s, m);
-  }
-
-  private patch(p: Partial<AppState>) {
-    this.send({ type: 'patch', patch: p });
-  }
-
-  private patchSurface(surface: Surface, p: Partial<AppState>) {
-    this.sendTo(surface, { type: 'patch', patch: p });
-  }
-
-  private patchSession(sessionId: string, p: Partial<AppState>) {
-    this.sendToSession(sessionId, { type: 'patch', patch: p });
-  }
-
   /** Each surface has its own attachments; the active editor is the same for all. */
   private patchContexts() {
-    for (const s of this.surfaces.values()) this.patchSurface(s, { context: this.contextView(s) });
+    for (const s of this.surfaces.values()) this.surfaces.patchSurface(s, { context: this.contextView(s) });
   }
 
   /** A notice for every surface, from services outside the controller (MCP servers). */
   showNotice(level: 'info' | 'warning' | 'error', message: string) {
-    this.notice(level, message);
-  }
-
-  /** Shows a notice in `to`, or in every surface when it concerns them all (providers, settings, the config file). */
-  private notice(level: 'info' | 'warning' | 'error', message: string, to?: Surface) {
-    const m: HostMessage = { type: 'notice', id: randomUUID(), level, message };
-    if (to) this.sendTo(to, m);
-    else this.send(m);
+    this.surfaces.notice(level, message);
   }
 
   private workspaceView(): AppState['workspace'] {
@@ -960,32 +792,6 @@ export class SovranController implements vscode.Disposable {
       trusted: vscode.workspace.isTrusted,
       hasFolder: folders.length > 0,
     };
-  }
-
-  private providerViews(): ProviderView[] {
-    return this.providers.map((p) => ({
-      id: p.id,
-      name: p.name,
-      baseUrl: p.baseUrl,
-      authType: p.auth?.type ?? 'bearer',
-      headerName: p.auth?.headerName,
-      timeoutSeconds: p.timeoutSeconds,
-      hasKey: this.keyStatus.get(p.id) ?? false,
-      models: (p.models ?? []).map((m) => ({
-        id: m.id,
-        name: m.name,
-        contextWindow: m.contextWindow,
-        maxOutputTokens: m.maxOutputTokens,
-        serverLimits: this.serverLimits(p.id, m.id),
-        toolMode: m.toolMode ?? 'auto',
-        fim: m.fim,
-        learnedToolMode: this.deps.capabilities.get(capabilityKey(p.id, m.id))?.toolMode,
-      })),
-    }));
-  }
-
-  private approvalsFor(sessionId: string): ApprovalView[] {
-    return [...this.approvals.values()].filter((a) => a.sessionId === sessionId).map((a) => a.view);
   }
 
   private contextView(surface: Surface) {
@@ -1017,7 +823,7 @@ export class SovranController implements vscode.Disposable {
     const effective = this.effectiveModel();
     const model = effective ? this.modelLabel(effective) : null;
     const baseUrl = effective
-      ? this.providers.find((p) => p.id === effective.providerId)?.baseUrl
+      ? this.providerStore.providers.find((p) => p.id === effective.providerId)?.baseUrl
       : undefined;
     this.deps.statusBar.update({
       model,
@@ -1030,7 +836,9 @@ export class SovranController implements vscode.Disposable {
   }
 
   private modelLabel(sel: SelectedModel): string {
-    const m = this.providers.find((p) => p.id === sel.providerId)?.models?.find((x) => x.id === sel.modelId);
+    const m = this.providerStore.providers
+      .find((p) => p.id === sel.providerId)
+      ?.models?.find((x) => x.id === sel.modelId);
     return m?.name ?? sel.modelId;
   }
 
@@ -1092,490 +900,19 @@ export class SovranController implements vscode.Disposable {
     if (push) this.patchContexts();
   }
 
-  private async collectAttachments(surface: Surface): Promise<ContextAttachment[]> {
-    const out: ContextAttachment[] = [];
-    // Models with a large window take more of each file; the request still fits everything to the budget.
-    const { maxEditorFileChars, maxAttachmentChars } = attachmentLimits(this.nextRunWindow());
-    const ed = this.textEditor();
-    if (surface.includeEditor && ed && ed.document.uri.scheme === 'file') {
-      const rel = vscode.workspace.asRelativePath(
-        ed.document.uri,
-        (vscode.workspace.workspaceFolders?.length ?? 0) > 1,
-      );
-      // The lexical check drives the chip; the send-time check also follows symbolic links.
-      const allowed =
-        !this.editorBlock(ed.document.uri, rel) &&
-        (await automaticFile(ed.document.uri.fsPath, this.deps.workspace, this.settings.agent.policy.protectedPaths, excludesWorkspaceFile));
-      if (allowed) {
-        const sel = ed.selection;
-        if (!sel.isEmpty) {
-          const text = ed.document.getText(sel);
-          out.push({
-            kind: 'selection',
-            origin: 'editor',
-            path: rel,
-            startLine: sel.start.line + 1,
-            endLine: sel.end.line + 1,
-            content: text.slice(0, maxAttachmentChars),
-            truncated: text.length > maxAttachmentChars || undefined,
-          });
-        } else {
-          const text = ed.document.getText();
-          out.push({
-            kind: 'file',
-            origin: 'editor',
-            path: rel,
-            content: text.slice(0, maxEditorFileChars),
-            truncated: text.length > maxEditorFileChars || undefined,
-          });
-        }
-      }
-    }
-    for (const a of surface.attachments) {
-      // Images travel apart from the text context (see collectImages).
-      if (a.image) continue;
-      if (out.some((o) => o.path === a.path && o.origin !== 'editor')) continue;
-      try {
-        let content: FileContent = { encoding: 'utf-8' };
-        if (a.external || a.format || a.encoding) {
-          // Re-verified at send time: a symbolic link must not smuggle a file from outside the workspace.
-          if (!a.external) await resolveAndVerify(a.absolute, this.deps.workspace);
-          // Picked from the computer, a document or text that is not UTF-8: it may have changed since it was attached,
-          // so it is checked again (an unchanged document comes from the cache, not converted twice).
-          const check = await this.checkFile(a.absolute, a.path);
-          content = check.problem !== undefined ? check : await this.readChecked(a.absolute, a.path, check);
-          if (content.problem !== undefined) {
-            this.notice('warning', content.problem, surface);
-            continue;
-          }
-          if (content.image) {
-            this.notice('warning', `${a.path} is now an image. Attach it again to send it as one.`, surface);
-            continue;
-          }
-        } else {
-          await resolveAndVerify(a.absolute, this.deps.workspace);
-        }
-        if (content.document) {
-          const { markdown, truncated, format, detail } = content.document;
-          out.push({
-            kind: 'file',
-            path: a.path,
-            content: markdown.slice(0, maxAttachmentChars),
-            truncated: truncated || markdown.length > maxAttachmentChars || undefined,
-            format,
-            ...(detail ? { detail } : {}),
-            ...(a.external ? { external: true } : {}),
-          });
-          continue;
-        }
-        // UTF-8 goes through the workspace, which prefers the unsaved text of an open editor.
-        const encoding = content.encoding ?? 'utf-8';
-        const text =
-          encoding === 'utf-8'
-            ? await this.deps.workspace.readFile(a.absolute)
-            : decodeText(await fs.readFile(a.absolute), encoding);
-        out.push({
-          kind: 'file',
-          path: a.path,
-          content: text.slice(0, maxAttachmentChars),
-          truncated: text.length > maxAttachmentChars || undefined,
-          ...(a.external ? { external: true } : {}),
-        });
-      } catch (e) {
-        this.notice(
-          'warning',
-          `Could not attach ${a.path}: ${e instanceof Error ? e.message : String(e)}`,
-          surface,
-        );
-      }
-    }
-    return out;
+  /** The attachment service's view of a surface: the same list of files, and notices shown on that surface. */
+  private attachTarget(surface: Surface): AttachmentTarget {
+    return {
+      attachments: surface.attachments,
+      includeEditor: surface.includeEditor,
+      notice: (level, message) => this.surfaces.notice(level, message, surface),
+    };
   }
 
   /** Quick pick of workspace files for the next message of `surface` (the last chat used, from the command). */
-  async attachFiles(surface: Surface = this.target()) {
-    const uris = await vscode.workspace.findFiles('**/*', '{**/node_modules/**,**/.git/**}', 5000);
-    const multi = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
-    const items = uris
-      .map((u) => ({
-        label: path.basename(u.fsPath),
-        description: vscode.workspace.asRelativePath(u, multi),
-        uri: u,
-      }))
-      .sort((a, b) => a.description.localeCompare(b.description));
-    const picked = await vscode.window.showQuickPick(items, {
-      canPickMany: true,
-      matchOnDescription: true,
-      placeHolder: 'Add files to the next message',
-      title: 'Sovran: Add Files to Context',
-    });
-    if (!picked?.length) return;
-    for (const p of picked) await this.attachPath(surface, p.uri.fsPath, false);
-    this.patchSurface(surface, { context: this.contextView(surface) });
-  }
-
-  /**
-   * "Upload from computer" in the attach menu. Files inside the workspace follow the usual rules; files outside it are
-   * accepted only from this host-owned dialog, never from a path the webview sends, so the user picks every one of them.
-   */
-  private async uploadFiles(surface: Surface) {
-    const uris = await vscode.window.showOpenDialog({
-      canSelectFiles: true,
-      canSelectFolders: false,
-      canSelectMany: true,
-      defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
-      openLabel: 'Attach',
-      title: 'Sovran: Attach Files to the Next Message',
-    });
-    if (!uris?.length) return;
-    for (const uri of uris) {
-      if (uri.scheme !== 'file') {
-        this.notice(
-          'warning',
-          `${path.basename(uri.path)} is not a local file, so it cannot be attached.`,
-          surface,
-        );
-        continue;
-      }
-      if (vscode.workspace.getWorkspaceFolder(uri)) {
-        await this.attachPath(surface, uri.fsPath, false);
-        continue;
-      }
-      await this.addAttachment(surface, uri.fsPath, displayPath(uri.fsPath, os.homedir()), true);
-    }
-    this.patchSurface(surface, { context: this.contextView(surface) });
-  }
-
-  /**
-   * Whether a file can be attached (it exists, is not too large, and is text, a document Sovran converts or an image),
-   * from its size and first bytes. The signature decides, not the extension.
-   */
-  private async checkFile(absolute: string, shown: string): Promise<FileCheck> {
-    const stat = await this.deps.workspace.stat(absolute);
-    if (stat?.type !== 'file') return { problem: `${shown} is not a file.` };
-    const head = await readHead(absolute).catch(() => null);
-    if (!head) return { problem: `${shown} could not be read.` };
-    const sniffed = sniffFile(head);
-    if (sniffed.kind === 'unsupported') return { problem: describeUnsupported(sniffed.family, shown) };
-    if (sniffed.kind === 'image') {
-      if (stat.size > IMAGE_LIMITS.maxBytes) return { problem: tooLargeImage(shown) };
-      return { kind: 'image', mime: sniffed.mime, stat };
-    }
-    if (sniffed.kind === 'document') {
-      if (stat.size <= DOCUMENT_LIMITS.maxFileBytes)
-        return { kind: 'document', container: sniffed.container, textFallback: sniffed.textFallback, stat };
-      if (!sniffed.textFallback)
-        return {
-          problem: `${shown} is larger than ${DOCUMENT_LIMITS.maxFileBytes / 1024 / 1024} MB. Attach a smaller excerpt of it.`,
-        };
-    }
-    if (stat.size > MAX_ATTACHMENT_BYTES)
-      return {
-        problem: `${shown} is larger than 5 MB. Attach an excerpt, or ask Sovran to read the part you need.`,
-      };
-    return { kind: 'text', encoding: sniffed.kind === 'text' ? sniffed.encoding : 'utf-8' };
-  }
-
-  /**
-   * What a checked file becomes in the message. Documents are converted (or taken from the cache). A file that only
-   * looked like one (it is not a valid PDF or ZIP) and has no binary content is attached as text, as it was before
-   * documents were supported; a valid document that cannot be read (no text, a password) is refused with the reason.
-   */
-  private async readChecked(
-    absolute: string,
-    shown: string,
-    check: Exclude<FileCheck, { problem: string }>,
-  ): Promise<FileContent> {
-    if (check.kind === 'text') return { encoding: check.encoding };
-    if (check.kind === 'image') {
-      const data = new Uint8Array(await fs.readFile(absolute));
-      const image = imageInfo(data);
-      return image ? { image, data } : { problem: describeUnsupported('binary', shown) };
-    }
-    try {
-      return { document: await this.convertDocument(absolute, check.stat) };
-    } catch (e) {
-      this.deps.logger.warn(`Could not convert ${shown}: ${e instanceof Error ? e.message : String(e)}`);
-      const notADocument = e instanceof DocumentError && (e.code === 'corrupt' || e.code === 'unsupported');
-      if (notADocument && check.textFallback && check.stat.size <= MAX_ATTACHMENT_BYTES)
-        return { encoding: 'utf-8' };
-      return { problem: describeDocumentError(e, shown, check.container === 'pdf' ? 'pdf' : undefined) };
-    }
-  }
-
-  /** Converts a document in the worker, or returns the conversion of the same unchanged file. */
-  private async convertDocument(absolute: string, stat: FileStat): Promise<DocumentResult> {
-    return await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Window, title: `Sovran: Reading ${path.basename(absolute)}…` },
-      () =>
-        this.documentReader.read(
-          absolute,
-          stat,
-          async () => new Uint8Array(await fs.readFile(absolute)),
-          attachmentLimits(this.nextRunWindow()).maxAttachmentChars,
-        ),
-    );
-  }
-
-  /**
-   * Adds a file to the next message after checking it. Protected files ask first, as they would when the agent reads
-   * them, and before a document is converted, so nothing is read from one the user did not confirm.
-   */
-  private async addAttachment(surface: Surface, absolute: string, shown: string, external = false) {
-    if (surface.attachments.some((a) => a.absolute === absolute)) return;
-    const check = await this.checkFile(absolute, shown);
-    if (check.problem !== undefined) return this.notice('warning', check.problem, surface);
-    if (check.kind === 'image' && this.imageCount(surface) >= IMAGE_LIMITS.maxPerMessage)
-      return this.notice('warning', TOO_MANY_IMAGES, surface);
-    const label = path.basename(absolute);
-    if (isProtectedPath(shown, this.settings.agent.policy.protectedPaths)) {
-      const choice = await vscode.window.showWarningMessage(
-        `Attach ${label}?`,
-        {
-          modal: true,
-          detail: `${shown} matches a protected-path pattern. Its contents are sent to the model with your next message.`,
-        },
-        'Attach',
-      );
-      if (choice !== 'Attach' || surface.attachments.some((a) => a.absolute === absolute)) return;
-    }
-    const content = await this.readChecked(absolute, shown, check);
-    if (content.problem !== undefined) return this.notice('warning', content.problem, surface);
-    if (surface.attachments.some((a) => a.absolute === absolute)) return;
-    surface.attachments.push({
-      id: randomUUID(),
-      path: shown,
-      label,
-      absolute,
-      ...(external ? { external: true } : {}),
-      ...(content.document
-        ? {
-            format: content.document.format,
-            ...(content.document.detail ? { detail: content.document.detail } : {}),
-          }
-        : {}),
-      ...(content.encoding && content.encoding !== 'utf-8' ? { encoding: content.encoding } : {}),
-      ...(content.image ? { image: imageView(content.image) } : {}),
-    });
-    if (content.image) this.warnIfImagesUnseen(surface);
-  }
-
-  private imageCount(surface: Surface): number {
-    return surface.attachments.filter((a) => a.image).length;
-  }
-
-  /** Says so when the chat's model is known not to accept images, so the user is not surprised by its answer. */
-  private warnIfImagesUnseen(surface: Surface) {
-    const sel = this.effectiveModel();
-    const model = sel
-      ? this.providers.find((p) => p.id === sel.providerId)?.models?.find((m) => m.id === sel.modelId)
-      : undefined;
-    if (
-      !sel ||
-      !model ||
-      resolveVision(model.vision, this.deps.capabilities.get(capabilityKey(sel.providerId, model.id)))
-    )
-      return;
-    this.notice(
-      'info',
-      `${model.name ?? model.id} does not accept images: it will receive only the image's name. Choose a vision model to show it the image.`,
-      surface,
-    );
-  }
-
-  /** An image pasted into the chat input (a screenshot): checked like a file, kept in memory until the message is sent. */
-  private attachPastedImage(surface: Surface, base64: string) {
-    const data = new Uint8Array(Buffer.from(base64, 'base64'));
-    const image = imageInfo(data);
-    if (!image)
-      return this.notice(
-        'warning',
-        'The pasted content is not an image Sovran can send. Paste a PNG, JPEG, WebP or GIF image.',
-        surface,
-      );
-    if (data.length > IMAGE_LIMITS.maxBytes)
-      return this.notice('warning', tooLargeImage('The pasted image'), surface);
-    if (this.imageCount(surface) >= IMAGE_LIMITS.maxPerMessage)
-      return this.notice('warning', TOO_MANY_IMAGES, surface);
-    const id = imageId(data);
-    // The same image pasted twice is attached once.
-    if (surface.attachments.some((a) => a.absolute === `pasted:${id}`)) return;
-    const name = `Pasted image ${surface.attachments.filter((a) => a.pasted).length + 1}`;
-    surface.attachments.push({
-      id: randomUUID(),
-      path: name,
-      label: name,
-      absolute: `pasted:${id}`,
-      pasted: data,
-      image: { ...imageView(image), pasted: true },
-    });
-    this.warnIfImagesUnseen(surface);
-    this.patchSurface(surface, { context: this.contextView(surface) });
-  }
-
-  /**
-   * The images for the next message, stored in the chat's image store. Files are read again, and checked, at send
-   * time (a file may have changed since it was attached); pasted images come from memory.
-   */
-  private async collectImages(surface: Surface, sessionId: string): Promise<ImageAttachment[]> {
-    const out: ImageAttachment[] = [];
-    for (const a of surface.attachments) {
-      if (!a.image) continue;
-      try {
-        let data = a.pasted;
-        if (!data) {
-          if (!a.external) await resolveAndVerify(a.absolute, this.deps.workspace);
-          const check = await this.checkFile(a.absolute, a.path);
-          const content =
-            check.problem !== undefined ? check : await this.readChecked(a.absolute, a.path, check);
-          if (content.problem !== undefined || !content.image) {
-            this.notice(
-              'warning',
-              content.problem ?? `${a.path} is no longer an image, so it was not attached.`,
-              surface,
-            );
-            continue;
-          }
-          data = content.data;
-        }
-        const info = imageInfo(data);
-        if (!info) continue;
-        const id = imageId(data);
-        if (out.some((i) => i.id === id)) continue;
-        await this.deps.images.save(sessionId, id, info.mime, data);
-        out.push({
-          id,
-          name: a.path,
-          source: a.pasted ? 'pasted' : a.external ? 'external' : 'workspace',
-          mime: info.mime,
-          bytes: data.length,
-          ...(info.width && info.height ? { width: info.width, height: info.height } : {}),
-        });
-      } catch (e) {
-        this.notice(
-          'warning',
-          `Could not attach ${a.path}: ${e instanceof Error ? e.message : String(e)}`,
-          surface,
-        );
-      }
-    }
-    return out;
-  }
-
-  /**
-   * Data URLs of the images the model will receive in this chat, read from the image store. Nothing is loaded for a
-   * model known not to accept images; an image that is gone is sent as its name only.
-   */
-  private async imageUrls(
-    session: Session,
-    model: ModelConfig,
-    providerId: string,
-  ): Promise<Map<string, string>> {
-    const urls = new Map<string, string>();
-    if (!resolveVision(model.vision, this.deps.capabilities.get(capabilityKey(providerId, model.id))))
-      return urls;
-    for (const m of messagesForModel(session)) {
-      if (m.role !== 'user') continue;
-      for (const img of m.images ?? []) {
-        if (urls.has(img.id)) continue;
-        const data = await this.deps.images.load(session.id, img.id, img.mime).catch(() => undefined);
-        if (data) urls.set(img.id, `data:${img.mime};base64,${Buffer.from(data).toString('base64')}`);
-      }
-    }
-    return urls;
-  }
-
-  /** `@` and attach-menu suggestions. Before anything is typed, the active editor and the open tabs come first. */
-  private async suggestFiles(query: string): Promise<FileSuggestionView[]> {
-    if (query.trim()) return this.deps.fileIndex.suggest(query);
-    const multi = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
-    const active = this.textEditor()?.document.uri;
-    const activeAbs = active?.scheme === 'file' ? active.fsPath : undefined;
-    const activeRel = activeAbs ? vscode.workspace.asRelativePath(activeAbs, multi) : undefined;
-    // Open files outside the workspace and protected files are never suggested.
-    const preferred = [...new Set([...(activeAbs ? [activeAbs] : []), ...this.deps.workspace.openEditors()])]
-      .filter((abs) => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(abs)))
-      .map((abs) => vscode.workspace.asRelativePath(abs, multi))
-      .filter((rel) => !isProtectedPath(rel, this.settings.agent.policy.protectedPaths));
-    const open = new Set(preferred);
-    const items = await this.deps.fileIndex.suggest('', 20, preferred);
-    return items.map((i) =>
-      open.has(i.path) ? { ...i, hint: i.path === activeRel ? 'active' : 'open' } : i,
-    );
-  }
-
-  /** One folder of the workspace for the attach menu, confined to the workspace like every other path. */
-  private async listDirectory(surface: Surface, requestId: string, requested: string) {
-    const reply = (listing: DirectoryListingView) =>
-      this.sendTo(surface, { type: 'directoryListing', requestId, listing });
-    const roots = this.deps.workspace.roots();
-    const dir = requested
-      .trim()
-      .replace(/^\.\/?$/, '')
-      .replace(/\/+$/, '');
-    if (!roots.length) return reply({ path: '', entries: [], error: 'Open a folder to browse its files.' });
-    if (!dir && roots.length > 1) {
-      return reply({
-        path: '',
-        entries: roots.map((r) => ({ name: r.name, path: r.name, type: 'directory' as const })),
-      });
-    }
-    let resolved: ResolvedPath;
-    try {
-      resolved = await resolveAndVerify(dir || '.', this.deps.workspace);
-    } catch (e) {
-      return reply({
-        path: dir,
-        entries: [],
-        error: e instanceof PathError ? e.message : `${dir} is not inside the workspace.`,
-      });
-    }
-    let raw: DirEntry[];
-    try {
-      raw = await this.deps.workspace.readDirectory(resolved.absolute);
-    } catch {
-      return reply({ path: dir, entries: [], error: `${dir || 'The workspace folder'} could not be read.` });
-    }
-    // '.' is the root of a single-folder workspace; multi-root paths always start with the folder name.
-    const base = resolved.relative === '.' ? '' : resolved.relative;
-    const excluded = this.filesExclude(resolved.root);
-    const protectedPaths = this.settings.agent.policy.protectedPaths;
-    const entries: DirectoryEntryView[] = [];
-    for (const e of raw) {
-      if ((e.type !== 'file' && e.type !== 'directory') || BROWSE_HIDDEN.has(e.name)) continue;
-      const inRoot = path
-        .relative(resolved.root.path, path.join(resolved.absolute, e.name))
-        .split(path.sep)
-        .join('/');
-      if (excluded(inRoot)) continue;
-      const p = base ? `${base}/${e.name}` : e.name;
-      entries.push({
-        name: e.name,
-        path: p,
-        type: e.type,
-        ...(e.type === 'file' && isProtectedPath(p, protectedPaths) ? { protected: true } : {}),
-      });
-    }
-    entries.sort(compareEntries);
-    reply({
-      path: base,
-      entries: entries.slice(0, MAX_LISTING),
-      ...(entries.length > MAX_LISTING ? { truncated: true } : {}),
-    });
-  }
-
-  /** The user's `files.exclude` patterns (those set to true) for one workspace folder, as the Explorer applies them. */
-  private filesExclude(root: WorkspaceRoot): (pathInRoot: string) => boolean {
-    const config =
-      vscode.workspace
-        .getConfiguration('files', vscode.Uri.file(root.path))
-        .get<Record<string, unknown>>('exclude') ?? {};
-    const globs = Object.entries(config)
-      .filter(([, on]) => on === true)
-      .map(([glob]) => glob);
-    if (!globs.length) return () => false;
-    const isMatch = workspaceGlob(globs);
-    return (p) => isMatch(p);
+  async attachFiles(surface: Surface = this.surfaces.target()) {
+    if (await this.attachments.pickWorkspaceFiles(this.attachTarget(surface)))
+      this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
   }
 
   // ------------------------------------------------------------------ sessions
@@ -1583,57 +920,57 @@ export class SovranController implements vscode.Disposable {
   /** Changes what a surface shows. Chats in editor tabs only show chats: lists and settings open in the view. */
   private async setView(surface: Surface, view: View) {
     if (surface.kind === 'panel' && view !== 'chat') {
-      await this.setView(this.sidebar, view);
+      await this.setView(this.surfaces.sidebar, view);
       return this.deps.reveal();
     }
     surface.view = view;
-    this.patchSurface(surface, { view });
+    this.surfaces.patchSurface(surface, { view });
   }
 
   /** Shows a screen of the Activity Bar view (History, Settings, Providers). */
   showView(view: View) {
-    void this.setView(this.sidebar, view);
+    void this.setView(this.surfaces.sidebar, view);
   }
 
-  focusComposer(surface: Surface = this.target(), text?: string) {
+  focusComposer(surface: Surface = this.surfaces.target(), text?: string) {
     void this.setView(surface, 'chat');
-    this.sendTo(surface, { type: 'focusComposer', text });
+    this.surfaces.sendTo(surface, { type: 'focusComposer', text });
   }
 
   /** "Ask Sovran About Selection": the last chat used shows it, with the active file or selection attached. */
   async askAboutSelection() {
-    const surface = this.target();
+    const surface = this.surfaces.target();
     await this.revealSurface(surface);
     surface.includeEditor = true;
-    this.patchSurface(surface, { context: this.contextView(surface) });
+    this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
     this.focusComposer(surface);
   }
 
   /** Focuses the last Sovran surface used: the view, or the chat in an editor tab. */
   async focus() {
-    await this.revealSurface(this.target());
+    await this.revealSurface(this.surfaces.target());
   }
 
   /** Starts a new chat in `surface` (the view when called from its New Chat button or the command). */
-  newSession(surface: Surface = this.sidebar) {
+  newSession(surface: Surface = this.surfaces.sidebar) {
     if (surface.session.messages.length === 0) {
       void this.setView(surface, 'chat');
     } else {
       this.showSession(surface, this.blankSession());
     }
-    this.sendTo(surface, { type: 'focusComposer' });
+    this.surfaces.sendTo(surface, { type: 'focusComposer' });
   }
 
   /** Shows a chat in `surface`. A chat already open in another tab or in the view is focused there instead. */
   private async openSession(surface: Surface, id: string) {
-    const elsewhere = this.surfaceFor(id, surface);
+    const elsewhere = this.surfaces.surfaceFor(id, surface);
     if (elsewhere) return this.revealSurface(elsewhere);
     if (surface.session.id === id) return this.setView(surface, 'chat');
     const s = await this.loadSession(id);
     if (!s) {
-      this.notice('error', 'This chat could not be loaded. It may have been deleted.', surface);
+      this.surfaces.notice('error', 'This chat could not be loaded. It may have been deleted.', surface);
       this.sessions = await this.deps.repo.list();
-      this.patch({ sessions: this.sessions });
+      this.surfaces.patch({ sessions: this.sessions });
       return;
     }
     this.showSession(surface, s);
@@ -1666,9 +1003,9 @@ export class SovranController implements vscode.Disposable {
     this.grants.delete(id);
     this.sessions = await this.deps.repo.list();
     // The surface that showed it (the view or an editor tab) starts a new chat.
-    const shown = this.surfaceFor(id);
+    const shown = this.surfaces.surfaceFor(id);
     if (shown) this.showSession(shown, this.blankSession());
-    this.patch({ sessions: this.sessions });
+    this.surfaces.patch({ sessions: this.sessions });
   }
 
   private schedulePersist(session: Session) {
@@ -1692,7 +1029,7 @@ export class SovranController implements vscode.Disposable {
     try {
       await this.deps.repo.save(session);
       this.sessions = await this.deps.repo.list();
-      this.patch({ sessions: this.sessions });
+      this.surfaces.patch({ sessions: this.sessions });
     } catch (e) {
       this.deps.logger.error(`Saving session failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -1702,7 +1039,7 @@ export class SovranController implements vscode.Disposable {
 
   setMode(mode: AgentMode) {
     if (mode === 'act' && !vscode.workspace.isTrusted) {
-      this.notice(
+      this.surfaces.notice(
         'warning',
         'Act mode needs a trusted workspace. Use "Manage Workspace Trust" to trust this folder.',
       );
@@ -1712,7 +1049,7 @@ export class SovranController implements vscode.Disposable {
     // The mode is the window's, so it applies to every open chat.
     for (const s of this.surfaces.values()) s.session.mode = mode;
     this.updateStatusBar();
-    this.patch({ mode });
+    this.surfaces.patch({ mode });
     this.refreshTools();
   }
 
@@ -1726,11 +1063,11 @@ export class SovranController implements vscode.Disposable {
    */
   async setApprovalMode(mode: ApprovalMode): Promise<void> {
     if (mode !== 'ask' && !vscode.workspace.isTrusted) {
-      this.notice(
+      this.surfaces.notice(
         'warning',
         'Automatic approvals need a trusted workspace. Use "Manage Workspace Trust" to trust this folder.',
       );
-      return this.patch({ approvalMode: this.approvalMode });
+      return this.surfaces.patch({ approvalMode: this.approvalMode });
     }
     if (mode === 'auto' && !this.autoConfirmed) {
       const choice = await vscode.window.showWarningMessage(
@@ -1744,14 +1081,14 @@ export class SovranController implements vscode.Disposable {
         },
         'Turn On Auto',
       );
-      if (choice !== 'Turn On Auto') return this.patch({ approvalMode: this.approvalMode });
+      if (choice !== 'Turn On Auto') return this.surfaces.patch({ approvalMode: this.approvalMode });
       this.autoConfirmed = true;
     }
     // Plan mode stays read-only: the approval mode is remembered and applies when the user switches to Act.
     this.approvalMode = mode;
     this.deps.logger.info(`Approval mode: ${mode}`);
     this.updateStatusBar();
-    this.patch({ approvalMode: mode });
+    this.surfaces.patch({ approvalMode: mode });
   }
 
   async pickApprovalMode() {
@@ -1776,26 +1113,23 @@ export class SovranController implements vscode.Disposable {
   private async setModel(role: 'act' | 'plan' | 'title' | 'autocomplete', sel: SelectedModel | null) {
     if (role === 'autocomplete') {
       const ref = sel ? `${sel.providerId}/${sel.modelId}` : '';
-      if (sel && !resolveInfillModel(this.providers, ref, '')) return;
+      if (sel && !resolveInfillModel(this.providerStore.providers, ref, '')) return;
       await writeAutocompleteModel(ref);
-      return this.patch({ autocompleteModel: ref });
+      return this.surfaces.patch({ autocompleteModel: ref });
     }
     if (role === 'title') {
-      if (sel && !this.exists(sel)) return;
-      this.titleModel = sel;
-      await writeTitleModel(sel ? `${sel.providerId}/${sel.modelId}` : '');
-      return this.patch({ titleModel: sel });
+      if (sel && !this.providerStore.exists(sel)) return;
+      await this.providerStore.choose('title', sel);
+      return this.surfaces.patch({ titleModel: sel });
     }
     if (role === 'plan') {
-      if (sel && !this.exists(sel)) return;
-      this.planModel = sel;
-      await writePlanModel(sel ? `${sel.providerId}/${sel.modelId}` : '');
-      this.patch({ planModel: sel });
+      if (sel && !this.providerStore.exists(sel)) return;
+      await this.providerStore.choose('plan', sel);
+      this.surfaces.patch({ planModel: sel });
     } else {
-      if (!this.exists(sel)) return;
-      this.selected = sel;
-      await writeDefaultModel(`${sel.providerId}/${sel.modelId}`);
-      this.patch({ selected: sel });
+      if (!this.providerStore.exists(sel)) return;
+      await this.providerStore.choose('act', sel);
+      this.surfaces.patch({ selected: sel });
     }
     this.updateStatusBar();
     this.refreshTools();
@@ -1803,18 +1137,11 @@ export class SovranController implements vscode.Disposable {
 
   /** Adds discovered or typed models to a provider (onboarding), optionally selecting one as the Act model. */
   private async addModels(providerId: string, modelIds: string[], select?: string) {
-    const provider = this.settingsProviders.find((p) => p.id === providerId);
+    const provider = await this.providerStore.addModels(providerId, modelIds);
     if (!provider) return;
-    const known = new Set((provider.models ?? []).map((m) => m.id));
-    const added = [...new Set(modelIds)].filter((id) => !known.has(id));
-    if (added.length) {
-      provider.models = [...(provider.models ?? []), ...added.map((id) => ({ id }))];
-      await writeProviders(this.settingsProviders);
-      this.useProviders();
-    }
     if (select && provider.models?.some((m) => m.id === select))
       await this.setModel('act', { providerId, modelId: select });
-    this.patch({ providers: this.providerViews(), selected: this.selected });
+    this.surfaces.patch({ providers: this.providerStore.views(), selected: this.providerStore.selected });
   }
 
   private async updateSetting(update: SettingUpdate) {
@@ -1829,47 +1156,30 @@ export class SovranController implements vscode.Disposable {
     // onDidChangeConfiguration refreshes the state and pushes it to the webview.
   }
 
-  private validSelection(sel: SelectedModel | null): SelectedModel | null {
-    return selectActModel(this.providers, sel);
-  }
-
-  private exists(sel: SelectedModel | null): sel is SelectedModel {
-    return (
-      !!sel &&
-      !!this.providers.find((p) => p.id === sel.providerId)?.models?.some((m) => m.id === sel.modelId)
-    );
-  }
-
-  private parseModelRef(ref: string): SelectedModel | null {
-    const sel = parseModelReference(ref);
-    return this.exists(sel) ? sel : null;
-  }
-
   /** The model used for the next request: the Plan model in Plan mode when one is set, else the Act model. */
   private effectiveModel(): SelectedModel | null {
-    if (this.mode === 'plan' && this.exists(this.planModel)) return this.planModel;
-    return this.validSelection(this.selected);
+    const { planModel } = this.providerStore;
+    if (this.mode === 'plan' && this.providerStore.exists(planModel)) return planModel;
+    return this.providerStore.validSelection(this.providerStore.selected);
   }
 
   /** Selects the model for the *current* mode. */
   async selectModel(sel: SelectedModel) {
-    if (!this.exists(sel)) return;
+    if (!this.providerStore.exists(sel)) return;
     if (this.mode === 'plan') {
-      this.planModel = sel;
-      await writePlanModel(`${sel.providerId}/${sel.modelId}`);
-      this.patch({ planModel: sel });
+      await this.providerStore.choose('plan', sel);
+      this.surfaces.patch({ planModel: sel });
     } else {
-      this.selected = sel;
-      await writeDefaultModel(`${sel.providerId}/${sel.modelId}`);
-      this.patch({ selected: sel });
+      await this.providerStore.choose('act', sel);
+      this.surfaces.patch({ selected: sel });
     }
     this.updateStatusBar();
     this.refreshTools();
   }
 
   async pickModel() {
-    if (this.providers.length === 0) {
-      await this.setView(this.sidebar, 'providers');
+    if (this.providerStore.providers.length === 0) {
+      await this.setView(this.surfaces.sidebar, 'providers');
       await this.deps.reveal();
       return;
     }
@@ -1877,18 +1187,18 @@ export class SovranController implements vscode.Disposable {
     const items: Item[] = [];
     const effective = this.effectiveModel();
     if (this.mode === 'plan') {
-      const act = this.validSelection(this.selected);
+      const act = this.providerStore.validSelection(this.providerStore.selected);
       items.push({
-        label: `${this.planModel ? '' : '$(check) '}$(link) Same as Act model`,
+        label: `${this.providerStore.planModel ? '' : '$(check) '}$(link) Same as Act model`,
         description: act ? this.modelLabel(act) : undefined,
         action: 'same',
       });
     }
-    for (const p of this.providers) {
+    for (const p of this.providerStore.providers) {
       items.push({ label: p.name, kind: vscode.QuickPickItemKind.Separator });
       for (const m of p.models ?? []) {
         const current =
-          (this.mode !== 'plan' || this.planModel) &&
+          (this.mode !== 'plan' || this.providerStore.planModel) &&
           effective?.providerId === p.id &&
           effective.modelId === m.id;
         items.push({
@@ -1917,13 +1227,12 @@ export class SovranController implements vscode.Disposable {
     if (!pick) return;
     if (pick.sel) return this.selectModel(pick.sel);
     if (pick.action === 'same') {
-      this.planModel = null;
-      await writePlanModel('');
+      await this.providerStore.choose('plan', null);
       this.updateStatusBar();
-      return this.patch({ planModel: null });
+      return this.surfaces.patch({ planModel: null });
     }
     if (pick.action === 'manage') {
-      await this.setView(this.sidebar, 'providers');
+      await this.setView(this.surfaces.sidebar, 'providers');
       return this.deps.reveal();
     }
     if (pick.action === 'discover') return this.discoverAndPick();
@@ -1946,9 +1255,9 @@ export class SovranController implements vscode.Disposable {
           error?: string;
         }> = [];
         await Promise.all(
-          this.providers.map(async (provider) => {
+          this.providerStore.providers.map(async (provider) => {
             try {
-              const info = await this.createProvider(provider).listModelInfo(ac.signal);
+              const info = await this.providerStore.createProvider(provider).listModelInfo(ac.signal);
               results.push({ provider, models: info.map((m) => m.id), info });
             } catch (e) {
               const err = e instanceof ProviderError ? e : errorFromException(e, { url: provider.baseUrl });
@@ -1979,572 +1288,42 @@ export class SovranController implements vscode.Disposable {
       placeHolder: 'Pick a model to add and select',
     });
     if (!pick?.providerId || !pick.modelId) return;
-    const provider = this.providers.find((p) => p.id === pick.providerId);
+    const provider = this.providerStore.providers.find((p) => p.id === pick.providerId);
     if (!provider) return;
     const info = found.find((r) => r.provider.id === provider.id)?.info;
-    if (info) this.storeServerLimits(provider, info, pick.modelId);
+    if (info) this.providerStore.storeServerLimits(provider, info, pick.modelId);
     if (!provider.models?.some((m) => m.id === pick.modelId)) {
-      const target = this.settingsProviders.find((p) => p.id === provider.id);
-      if (!target) return;
-      target.models = [...(target.models ?? []), { id: pick.modelId }];
-      await writeProviders(this.settingsProviders);
-      this.useProviders();
+      if (!(await this.providerStore.addModels(provider.id, [pick.modelId]))) return;
     }
     await this.selectModel({ providerId: provider.id, modelId: pick.modelId });
-    this.patch({ providers: this.providerViews() });
+    this.surfaces.patch({ providers: this.providerStore.views() });
   }
 
-  // ------------------------------------------------------------------ providers
-
-  private async reloadProviders() {
-    this.settingsProviders = readProviders(this.deps.logger);
-    this.useProviders();
-    await Promise.all(
-      this.providers.map(async (p) => this.keyStatus.set(p.id, await this.deps.secrets.has(p.id))),
-    );
-    this.detectServerLimits();
-  }
-
-  private useProviders() {
-    this.providers = this.syncing && this.settingsStale ? this.fileProviders : this.settingsProviders;
-  }
-
-  // ------------------------------------------------------------------ config file (synced with Settings)
-
-  private queueConfig(task: () => Promise<void>): Promise<void> {
-    this.configQueue = this.configQueue.then(() =>
-      task().catch((e) =>
-        this.deps.logger.error(`config.yaml sync failed: ${e instanceof Error ? e.message : String(e)}`),
-      ),
-    );
-    return this.configQueue;
-  }
-
-  /** `startup`/`change`: read the file; `enable`: the user turned the file back on, so Settings win the first merge. */
-  private reloadConfigFile(trigger: 'startup' | 'change' | 'enable'): Promise<void> {
-    return this.queueConfig(() => this.loadConfigFile(trigger));
-  }
-
-  private modelRefs(): Record<ModelChoiceKey, string> {
-    const ref = (s: SelectedModel | null) => (s ? `${s.providerId}/${s.modelId}` : '');
-    return {
-      defaultModel: ref(this.selected),
-      planModel: ref(this.planModel),
-      titleModel: ref(this.titleModel),
-    };
-  }
-
-  private settingsModelRefs(): Set<string> {
-    return new Set(this.settingsProviders.flatMap((p) => (p.models ?? []).map((m) => `${p.id}/${m.id}`)));
-  }
-
-  /**
-   * Writes `providers` into the file, keeping its comments. Never writes text the file would reject, and never over
-   * unsaved edits in the editor; returns false (after telling the user) when it did not write.
-   */
-  private async writeConfigText(
-    current: string,
-    providers: readonly ProviderConfig[],
-    what: string,
-    choices: Partial<Record<ModelChoiceKey, string>> = {},
-  ): Promise<boolean> {
-    const file = this.deps.configFile;
-    let next: string;
-    try {
-      next = updateConfigText(current, providers, choices);
-    } catch (e) {
-      this.notice(
-        'warning',
-        `${what} saved in Settings but not in ${file.displayPath}: ${e instanceof Error ? e.message : String(e)}`,
-      );
-      return false;
-    }
-    if (next === current) return true;
-    const known = new Set([
-      ...this.settingsModelRefs(),
-      ...providers.flatMap((p) => (p.models ?? []).map((m) => `${p.id}/${m.id}`)),
-    ]);
-    const check = parseConfigFile(next, { otherModels: known });
-    if (!check.ok) {
-      this.notice(
-        'warning',
-        `${what} saved in Settings but cannot be written to ${file.displayPath}: ${check.problems[0]!.message}`,
-      );
-      return false;
-    }
-    try {
-      await file.write(next);
-    } catch (e) {
-      const why =
-        e instanceof ConfigFileBusyError
-          ? `${e.message} Save or revert it; when you save it, its version wins.`
-          : e instanceof Error
-            ? e.message
-            : String(e);
-      this.notice('warning', `${what} saved in Settings but not in ${file.displayPath}. ${why}`);
-      return false;
-    }
-    await file.markApplied(next);
-    return true;
-  }
-
-  /** Settings changed while synced: write the difference into the file. A no-op when both already agree. */
-  private async pushSettingsToFile() {
-    if (!this.syncing) return;
-    const read = await this.deps.configFile.read();
-    if (read.kind !== 'text') return;
-    if (!parseConfigFile(read.text, { otherModels: this.settingsModelRefs() }).ok) {
-      if (!sameProviders(this.settingsProviders, this.fileProviders)) {
-        this.notice(
-          'warning',
-          `Your change is saved in Settings. ${this.deps.configFile.displayPath} has problems, so it was not updated; when you fix it, its version wins.`,
-        );
-      }
-      return;
-    }
-    if (this.deps.configFile.isNewContent(read.text)) {
-      // The file changed too and Sovran has not applied it yet (its notification is still on the way). A hand edit is
-      // never overwritten: apply the file first; it wins over the Settings change made in the same moment.
-      const discarded = !sameProviders(this.settingsProviders, this.fileProviders);
-      await this.loadConfigFile('change');
-      if (discarded) {
-        this.notice(
-          'warning',
-          `${this.deps.configFile.displayPath} changed at the same time and its version was applied. Repeat your change if you still need it.`,
-        );
-      }
-      return;
-    }
-    // Model choices made in the UI go into the file too (only the ones it declares).
-    if (await this.writeConfigText(read.text, this.settingsProviders, 'Your change is', this.modelRefs())) {
-      this.fileProviders = this.settingsProviders;
-    }
-  }
-
-  /**
-   * Reads `config.yaml` and syncs it with Settings. While the file is enabled and valid the two mirror each other: a
-   * saved file updates Settings, a Settings change updates the file (pushSettingsToFile). The first sync joins both
-   * sides so nothing is lost. A file with problems is underlined and its last valid version stays in use.
-   */
-  private async loadConfigFile(trigger: 'startup' | 'change' | 'enable') {
-    const file = this.deps.configFile;
-    const read = await file.read();
-    const view = (
-      state: ConfigFileView['state'],
-      problems: ConfigFileView['problems'] = [],
-    ): ConfigFileView => ({
-      path: file.displayPath,
-      state,
-      providers: this.syncing ? this.fileProviders.length : 0,
-      problems,
-    });
-    const stopSyncing = async (state: ConfigFileView['state']) => {
-      file.setProblems([]);
-      // Settings already mirror the file, so nothing is lost; the next sync starts by joining both sides again.
-      this.syncing = false;
-      this.settingsStale = false;
-      this.fileProviders = [];
-      await file.setSynced(false);
-      this.useProviders();
-      this.configFileView = view(state);
-      await this.refreshProviders();
-    };
-
-    if (!readConfigFileEnabled()) return stopSyncing(read.kind === 'missing' ? 'missing' : 'ignored');
-    if (read.kind === 'missing') return stopSyncing('missing');
-
-    const result =
-      read.kind === 'text'
-        ? parseConfigFile(read.text, { otherModels: this.settingsModelRefs() })
-        : {
-            ok: false as const,
-            problems: [{ message: read.message, line: 0, column: 0, endLine: 0, endColumn: 0 }],
-          };
-    if (!result.ok) {
-      file.setProblems(result.problems);
-      this.configFileView = view(
-        'error',
-        result.problems.slice(0, 5).map((p) => ({ line: p.line + 1, message: p.message })),
-      );
-      this.patch({ configFile: this.configFileView });
-      this.deps.logger.warn(
-        `config.yaml has ${result.problems.length} problem(s); keeping the last valid version.`,
-      );
-      if (trigger !== 'startup') {
-        const count = result.problems.length;
-        void vscode.window
-          .showWarningMessage(
-            `Sovran: ${file.displayPath} has ${count} problem${count === 1 ? '' : 's'}. Sovran keeps using the last valid version.`,
-            'Show Problems',
-          )
-          .then((c) => c && vscode.commands.executeCommand('workbench.actions.view.problems'));
-      }
-      return;
-    }
-
-    file.setProblems([]);
-    const text = read.kind === 'text' ? read.text : '';
-    if (this.syncing && trigger !== 'enable' && !file.isNewContent(text)) {
-      // The file holds what was already synced (a repeated or late watcher event, Sovran's own write, Reload): it did
-      // not change, so it must not undo a Settings change made since. Settings go to the file instead (a no-op when
-      // they agree). Decided by content, not by event, so "the side that changed wins" holds whatever the watcher does.
-      this.configFileView = view('ok');
-      await this.pushSettingsToFile();
-      await this.refreshProviders();
-      return;
-    }
-    const ownWrite = file.isOwnWrite(text);
-    const previous = new Map(this.fileProviders.map((p) => [p.id, JSON.stringify(p)]));
-    let providers = result.config.providers;
-    if (!file.isSynced() || trigger === 'enable') {
-      // First sync: join both sides. A file turned back on is stale, so Settings win there; otherwise the file does.
-      providers =
-        trigger === 'enable'
-          ? mergeProviders(providers, this.settingsProviders).providers
-          : mergeProviders(this.settingsProviders, providers).providers;
-      if (!sameProviders(providers, result.config.providers))
-        await this.writeConfigText(text, providers, 'The providers from Settings are');
-      await file.setSynced(true);
-      if (trigger === 'enable')
-        this.notice('info', `Using ${file.displayPath} again, in sync with Settings.`);
-    }
-    this.syncing = true;
-    this.fileProviders = providers;
-    this.settingsStale = false;
-    if (!sameProviders(this.settingsProviders, providers)) {
-      try {
-        await writeProviders(providers);
-      } catch (e) {
-        // Sovran keeps working from the file; only the Settings copy is behind.
-        this.settingsStale = true;
-        this.notice(
-          'warning',
-          `Could not update Settings from ${file.displayPath}: ${e instanceof Error ? e.message : String(e)}`,
-        );
-      }
-    }
-    await this.reloadProviders();
-    if (file.isNewContent(text)) {
-      await this.applyModelChoices(result.config);
-      await file.markApplied(text);
-    }
-    this.configFileView = view('ok');
-    await this.refreshProviders();
-    this.deps.logger.info(`config.yaml synced · ${providers.length} provider(s)`);
-    if (trigger === 'change' && !ownWrite) {
-      vscode.window.setStatusBarMessage(`$(check) Sovran: applied ${file.displayPath}`, 4000);
-      const changed = providers.filter((p) => previous.get(p.id) !== JSON.stringify(p));
-      for (const p of changed) void this.connectFileProvider(p);
-    }
-  }
-
-  /** Opens the file, creating it from the providers in Settings when it does not exist yet. */
-  private async openConfigFile() {
-    if (!readConfigFileEnabled()) await writeConfigFileEnabled(true);
-    const file = this.deps.configFile;
-    if (await file.create(configFileTemplate(this.settingsProviders))) await this.reloadConfigFile('change');
-    await file.open(() => configFileTemplate(this.settingsProviders));
-  }
-
-  /** Back to Settings only: keep the file but ignore it, or move it to the trash. Providers stay in Settings either way. */
-  private async stopConfigFile() {
-    const file = this.deps.configFile;
-    const choice = await vscode.window.showWarningMessage(
-      `Stop using ${file.displayPath}?`,
-      {
-        modal: true,
-        detail:
-          'Your providers stay in Sovran Settings, which already match the file, and you keep editing them there.\n\n' +
-          'Keep the File: it stays on disk and is ignored. You can use it again later from Settings.\n' +
-          'Move to Trash: it goes to the system trash, where you can still restore it.',
-      },
-      'Keep the File',
-      'Move to Trash',
-    );
-    if (choice === 'Keep the File') {
-      await writeConfigFileEnabled(false); // onDidChangeConfiguration stops the sync
-    } else if (choice === 'Move to Trash') {
-      await this.queueConfig(async () => {
-        await file.trash();
-        await file.setSynced(false);
-      });
-      await this.reloadConfigFile('startup');
-      this.notice('info', `Moved ${file.displayPath} to the trash. Your providers stay in Settings.`);
-    }
-  }
-
-  /** Selects the models the file names. Called only when the file content is new, so later picks in the UI stick. */
-  private async applyModelChoices(config: FileConfig) {
-    const act = config.defaultModel ? this.parseModelRef(config.defaultModel) : null;
-    if (act) {
-      this.selected = act;
-      await writeDefaultModel(config.defaultModel!);
-    }
-    const plan = config.planModel ? this.parseModelRef(config.planModel) : null;
-    if (plan) {
-      this.planModel = plan;
-      await writePlanModel(config.planModel!);
-    }
-    const title = config.titleModel ? this.parseModelRef(config.titleModel) : null;
-    if (title) {
-      this.titleModel = title;
-      await writeTitleModel(config.titleModel!);
-    }
-  }
-
-  /** Re-validates the selections against the current providers and pushes them to the UI. */
-  private async refreshProviders() {
-    this.selected = this.validSelection(this.selected);
-    if (!this.exists(this.planModel)) this.planModel = null;
-    if (!this.exists(this.titleModel)) this.titleModel = null;
-    this.updateStatusBar();
-    this.patch({
-      providers: this.providerViews(),
-      selected: this.selected,
-      planModel: this.planModel,
-      titleModel: this.titleModel,
-      configFile: this.configFileView,
-    });
-  }
-
-  /** After a save: asks for a missing key, then tests the connection and reports it where the user is (the editor). */
-  private async connectFileProvider(p: ProviderConfig) {
-    const needsKey = (p.auth?.type ?? 'bearer') !== 'none';
-    if (needsKey && !this.keyStatus.get(p.id)) {
-      const choice = await vscode.window.showInformationMessage(
-        `Sovran: ${p.name} needs an API key. Keys are kept in VS Code Secret Storage, not in the file.`,
-        'Set Key',
-      );
-      if (choice !== 'Set Key') return;
-      await this.promptApiKey(p.id);
-      if (!this.keyStatus.get(p.id)) return;
-    }
-    const current = this.providers.find((x) => x.id === p.id);
-    if (!current) return;
-    const result = await this.checkConnection(current);
-    this.send({ type: 'providerTest', requestId: `config-${p.id}-${Date.now()}`, providerId: p.id, result });
-    if (result.ok) {
-      const noModels =
-        !current.models?.length && result.models?.length ? ' Add the models you want under "models:".' : '';
-      void vscode.window.showInformationMessage(`Sovran: ${p.name}: ${result.message}.${noModels}`);
-    } else {
-      void vscode.window.showWarningMessage(
-        `Sovran: could not connect to ${p.name}. ${result.message}${result.hint ? ` ${result.hint}` : ''}`,
-      );
-    }
-  }
-
-  private createProvider(config: ProviderConfig) {
-    return new OpenAICompatibleProvider({
-      config,
-      getApiKey: async () => {
-        const key = await this.deps.secrets.get(config.id);
-        this.deps.logger.addSecret(key);
-        return key;
-      },
-    });
-  }
-
-  private slug(name: string): string {
-    const base =
-      name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40) || 'provider';
-    let id = base;
-    for (let i = 2; this.providers.some((p) => p.id === id); i++) id = `${base}-${i}`;
-    return id;
-  }
-
-  private async saveProvider(input: ProviderInput, requestId?: string, from: Surface = this.sidebar) {
-    const existing = input.id ? this.settingsProviders.find((p) => p.id === input.id) : undefined;
-    const id = existing?.id ?? this.slug(input.name);
-    const config: ProviderConfig = {
-      id,
-      name: input.name,
-      baseUrl: input.baseUrl.replace(/\/+$/, ''),
-      auth: {
-        type: input.authType,
-        ...(input.authType === 'header' && input.headerName ? { headerName: input.headerName } : {}),
-      },
-      ...(existing?.headers ? { headers: existing.headers } : {}),
-      ...(input.timeoutSeconds ? { timeoutSeconds: input.timeoutSeconds } : {}),
-      models: input.models.map((m) => {
-        // Keep what the form does not edit (name, temperature); the form's fields replace the old values, and an
-        // emptied field removes them, so the model falls back to what the server reports or to the default.
-        const {
-          contextWindow: _c,
-          maxOutputTokens: _o,
-          toolMode: _t,
-          fim: _f,
-          ...kept
-        } = existing?.models?.find((x) => x.id === m.id) ?? { id: m.id };
-        return {
-          ...kept,
-          id: m.id,
-          ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-          ...(m.maxOutputTokens ? { maxOutputTokens: m.maxOutputTokens } : {}),
-          ...(m.toolMode && m.toolMode !== 'auto' ? { toolMode: m.toolMode } : {}),
-          ...(m.fim ? { fim: m.fim } : {}),
-        };
-      }),
-    };
-    if (existing && existing.baseUrl !== config.baseUrl) {
-      for (const m of existing.models ?? []) this.deps.capabilities.clear(capabilityKey(id, m.id));
-    }
-    this.settingsProviders = existing
-      ? this.settingsProviders.map((p) => (p.id === id ? config : p))
-      : [...this.settingsProviders, config];
-    await writeProviders(this.settingsProviders);
-    this.useProviders();
-    if (config.auth?.type !== 'none' && !(await this.deps.secrets.has(id))) await this.promptApiKey(id);
-    if (!this.selected) this.selected = this.validSelection(null);
-    if (this.selected) await writeDefaultModel(`${this.selected.providerId}/${this.selected.modelId}`);
-    this.updateStatusBar();
-    this.patch({ providers: this.providerViews(), selected: this.selected });
+  private async saveProvider(input: ProviderInput, requestId?: string, from: Surface = this.surfaces.sidebar) {
+    const config = await this.providerStore.save(input);
     if (requestId) {
       // Guided setup: confirm the save, then test the connection and report the models the server offers.
-      this.sendTo(from, { type: 'providerSaved', requestId, providerId: id });
-      await this.testProvider(requestId, id, from);
+      this.surfaces.sendTo(from, { type: 'providerSaved', requestId, providerId: config.id });
+      await this.testProvider(requestId, config.id, from);
     } else {
-      this.notice('info', `Saved ${config.name}.`);
+      this.surfaces.notice('info', `Saved ${config.name}.`);
     }
-  }
-
-  private async deleteProvider(id: string) {
-    const p = this.settingsProviders.find((x) => x.id === id);
-    if (!p) return;
-    const choice = await vscode.window.showWarningMessage(
-      `Remove provider "${p.name}"?`,
-      { modal: true, detail: 'Its stored API key is deleted too.' },
-      'Remove',
-    );
-    if (choice !== 'Remove') return;
-    this.settingsProviders = this.settingsProviders.filter((x) => x.id !== id);
-    await writeProviders(this.settingsProviders);
-    this.useProviders();
-    await this.deps.secrets.delete(id);
-    this.keyStatus.delete(id);
-    this.selected = this.validSelection(this.selected);
-    this.updateStatusBar();
-    this.patch({ providers: this.providerViews(), selected: this.selected });
-  }
-
-  async promptApiKey(providerId?: string) {
-    let id = providerId;
-    if (!id) {
-      const pick = await vscode.window.showQuickPick(
-        this.providers.map((p) => ({ label: p.name, description: p.baseUrl, id: p.id })),
-        { title: 'Sovran: Set Provider API Key' },
-      );
-      id = pick?.id;
-    }
-    const provider = this.providers.find((p) => p.id === id);
-    if (!provider || !id) return;
-    const value = await vscode.window.showInputBox({
-      title: `API key for ${provider.name}`,
-      prompt:
-        'Paste the key only, without "Bearer ". Stored in VS Code Secret Storage, never in settings. Leave empty and press Enter to remove the key.',
-      password: true,
-      ignoreFocusOut: true,
-    });
-    if (value === undefined) return;
-    const { key, notes } = normalizeApiKey(value);
-    if (key) await this.deps.secrets.set(id, key);
-    else await this.deps.secrets.delete(id);
-    this.keyStatus.set(id, !!key);
-    if (key) this.detectServerLimits();
-    if (key && notes.length)
-      this.notice('info', `Saved the key for ${provider.name} without ${notes.join(', ')}.`);
-    this.patch({ providers: this.providerViews() });
   }
 
   /** Answers the surface that asked: request ids are only unique within one webview. */
   private async testProvider(requestId: string, providerId: string, from: Surface) {
-    const config = this.providers.find((p) => p.id === providerId);
+    const config = this.providerStore.providers.find((p) => p.id === providerId);
     if (!config) return;
-    this.sendTo(from, {
+    this.surfaces.sendTo(from, {
       type: 'providerTest',
       requestId,
       providerId,
-      result: await this.checkConnection(config),
+      result: await this.providerStore.checkConnection(config),
     });
   }
 
-  /** Lists the server's models, or (for gateways without /models) sends a one-token completion. */
-  /** Lists the server's models, or (for gateways without /models, or that refuse it to the key) pings the chat. */
-  private async checkConnection(config: ProviderConfig): Promise<ProviderTestResult> {
-    const { info, ...result } = await probeConnection(
-      this.createProvider(config),
-      config.models?.[0]?.id,
-      config.baseUrl,
-    );
-    if (info && this.storeServerLimits(config, info)) this.patch({ providers: this.providerViews() });
-    return result;
-  }
-
-  // ------------------------------------------------------------------ model limits reported by servers
-
-  private serverLimits(providerId: string, modelId: string): ServerLimits | undefined {
-    const c = this.deps.capabilities.get(capabilityKey(providerId, modelId));
-    return c?.contextWindow || c?.maxOutputTokens
-      ? { contextWindow: c.contextWindow, maxOutputTokens: c.maxOutputTokens }
-      : undefined;
-  }
-
-  /**
-   * Remembers the limits a server declared for the provider's configured models (and `extra`). A model the server lists
-   * without limits loses the old ones, since the server changed. Returns whether anything changed.
-   */
-  private storeServerLimits(provider: ProviderConfig, info: readonly ModelInfo[], extra?: string): boolean {
-    const wanted = new Set([...(provider.models ?? []).map((m) => m.id), ...(extra ? [extra] : [])]);
-    let changed = false;
-    for (const m of info) {
-      if (!wanted.has(m.id)) continue;
-      const key = capabilityKey(provider.id, m.id);
-      const {
-        contextWindow: oldCtx,
-        maxOutputTokens: oldOut,
-        ...rest
-      } = this.deps.capabilities.get(key) ?? { updatedAt: 0 };
-      if (oldCtx === m.contextWindow && oldOut === m.maxOutputTokens) continue;
-      this.deps.capabilities.set(key, {
-        ...rest,
-        ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-        ...(m.maxOutputTokens ? { maxOutputTokens: m.maxOutputTokens } : {}),
-        updatedAt: Date.now(),
-      });
-      changed = true;
-    }
-    return changed;
-  }
-
-  /**
-   * Reads the limits of every provider once per session (and again when its URL changes), in the background. Skips
-   * providers that need a key Sovran does not have, and those whose models all have both limits set by the user.
-   */
-  private detectServerLimits() {
-    for (const p of this.providers) {
-      const key = `${p.id}|${p.baseUrl}`;
-      if (this.limitsChecked.has(key) || !p.models?.length) continue;
-      if ((p.auth?.type ?? 'bearer') !== 'none' && !this.keyStatus.get(p.id)) continue;
-      if (p.models.every((m) => m.contextWindow && m.maxOutputTokens)) continue;
-      this.limitsChecked.add(key);
-      const provider = this.createProvider(p);
-      void (async () => {
-        try {
-          const info = provider.listModelInfo
-            ? await provider.listModelInfo(AbortSignal.timeout(15_000))
-            : [];
-          if (this.storeServerLimits(p, info)) this.patch({ providers: this.providerViews() });
-        } catch (e) {
-          this.deps.logger.debug(
-            `Could not read model limits from ${p.id}: ${e instanceof Error ? e.message : String(e)}`,
-          );
-        }
-      })();
-    }
+  async promptApiKey(providerId?: string) {
+    await this.providerStore.promptApiKey(providerId);
   }
 
   // ------------------------------------------------------------------ runs
@@ -2552,7 +1331,7 @@ export class SovranController implements vscode.Disposable {
   private async sendPrompt(surface: Surface, text: string) {
     const session = surface.session;
     if (this.runs.has(session.id)) {
-      this.notice(
+      this.surfaces.notice(
         'warning',
         'Sovran is still working in this chat. Stop it before sending another message.',
         surface,
@@ -2573,20 +1352,20 @@ export class SovranController implements vscode.Disposable {
       ...(command ? { display: text } : {}),
       createdAt: Date.now(),
     };
-    const attachments = await this.collectAttachments(surface);
+    const attachments = await this.attachments.collect(this.attachTarget(surface));
     if (attachments.length) user.attachments = attachments;
-    const images = await this.collectImages(surface, session.id);
+    const images = await this.attachments.collectImages(this.attachTarget(surface), session.id);
     if (images.length) user.images = images;
     surface.attachments = [];
-    this.patchSurface(surface, { context: this.contextView(surface) });
+    this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
     await this.startRun(session, user);
   }
 
   private resolveModel(session: Session): { provider: ProviderConfig; model: ModelConfig } | undefined {
     const resolved = this.nextRunModel();
     if (!resolved) {
-      this.notice('error', 'Add a model provider before chatting.', this.surfaceFor(session.id));
-      void this.setView(this.sidebar, 'providers');
+      this.surfaces.notice('error', 'Add a model provider before chatting.', this.surfaces.surfaceFor(session.id));
+      void this.setView(this.surfaces.sidebar, 'providers');
     }
     return resolved;
   }
@@ -2594,11 +1373,11 @@ export class SovranController implements vscode.Disposable {
   /** The provider and model the next request uses, with the limits the server reported; undefined when none is set. */
   private nextRunModel(): { provider: ProviderConfig; model: ModelConfig } | undefined {
     const sel = this.effectiveModel();
-    const provider = sel && this.providers.find((p) => p.id === sel.providerId);
+    const provider = sel && this.providerStore.providers.find((p) => p.id === sel.providerId);
     const model = sel && provider?.models?.find((m) => m.id === sel.modelId);
     if (!provider || !model) return undefined;
     // A copy: the limits the server reported are used for this run and never written back to settings or the file.
-    return { provider, model: { ...model, serverLimits: this.serverLimits(provider.id, model.id) } };
+    return { provider, model: { ...model, serverLimits: this.providerStore.serverLimits(provider.id, model.id) } };
   }
 
   /** The known context window of the model the next request uses (see `knownWindow`). */
@@ -2624,17 +1403,17 @@ export class SovranController implements vscode.Disposable {
   /** A runner for one chat: its approval requests carry the chat, so they reach the surface that shows it. */
   private createRunner(provider: ProviderConfig, workspace: WorkspacePort, sessionId: string) {
     const approvals: ApprovalPort = {
-      request: (request, signal) => this.request(sessionId, request, signal),
+      request: (request, signal) => this.approvals.request(sessionId, request, signal),
     };
     return new AgentRunner({
-      provider: this.createProvider(provider),
+      provider: this.providerStore.createProvider(provider),
       registry: this.registry,
       workspace,
       process: this.deps.process,
       approvals,
       capabilities: this.deps.capabilities,
       logger: this.deps.logger,
-      documents: this.documentReader,
+      documents: this.attachments.documents,
       web: this.deps.web,
     });
   }
@@ -2654,7 +1433,7 @@ export class SovranController implements vscode.Disposable {
     };
     const run: ActiveRun = { sessionId: session.id, abort, view };
     this.runs.set(session.id, run);
-    this.patchSession(session.id, { run: view });
+    this.surfaces.patchSession(session.id, { run: view });
     this.updateStatusBar();
     this.liveSessionsChanged();
     return run;
@@ -2664,12 +1443,6 @@ export class SovranController implements vscode.Disposable {
     this.runs.delete(session.id);
     this.updateStatusBar();
     this.liveSessionsChanged();
-  }
-
-  /** Settles the chat's pending approvals as rejected (its run ended or was stopped). Other chats keep theirs. */
-  private dropApprovals(sessionId: string) {
-    for (const a of [...this.approvals.values()])
-      if (a.sessionId === sessionId) a.settle({ approved: false });
   }
 
   /** Appends `user` (if needed) and runs the agent for it. `mergeInto` keeps an earlier checkpoint when retrying. */
@@ -2683,11 +1456,11 @@ export class SovranController implements vscode.Disposable {
     const resumeAnchor = previous && session.messages.at(-1)?.id;
     user.task = { status: 'running', actions: previous?.actions.slice() ?? [], changes: previous?.changes.slice() ?? [] };
     const task = user.task;
-    if (provider.auth?.type !== 'none' && !this.keyStatus.get(provider.id)) {
-      this.notice(
+    if (provider.auth?.type !== 'none' && !this.providerStore.hasKey(provider.id)) {
+      this.surfaces.notice(
         'warning',
         `${provider.name} has no API key stored. Requests are sent without credentials.`,
-        this.surfaceFor(session.id),
+        this.surfaces.surfaceFor(session.id),
       );
     }
 
@@ -2701,7 +1474,7 @@ export class SovranController implements vscode.Disposable {
     session.updatedAt = Date.now();
     session.providerId = provider.id;
     session.modelId = model.id;
-    this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+    this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
     this.sessionChanged(session);
     void this.persist(session);
 
@@ -2786,7 +1559,7 @@ export class SovranController implements vscode.Disposable {
         autoCompact: this.settings.autoCompact,
         // Read live: switching the approval mode or allowing a command mid-run applies to the next action.
         policy: () => ({ ...this.settings.agent.policy, approvalMode: this.approvalMode }),
-        images: await this.imageUrls(session, model, provider.id),
+        images: await this.attachments.imageUrls(session, model, provider.id),
         routing: this.routingHints(user),
         targetedContext: { excluded: excludesWorkspaceFile },
       });
@@ -2798,18 +1571,18 @@ export class SovranController implements vscode.Disposable {
       task.status = run.abort.signal.aborted ? 'cancelled' : 'error';
       const message = redact(e instanceof Error ? e.message : String(e), secrets);
       this.deps.logger.error(`Run crashed: ${message}`);
-      this.notice('error', `The run stopped unexpectedly: ${message}`, this.surfaceFor(session.id));
+      this.surfaces.notice('error', `The run stopped unexpectedly: ${message}`, this.surfaces.surfaceFor(session.id));
     } finally {
-      this.flush();
-      this.dropApprovals(session.id);
+      this.surfaces.flush();
+      this.approvals.drop(session.id);
       await checkpointSaves;
       await saveCheckpoint();
-      this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+      this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
       session.updatedAt = Date.now();
       this.cancelPersist(session.id);
       await this.persist(session);
       this.endRun(session);
-      this.patchSession(session.id, {
+      this.surfaces.patchSession(session.id, {
         run: null,
         approvals: [],
         grants: { edits: this.grantsFor(session.id).edits },
@@ -2828,15 +1601,15 @@ export class SovranController implements vscode.Disposable {
     chat: { provider: ProviderConfig; model: ModelConfig },
   ) {
     const derived = session.title;
-    const sel = this.exists(this.titleModel) ? this.titleModel : null;
-    const provider = sel ? this.providers.find((p) => p.id === sel.providerId) : chat.provider;
+    const sel = this.providerStore.exists(this.providerStore.titleModel) ? this.providerStore.titleModel : null;
+    const provider = sel ? this.providerStore.providers.find((p) => p.id === sel.providerId) : chat.provider;
     const model = sel ? provider?.models?.find((m) => m.id === sel.modelId) : chat.model;
     if (!provider || !model) return;
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 30_000);
     this.titleRequests.add(ac);
     try {
-      const title = await generateTitle(this.createProvider(provider), model, text, ac.signal);
+      const title = await generateTitle(this.providerStore.createProvider(provider), model, text, ac.signal);
       if (!title || session.title !== derived || !this.loaded.has(session.id)) return;
       session.title = title;
       this.sessionChanged(session);
@@ -2863,7 +1636,7 @@ export class SovranController implements vscode.Disposable {
       // Every file is back as it was (an edit the same run reverted): nothing is left to undo.
       if (user.checkpoint?.id === id) {
         delete user.checkpoint;
-        this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+        this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
       }
       return;
     }
@@ -2881,7 +1654,7 @@ export class SovranController implements vscode.Disposable {
       return;
     }
     user.checkpoint = { id: checkpoint.id, files: merged.map((f) => this.rel(f.absolutePath)) };
-    this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+    this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
   }
 
   // ------------------------------------------------------------------ rollback, retry, rewind
@@ -2889,12 +1662,12 @@ export class SovranController implements vscode.Disposable {
   private async restoreCheckpoint(surface: Surface, messageId: string) {
     const session = surface.session;
     if (this.runs.has(session.id))
-      return this.notice('warning', 'Stop the current run before undoing changes.', surface);
+      return this.surfaces.notice('warning', 'Stop the current run before undoing changes.', surface);
     const user = session.messages.find((m): m is UserMessage => m.id === messageId && m.role === 'user');
     if (!user?.checkpoint || user.checkpoint.restoredAt) return;
     const checkpoint = await this.deps.checkpoints.load(session.id, user.checkpoint.id);
     if (!checkpoint)
-      return this.notice('error', 'The snapshot for these changes is no longer available.', surface);
+      return this.surfaces.notice('error', 'The snapshot for these changes is no longer available.', surface);
     const plan = await planRestore(checkpoint.files, this.deps.workspace);
     const modified = plan.filter((p) => p.state === 'modified');
     let includeModified = false;
@@ -2914,9 +1687,9 @@ export class SovranController implements vscode.Disposable {
     }
     const result = await restoreFiles(plan, this.deps.workspace, includeModified);
     user.checkpoint.restoredAt = Date.now();
-    this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+    this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
     await this.persist(session);
-    this.notice(
+    this.surfaces.notice(
       'info',
       `Undid changes to ${result.restored.length} file${result.restored.length === 1 ? '' : 's'}${result.skipped.length ? `; kept ${result.skipped.length} you changed` : ''}. Use Undo in the editor to reverse this.`,
       surface,
@@ -2955,7 +1728,7 @@ export class SovranController implements vscode.Disposable {
       u.checkpoint.restoredAt = Date.now();
     }
     if (skipped)
-      this.notice(
+      this.surfaces.notice(
         'warning',
         `Kept ${skipped} file${skipped === 1 ? '' : 's'} you changed after Sovran edited ${skipped === 1 ? 'it' : 'them'}.`,
         surface,
@@ -2971,7 +1744,7 @@ export class SovranController implements vscode.Disposable {
   private async retry(surface: Surface) {
     const session = surface.session;
     if (this.runs.has(session.id))
-      return this.notice('warning', 'Stop the current run before retrying.', surface);
+      return this.surfaces.notice('warning', 'Stop the current run before retrying.', surface);
     let i = session.messages.length - 1;
     while (i >= 0 && session.messages[i]!.role !== 'user') i--;
     if (i < 0) return;
@@ -3005,7 +1778,7 @@ export class SovranController implements vscode.Disposable {
   private async editMessage(surface: Surface, messageId: string, text: string) {
     const session = surface.session;
     if (this.runs.has(session.id))
-      return this.notice('warning', 'Stop the current run before editing a message.', surface);
+      return this.surfaces.notice('warning', 'Stop the current run before editing a message.', surface);
     const i = session.messages.findIndex((m) => m.id === messageId && m.role === 'user');
     if (i < 0) return;
     const original = session.messages[i] as UserMessage;
@@ -3034,33 +1807,38 @@ export class SovranController implements vscode.Disposable {
 
   /** Sends a full snapshot to the surface showing the chat, after its messages were cut (retry, edit). */
   private resync(session: Session) {
-    const surface = this.surfaceFor(session.id);
+    const surface = this.surfaces.surfaceFor(session.id);
     if (surface) this.sendState(surface);
   }
 
   /** Summarizes the older messages of `surface`'s chat (the last chat used, from the command). */
   /** Saves the chat shown on `surface` as Markdown, masking every key Sovran holds and credential-like text. */
-  async exportChat(surface: Surface = this.target()) {
+  async exportChat(surface: Surface = this.surfaces.target()) {
     const session = surface.session;
-    if (!session.messages.length) return this.notice('info', 'There is nothing to export in this chat yet.', surface);
+    if (!session.messages.length)
+      return this.surfaces.notice('info', 'There is nothing to export in this chat yet.', surface);
     try {
       const secrets = [
-        ...(await Promise.all(this.providers.map((p) => this.deps.secrets.get(p.id)))),
+        ...(await Promise.all(this.providerStore.providers.map((p) => this.deps.secrets.get(p.id)))),
         ...(this.deps.mcp?.secrets() ?? []),
       ];
       const file = await exportChat(session, secrets);
-      if (file) this.notice('info', `Exported the chat to ${vscode.workspace.asRelativePath(file)}.`, surface);
+      if (file) this.surfaces.notice('info', `Exported the chat to ${vscode.workspace.asRelativePath(file)}.`, surface);
     } catch (e) {
-      this.notice('error', `Could not export the chat: ${e instanceof Error ? e.message : String(e)}`, surface);
+      this.surfaces.notice(
+        'error',
+        `Could not export the chat: ${e instanceof Error ? e.message : String(e)}`,
+        surface,
+      );
     }
   }
 
-  async compactNow(surface: Surface = this.target()) {
+  async compactNow(surface: Surface = this.surfaces.target()) {
     const session = surface.session;
     if (this.runs.has(session.id))
-      return this.notice('warning', 'Stop the current run before compacting.', surface);
+      return this.surfaces.notice('warning', 'Stop the current run before compacting.', surface);
     if (!planCompaction(messagesForModel(session), 1)) {
-      return this.notice('info', 'There is not enough conversation to summarize yet.', surface);
+      return this.surfaces.notice('info', 'There is not enough conversation to summarize yet.', surface);
     }
     const resolved = this.resolveModel(session);
     if (!resolved) return;
@@ -3081,40 +1859,29 @@ export class SovranController implements vscode.Disposable {
     } finally {
       this.endRun(session);
       await this.persist(session);
-      this.patchSession(session.id, { run: null });
+      this.surfaces.patchSession(session.id, { run: null });
     }
   }
 
-  /** Attaches a workspace file named by the webview (`@` mention, attach menu) or picked in a dialog. */
-  private async attachPath(surface: Surface, p: string, push = true) {
-    let resolved;
-    try {
-      // Symlink-aware: a link inside the repository must not attach a file from outside it.
-      resolved = await resolveAndVerify(p, this.deps.workspace);
-    } catch (e) {
-      return this.notice(
-        'warning',
-        e instanceof PathError ? e.message : `${p} is not inside the workspace.`,
-        surface,
-      );
-    }
-    await this.addAttachment(surface, resolved.absolute, resolved.relative);
-    if (push) this.patchSurface(surface, { context: this.contextView(surface) });
+  /** Attaches a workspace file named by the webview (`@` mention, attach menu). */
+  private async attachPath(surface: Surface, p: string) {
+    if (await this.attachments.attachWorkspacePath(this.attachTarget(surface), p))
+      this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
   }
 
   /** Stops the run of one chat. Without an id ("Stop Agent"): the last chat used, or every run when it is idle. */
   cancel(sessionId?: string) {
     const ids = sessionId
       ? [sessionId]
-      : this.runs.has(this.target().session.id)
-        ? [this.target().session.id]
+      : this.runs.has(this.surfaces.target().session.id)
+        ? [this.surfaces.target().session.id]
         : [...this.runs.keys()];
     for (const id of ids) {
       const run = this.runs.get(id);
       if (!run) continue;
       run.abort.abort();
       run.view = { ...run.view, activity: { phase: 'thinking', label: 'Stopping' } };
-      this.patchSession(id, { run: run.view });
+      this.surfaces.patchSession(id, { run: run.view });
     }
   }
 
@@ -3150,12 +1917,12 @@ export class SovranController implements vscode.Disposable {
 
   /** Projects a run's events to the surface showing its chat. The chat may move between surfaces while it runs. */
   private onAgentEvent(session: Session, e: AgentEvent) {
-    const visible = !!this.surfaceFor(session.id);
+    const visible = !!this.surfaces.surfaceFor(session.id);
     const run = this.runs.get(session.id);
     const setActivity = (activity: RunView['activity'], extra: Partial<RunView> = {}) => {
       if (!run) return;
       run.view = { ...run.view, ...extra, activity };
-      this.patchSession(session.id, { run: run.view });
+      this.surfaces.patchSession(session.id, { run: run.view });
     };
     switch (e.type) {
       case 'iteration':
@@ -3164,7 +1931,7 @@ export class SovranController implements vscode.Disposable {
           { iteration: e.iteration, maxIterations: e.maxIterations },
         );
       case 'message_started':
-        this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: e.message });
+        this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: e.message });
         return;
       case 'text_delta':
       case 'reasoning_delta': {
@@ -3172,18 +1939,7 @@ export class SovranController implements vscode.Disposable {
         if (run && run.view.activity.phase === 'thinking' && field === 'content')
           setActivity({ phase: 'streaming', label: 'Writing' });
         if (!visible) return;
-        const key = `${e.messageId}:${field}`;
-        const prev = this.deltas.get(key);
-        if (prev) prev.text += e.text;
-        else
-          this.deltas.set(key, {
-            type: 'messageDelta',
-            sessionId: session.id,
-            messageId: e.messageId,
-            field,
-            text: e.text,
-          });
-        return this.scheduleFlush();
+        return this.surfaces.queueDelta(session.id, e.messageId, field, e.text);
       }
       case 'tool_call_streaming':
         return setActivity({
@@ -3192,12 +1948,12 @@ export class SovranController implements vscode.Disposable {
           toolName: e.name,
         });
       case 'message_committed':
-        this.flush();
-        this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: e.message });
+        this.surfaces.flush();
+        this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: e.message });
         return this.schedulePersist(session);
       case 'message_removed':
-        this.flush();
-        this.sendToSession(session.id, {
+        this.surfaces.flush();
+        this.surfaces.sendToSession(session.id, {
           type: 'messageRemoved',
           sessionId: session.id,
           messageId: e.messageId,
@@ -3207,27 +1963,18 @@ export class SovranController implements vscode.Disposable {
         return setActivity({ phase: e.phase, label: e.label, toolName: e.toolName, callId: e.callId });
       case 'tool_output': {
         if (!visible) return;
-        const prev = this.outputs.get(e.callId);
-        if (prev) prev.chunk += e.chunk;
-        else
-          this.outputs.set(e.callId, {
-            type: 'toolOutput',
-            sessionId: session.id,
-            callId: e.callId,
-            chunk: e.chunk,
-          });
-        return this.scheduleFlush();
+        return this.surfaces.queueOutput(session.id, e.callId, e.chunk);
       }
       case 'notice':
         // A chat with no surface (its tab was closed) has nobody to tell; the log still has it.
         if (!visible) return this.deps.logger.info(`Notice in a chat that is not shown: ${e.message}`);
-        return this.notice(e.level, e.message, this.surfaceFor(session.id));
+        return this.surfaces.notice(e.level, e.message, this.surfaces.surfaceFor(session.id));
       case 'context':
         {
           const user = session.messages.findLast((m): m is UserMessage => m.role === 'user');
           if (user?.task && e.sources) {
             user.task.context = e.sources;
-            this.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
+            this.surfaces.sendToSession(session.id, { type: 'messageUpsert', sessionId: session.id, message: user });
           }
         }
         session.usage = {
@@ -3237,7 +1984,7 @@ export class SovranController implements vscode.Disposable {
           updatedAt: Date.now(),
           ...(e.breakdown ? { breakdown: e.breakdown } : {}),
         };
-        this.patchSession(session.id, { usage: this.usageView(session) });
+        this.surfaces.patchSession(session.id, { usage: this.usageView(session) });
         return;
       case 'usage':
         if (e.promptTokens && session.usage) {
@@ -3247,224 +1994,42 @@ export class SovranController implements vscode.Disposable {
             source: 'server',
             updatedAt: Date.now(),
           };
-          this.patchSession(session.id, { usage: this.usageView(session) });
+          this.surfaces.patchSession(session.id, { usage: this.usageView(session) });
         }
         return;
       case 'tools_loaded':
         this.deps.logger.info(
           `Tools loaded (${e.reason}) · ${e.detail ? e.detail.join(' · ') : e.units.join(', ')}`,
         );
-        if (visible) this.patchSurface(this.surfaceFor(session.id)!, this.toolsView(session));
+        if (visible) this.surfaces.patchSurface(this.surfaces.surfaceFor(session.id)!, this.toolsView(session));
         return;
       case 'tools_unloaded':
         this.deps.logger.info(`Tools unloaded (no longer used) · ${e.units.join(', ')}`);
-        if (visible) this.patchSurface(this.surfaceFor(session.id)!, this.toolsView(session));
+        if (visible) this.surfaces.patchSurface(this.surfaces.surfaceFor(session.id)!, this.toolsView(session));
         return;
       case 'compaction_started':
         return setActivity({ phase: 'compacting', label: 'Summarizing earlier messages' });
       case 'compacted':
-        this.patchSession(session.id, { compaction: this.compactionView(session) });
+        this.surfaces.patchSession(session.id, { compaction: this.compactionView(session) });
         if (visible) {
-          this.notice(
+          this.surfaces.notice(
             'info',
             `Summarized ${e.compaction.summarizedCount} earlier messages to free context. The full transcript is still shown here.`,
-            this.surfaceFor(session.id),
+            this.surfaces.surfaceFor(session.id),
           );
         }
         return this.schedulePersist(session);
     }
   }
 
-  private scheduleFlush() {
-    if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => this.flush(), DELTA_FLUSH_MS);
-  }
-
-  private flush() {
-    clearTimeout(this.flushTimer);
-    this.flushTimer = undefined;
-    for (const d of this.deltas.values()) this.sendToSession(d.sessionId, d);
-    for (const o of this.outputs.values()) this.sendToSession(o.sessionId, o);
-    this.deltas.clear();
-    this.outputs.clear();
-  }
-
   // ------------------------------------------------------------------ approvals
-
-  /** The approval port of one chat's runs (see createRunner): the request is shown by the surface showing that chat. */
-  private request(
-    sessionId: string,
-    request: ApprovalRequest,
-    signal: AbortSignal,
-  ): Promise<ApprovalResponse> {
-    return new Promise<ApprovalResponse>((resolve, reject) => {
-      const d = request.detail;
-      const view: ApprovalView = {
-        id: request.id,
-        callId: request.callId,
-        toolName: request.toolName,
-        title: request.title,
-        detail:
-          d.kind === 'web'
-            ? { kind: 'web', url: d.url }
-            : d.kind === 'git'
-              ? {
-                  kind: 'git',
-                  operation: d.operation,
-                  repository: d.repository,
-                  branch: d.branch,
-                  files: [...d.files],
-                  ...(d.message !== undefined ? { message: d.message } : {}),
-                  ...(d.target ? { target: d.target } : {}),
-                  preview: d.preview,
-                  warnings: [...d.warnings],
-                }
-              : d.kind === 'edit'
-                ? {
-                    kind: 'edit',
-                    path: d.path,
-                    isNew: d.isNew,
-                    diff: d.diff,
-                    added: d.added,
-                    removed: d.removed,
-                  }
-                : d.kind === 'command'
-                  ? {
-                      kind: 'command',
-                      command: d.command,
-                      cwd: d.cwd,
-                      warnings: d.warnings,
-                      allowPrefix: d.warnings.length ? null : suggestAllowPrefix(d.command),
-                    }
-                  : d.kind === 'mcp'
-                    ? {
-                        kind: 'mcp',
-                        server: d.server,
-                        tool: d.tool,
-                        ...(d.title ? { title: d.title } : {}),
-                        arguments: d.arguments,
-                        hints: d.hints,
-                        ...(d.requiresApproval ? { requiresApproval: true } : {}),
-                      }
-                    : { kind: 'read', path: d.path, reason: d.reason },
-        ...(request.reason ? { reason: request.reason } : {}),
-      };
-      const cleanup = () => {
-        signal.removeEventListener('abort', onAbort);
-        this.approvals.delete(request.id);
-        if (d.kind === 'edit') void this.deps.diff.release(request.id);
-        this.approvalsChanged(sessionId);
-      };
-      const onAbort = () => {
-        cleanup();
-        reject(new Error('cancelled'));
-      };
-      if (signal.aborted) return reject(new Error('cancelled'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      this.approvals.set(request.id, {
-        sessionId,
-        view,
-        request,
-        settle: (r) => {
-          cleanup();
-          resolve(r);
-        },
-      });
-      const shown = this.surfaceFor(sessionId);
-      if (d.kind === 'edit') {
-        this.deps.diff.register(request.id, d.proposedContent);
-        if (this.settings.openDiffOnProposal)
-          void this.deps.diff.show(request.id, d.path, d.absolutePath, d.isNew, this.editorColumn(shown));
-      }
-      this.approvalsChanged(sessionId);
-      // Nobody sees the request: the view is collapsed, or the chat's tab is closed or behind another tab.
-      if (!shown?.post || (shown.panel && !shown.panel.visible)) {
-        void vscode.window
-          .showInformationMessage(`Sovran needs your approval: ${request.title}`, 'Review')
-          .then((c) => {
-            if (!c) return;
-            const s = this.surfaceFor(sessionId);
-            void (s ? this.revealSurface(s) : this.openInEditor(sessionId));
-          });
-      }
-    });
-  }
-
-  private approvalsChanged(sessionId: string) {
-    this.patchSession(sessionId, { approvals: this.approvalsFor(sessionId) });
-    this.liveSessionsChanged();
-    // Enables Apply and Reject on the proposal's diff editor.
-    void vscode.commands.executeCommand('setContext', 'sovran.approvalPending', this.approvals.size > 0);
-  }
-
-  private async showApprovalDiff(id: string) {
-    const pending = this.approvals.get(id);
-    const d = pending?.request.detail;
-    if (pending && d?.kind === 'edit')
-      await this.deps.diff.show(
-        id,
-        d.path,
-        d.absolutePath,
-        d.isNew,
-        this.editorColumn(this.surfaceFor(pending.sessionId)),
-      );
-  }
 
   /**
    * Apply or Reject from a proposal's diff editor, or from the command palette. `uri` is the diff the button belongs
    * to; without it, the file change waiting in the last chat used (or the only one waiting).
    */
   async decideProposal(approved: boolean, uri?: unknown) {
-    const edits = [...this.approvals.values()].filter((a) => a.request.detail.kind === 'edit');
-    const fromDiff = DiffPresenter.approvalId(uri);
-    const pending = fromDiff
-      ? edits.find((a) => a.request.id === fromDiff)
-      : (edits.find((a) => a.sessionId === this.target().session.id) ??
-        (edits.length === 1 ? edits[0] : undefined));
-    if (!pending) {
-      void vscode.window.showInformationMessage('No file change is waiting for your approval.');
-      return;
-    }
-    await this.resolveApproval(pending.request.id, { approved });
-  }
-
-  private async resolveApproval(
-    id: string,
-    response: ApprovalResponse,
-    allowCommand?: string,
-    allowTool?: boolean,
-  ) {
-    const pending = this.approvals.get(id);
-    if (!pending) return;
-    const detail = pending.request.detail;
-    // Grants only apply to the kind of action they describe.
-    if (response.grant === 'session-edits' && detail.kind !== 'edit') delete response.grant;
-    if (response.approved && allowCommand && detail.kind === 'command') {
-      // "Always allow": the entry must match the command being approved, so it cannot widen anything else.
-      if (matchesAllowList(detail.command, [allowCommand])) {
-        await addAllowedCommand(allowCommand);
-        this.settings = readSettings(); // the running agent reads the policy live, so the next command benefits
-        this.notice(
-          'info',
-          `Commands starting with "${allowCommand}" now run without asking. Manage the list in Settings.`,
-          this.surfaceFor(pending.sessionId),
-        );
-      } else {
-        this.deps.logger.warn('Ignored an allow-list entry that does not match the approved command.');
-      }
-    }
-    // "Always allow" on an MCP tool: the tool named by the pending request, never one the webview names.
-    if (response.approved && allowTool && detail.kind === 'mcp' && !detail.requiresApproval) {
-      // The call runs either way: failing to save the choice must not leave the run waiting.
-      await this.deps.mcp?.allowTool(detail.serverId, detail.tool).catch((e: unknown) => {
-        this.notice(
-          'error',
-          `Could not save "always allow" for ${detail.tool}: ${e instanceof Error ? e.message : String(e)}`,
-          this.surfaceFor(pending.sessionId),
-        );
-      });
-    }
-    pending.settle(response);
+    await this.approvals.decideProposal(approved, uri);
   }
 
   // ------------------------------------------------------------------ editor helpers
@@ -3485,7 +2050,7 @@ export class SovranController implements vscode.Disposable {
     try {
       resolved = resolveWorkspacePath(p, this.deps.workspace.roots());
     } catch {
-      return this.notice('warning', `Cannot open ${p}: it is not inside the workspace.`, surface);
+      return this.surfaces.notice('warning', `Cannot open ${p}: it is not inside the workspace.`, surface);
     }
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved.absolute));
     const pos = new vscode.Position(Math.max(0, (line ?? 1) - 1), 0);
@@ -3509,7 +2074,7 @@ export class SovranController implements vscode.Disposable {
 
   private async insertCode(code: string, surface: Surface) {
     const ed = this.textEditor();
-    if (!ed) return this.notice('warning', 'Open a file to insert code.', surface);
+    if (!ed) return this.surfaces.notice('warning', 'Open a file to insert code.', surface);
     await ed.edit((b) => b.replace(ed.selection, code));
   }
 }

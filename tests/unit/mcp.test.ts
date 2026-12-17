@@ -11,7 +11,7 @@ import {
   toEntry,
   toolPolicy,
 } from '../../src/core/mcp/config';
-import { McpHub, tellingLine } from '../../src/core/mcp/hub';
+import { McpHub, tellingLine, type McpTransportFactory } from '../../src/core/mcp/hub';
 import {
   commandCandidates,
   isBareCommand,
@@ -656,6 +656,144 @@ describe('McpHub', () => {
     await hub.restart('notes');
     expect(hub.states()[0]!.status).toBe('connected');
     expect(transports.created.get('notes')).toBe(2);
+  });
+});
+
+describe('McpHub reconnection', () => {
+  let hub: McpHub | undefined;
+  afterEach(async () => hub?.dispose());
+
+  /** Short waits; `minUptimeMs: 0` treats every connection as one that was working. */
+  const reconnect = { delaysMs: [20, 20, 20], minUptimeMs: 0, stableMs: 60_000 };
+
+  const connect = async (
+    policy: Partial<typeof reconnect> = {},
+    transports: McpTransportFactory = new MemoryTransports({ notes: notesServer }),
+  ) => {
+    hub = new McpHub({
+      transports,
+      logger: nullLogger,
+      client: { name: 'sovran', version: '0' },
+      reconnect: { ...reconnect, ...policy },
+    });
+    hub.update([server({ id: 'notes', name: 'Notes' })], true);
+    await until(() => hub!.states()[0]!.status === 'connected');
+    return hub;
+  };
+  const stopServer = (transports: MemoryTransports) => transports.servers.get('notes')!.close();
+  const status = () => hub!.states()[0]!.status;
+
+  it('connects a server that stopped again, and offers its tools once it is back', async () => {
+    const transports = new MemoryTransports({ notes: notesServer });
+    await connect({ delaysMs: [100] }, transports);
+    await stopServer(transports);
+    await until(() => status() === 'reconnecting');
+    expect(hub!.states()[0]!.error).toBe('The server stopped: notes ready');
+    expect(hub!.tools()).toEqual([]);
+    await expect(hub!.callTool('notes', 'read_note', {}, new AbortController().signal)).rejects.toThrow(
+      'Sovran is connecting it again',
+    );
+    await until(() => status() === 'connected');
+    expect(transports.created.get('notes')).toBe(2);
+    expect(hub!.tools().map((t) => t.name)).toContain('mcp__notes__read_note');
+    expect(hub!.states()[0]!.error).toBeUndefined();
+  });
+
+  it('gives up after three reconnections in a row and stays in error until the user restarts it', async () => {
+    const transports = new MemoryTransports({ notes: notesServer });
+    await connect({}, transports);
+    for (let crash = 1; crash <= 3; crash++) {
+      await stopServer(transports);
+      await until(() => transports.created.get('notes') === crash + 1 && status() === 'connected');
+    }
+    await stopServer(transports);
+    await until(() => status() === 'error');
+    await new Promise((r) => setTimeout(r, 80));
+    expect(status()).toBe('error');
+    expect(transports.created.get('notes')).toBe(4);
+    await hub!.restart('notes');
+    expect(status()).toBe('connected');
+    // The user's own restart counts the attempts from zero again.
+    await stopServer(transports);
+    await until(() => transports.created.get('notes') === 6 && status() === 'connected');
+  });
+
+  it('counts the attempts from zero again after a stable connection', async () => {
+    const transports = new MemoryTransports({ notes: notesServer });
+    await connect({ delaysMs: [20], stableMs: 0 }, transports);
+    for (let crash = 1; crash <= 3; crash++) {
+      await stopServer(transports);
+      await until(() => transports.created.get('notes') === crash + 1 && status() === 'connected');
+    }
+  });
+
+  it('does not reconnect a server that stopped right after connecting', async () => {
+    const transports = new MemoryTransports({ notes: notesServer });
+    await connect({ minUptimeMs: 60_000 }, transports);
+    await stopServer(transports);
+    await until(() => status() === 'error');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(transports.created.get('notes')).toBe(1);
+  });
+
+  it('tries again when a reconnection fails, but never after a configuration problem', async () => {
+    const memory = new MemoryTransports({ notes: notesServer });
+    const failures: Error[] = [new Error('connect ECONNREFUSED'), new McpConfigError('No token is stored for Notes.')];
+    const transports: McpTransportFactory = {
+      create: async (config, log) => {
+        if ((memory.created.get('notes') ?? 0) > 0 && failures.length) {
+          memory.created.set('notes', memory.created.get('notes')! + 1);
+          throw failures.shift()!;
+        }
+        return memory.create(config, log);
+      },
+    };
+    await connect({}, transports);
+    await stopServer(memory);
+    await until(() => status() === 'error');
+    expect(memory.created.get('notes')).toBe(3);
+    expect(hub!.states()[0]!.error).toBe('No token is stored for Notes.');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(memory.created.get('notes')).toBe(3);
+  });
+
+  it('cancels a pending reconnection on disable, dispose, Restricted Mode and a manual restart', async () => {
+    const transports = new MemoryTransports({ notes: notesServer });
+    const config = server({ id: 'notes', name: 'Notes' });
+    await connect({ delaysMs: [60] }, transports);
+    await stopServer(transports);
+    await until(() => status() === 'reconnecting');
+    hub!.update([{ ...config, enabled: false }], true);
+    expect(status()).toBe('disabled');
+    await new Promise((r) => setTimeout(r, 120));
+    expect(transports.created.get('notes')).toBe(1);
+
+    const again = new MemoryTransports({ notes: notesServer });
+    const live = await connect({ delaysMs: [60] }, again);
+    await stopServer(again);
+    await until(() => status() === 'reconnecting');
+    await live.dispose();
+    await new Promise((r) => setTimeout(r, 120));
+    expect(again.created.get('notes')).toBe(1);
+    // Restricted Mode (an untrusted workspace) stops the server; the wait must not start it behind the user's back.
+    const third = new MemoryTransports({ notes: notesServer });
+    await connect({ delaysMs: [60] }, third);
+    await stopServer(third);
+    await until(() => status() === 'reconnecting');
+    hub!.update([config], false);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(status()).toBe('stopped');
+    expect(third.created.get('notes')).toBe(1);
+
+    // The user restarts it during the wait: one new connection, not two.
+    const fourth = new MemoryTransports({ notes: notesServer });
+    await connect({ delaysMs: [60] }, fourth);
+    await stopServer(fourth);
+    await until(() => status() === 'reconnecting');
+    await hub!.restart('notes');
+    await new Promise((r) => setTimeout(r, 120));
+    expect(status()).toBe('connected');
+    expect(fourth.created.get('notes')).toBe(2);
   });
 });
 

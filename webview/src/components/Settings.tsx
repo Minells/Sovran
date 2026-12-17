@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type {
+  AlwaysAskCommandView,
   AppState,
   ApprovalMode,
   SelectedModel,
@@ -495,6 +496,99 @@ function ListEditor({
   );
 }
 
+/** Entries and lengths `sovran.approvals.alwaysAskCommands` accepts (ALWAYS_ASK_LIMITS in the core). */
+const ALWAYS_ASK_MAX = { entries: 100, chars: 200 };
+
+/** Command words as the host matches them: spaces collapsed, case ignored. */
+const commandWords = (command: string) => command.trim().replace(/\s+/g, ' ');
+
+/** Commands that always ask, each with an optional reason shown on the approval card. */
+function AlwaysAskEditor({
+  items,
+  onChange,
+}: {
+  items: AlwaysAskCommandView[];
+  onChange: (items: AlwaysAskCommandView[]) => void;
+}) {
+  const [command, setCommand] = useState('');
+  const [reason, setReason] = useState('');
+  const commandId = useId();
+  const reasonId = useId();
+  const words = commandWords(command);
+  const full = items.length >= ALWAYS_ASK_MAX.entries;
+  const error = full
+    ? `The list holds up to ${ALWAYS_ASK_MAX.entries} commands. Remove one to add another.`
+    : words && items.some((item) => commandWords(item.command).toLowerCase() === words.toLowerCase())
+      ? 'Already in the list.'
+      : '';
+  const add = () => {
+    if (!words || error) return;
+    const why = reason.trim();
+    onChange([...items, { command: words, ...(why ? { reason: why } : {}) }]);
+    setCommand('');
+    setReason('');
+  };
+  const onEnter = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    add();
+  };
+  return (
+    <div className="sv-field">
+      <label htmlFor={commandId}>Commands that always ask</label>
+      {items.length ? (
+        <ul className="sv-list-editor sv-list-editor--rows" aria-label="Commands that always ask: current entries">
+          {items.map((item) => (
+            <li key={item.command}>
+              <code>{item.command}</code>
+              {item.reason ? <span className="sv-list-editor__note">{item.reason}</span> : null}
+              <IconButton
+                icon="close"
+                label={`Remove ${item.command}`}
+                onClick={() => onChange(items.filter((other) => other !== item))}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span className="sv-field__help">Nothing here yet.</span>
+      )}
+      <div className="sv-inline">
+        <input
+          id={commandId}
+          value={command}
+          placeholder="aws s3 rm"
+          maxLength={ALWAYS_ASK_MAX.chars}
+          spellCheck={false}
+          aria-invalid={!!error}
+          onChange={(e) => setCommand(e.target.value)}
+          onKeyDown={onEnter}
+        />
+      </div>
+      <label htmlFor={reasonId} className="sv-field__help">
+        Reason shown when it asks (optional)
+      </label>
+      <div className="sv-inline">
+        <input
+          id={reasonId}
+          value={reason}
+          placeholder="Deletes files in cloud storage."
+          maxLength={ALWAYS_ASK_MAX.chars}
+          onChange={(e) => setReason(e.target.value)}
+          onKeyDown={onEnter}
+        />
+        <Button onClick={add} disabled={!words || !!error}>
+          Add
+        </Button>
+      </div>
+      <span className={error ? 'sv-field__error' : 'sv-field__help'}>
+        {error ||
+          'These commands ask every time they run, also after && or | and in Auto mode, even when allowed. Enter command words, not regular expressions; case is ignored.'}
+      </span>
+    </div>
+  );
+}
+
 // --------------------------------------------------------------------------------------------- numbers
 
 function NumberSetting({
@@ -708,6 +802,10 @@ export function SettingsView() {
                   value: s.allowedCommands.filter((item) => item !== entry),
                 })
               }
+            />
+            <AlwaysAskEditor
+              items={s.alwaysAskCommands}
+              onChange={(value) => update({ key: 'approvals.alwaysAskCommands', value })}
             />
             <ListEditor
               label="Protected files"

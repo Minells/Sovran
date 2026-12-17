@@ -281,6 +281,7 @@ export function readSettingsView(s: HostSettings = readSettings()): SettingsView
     autocompleteEnabled: readAutocompleteEnabled(),
     defaultApprovalMode: s.agent.policy.approvalMode,
     allowedCommands: [...s.agent.policy.allowedCommands],
+    alwaysAskCommands: (s.agent.policy.alwaysAskCommands ?? []).map((c) => ({ ...c })),
     disabledTools: [...(s.agent.policy.disabledTools ?? [])],
     forceAskTools: [...(s.agent.policy.forceAskTools ?? [])],
     protectedPaths: [...s.agent.policy.protectedPaths],

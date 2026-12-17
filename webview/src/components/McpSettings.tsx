@@ -54,6 +54,7 @@ import { SettingsDisclosure } from './SettingsDisclosure';
 const STATUS: Record<McpServerView['status'], { label: string; dot: string }> = {
   connected: { label: 'Connected', dot: 'ok' },
   starting: { label: 'Connecting…', dot: 'busy' },
+  reconnecting: { label: 'Reconnecting…', dot: 'busy' },
   error: { label: 'Connection failed', dot: 'error' },
   stopped: { label: 'Disconnected', dot: 'off' },
   disabled: { label: 'Configured', dot: 'off' },
@@ -439,6 +440,9 @@ function ServerCard({
         <p className="sv-field__error" role="alert">
           {s.error}
         </p>
+      ) : null}
+      {s.status === 'reconnecting' ? (
+        <p className="sv-field__help">{s.error ? `${s.error} ` : ''}Sovran is connecting it again.</p>
       ) : null}
       {installation?.error ? (
         <p className="sv-field__error" role="alert">

@@ -6,6 +6,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AttachmentService, AttachmentTarget } from '../../src/extension/attachments';
 import { convertDocument } from '../../src/core/documents/convert';
 import type { DirEntry, DocumentConverterPort, FileStat, WorkspaceRoot } from '../../src/core/ports';
 import type { ContextAttachment } from '../../src/core/sessions/model';
@@ -126,15 +127,24 @@ const documents: DocumentConverterPort = {
     return convertDocument(data, options);
   },
 };
-/** What the next message would carry: the controller's own send-time read of the sidebar's attachments. */
-const collect = () => {
-  const c = controller as unknown as { sidebar: unknown; collectAttachments(s: unknown): Promise<ContextAttachment[]> };
-  return c.collectAttachments(c.sidebar);
+/** The sidebar's files, as the controller hands them to its attachment service when a message is sent. */
+const sidebar = () => {
+  const c = controller as unknown as {
+    surfaces: { sidebar: unknown };
+    attachTarget(s: unknown): AttachmentTarget;
+    attachments: AttachmentService;
+  };
+  return { service: c.attachments, target: c.attachTarget(c.surfaces.sidebar) };
+};
+/** What the next message would carry: the send-time read of the sidebar's attachments. */
+const collect = (): Promise<ContextAttachment[]> => {
+  const { service, target } = sidebar();
+  return service.collect(target);
 };
 /** The images the next message would carry, stored for chat `s1`. */
-const collectImages = () => {
-  const c = controller as unknown as { sidebar: unknown; collectImages(s: unknown, id: string): Promise<ImageAttachment[]> };
-  return c.collectImages(c.sidebar, 's1');
+const collectImages = (): Promise<ImageAttachment[]> => {
+  const { service, target } = sidebar();
+  return service.collectImages(target, 's1');
 };
 let store: InstanceType<typeof MemoryImageStore>;
 const base64 = (b: Uint8Array) => Buffer.from(b).toString('base64');
@@ -282,12 +292,11 @@ describe('attachment limits', () => {
   /** Makes the next request use a model with this window, as the chosen model in Settings would. */
   const useModel = (model: { id: string; contextWindow?: number }) => {
     const c = controller as unknown as {
-      providers: unknown[];
-      selected: unknown;
+      providerStore: { current: unknown[]; act: unknown };
       deps: { capabilities: { get(): undefined } };
     };
-    c.providers = [{ id: 'p', name: 'P', baseUrl: 'http://localhost:1', models: [model] }];
-    c.selected = { providerId: 'p', modelId: model.id };
+    c.providerStore.current = [{ id: 'p', name: 'P', baseUrl: 'http://localhost:1', models: [model] }];
+    c.providerStore.act = { providerId: 'p', modelId: model.id };
     c.deps.capabilities = { get: () => undefined };
   };
 

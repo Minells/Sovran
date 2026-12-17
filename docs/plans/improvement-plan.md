@@ -428,6 +428,22 @@ Va misurato prima. Il rischio principale è di packaging: un file nuovo in `dist
 **Sforzo:** M. **Test:** `mcp.test.ts` e `mcpTransports.test.ts` con la factory iniettata; `npm run test:extension`
 sul VSIX (CI lo fa già con `SOVRAN_TEST_VSIX`); `verify:vsix` aggiornato.
 
+**Misura (2026-12-17, Apple M5, Node 26, build di produzione minificata):**
+
+| Cosa | Byte | Tempo |
+|---|---|---|
+| `dist/extension.js` intero | 1.371.452 | parsing ~15 ms |
+| Parte dell'SDK (client, transport stdio e HTTP, senza zod) | ~373.000 | parsing ~4,5 ms, `require` completo ~14 ms (mediana di 15 avvii) |
+
+zod resta comunque nel bundle host, perché lo usano protocollo, impostazioni e tool. Un runtime separato dovrebbe
+quindi includerne una seconda copia (~440 KB), oppure tenerlo esterno e risolverlo a runtime.
+
+**Esito: non si procede.** Il risparmio è di circa 14 ms per finestra. Avviene all'evento `onStartupFinished`, cioè
+dopo che la finestra è pronta, e solo per chi non ha server MCP configurati: chi li ha carica l'SDK subito, perché i
+server partono all'attivazione. Non è percepibile. Il costo invece è reale: un file in più che deve entrare nel VSIX
+(`.vscodeignore`, `verify-vsix.mjs`), il core che smette di importare le classi di errore dell'SDK, e zod duplicato o
+risolto a runtime. Si rivaluta se l'SDK cresce di molto o se l'attivazione diventa bloccante.
+
 ### C3 — `HIGH_RISK` non estensibile
 
 **Stato:** Parzialmente confermato.
@@ -539,6 +555,13 @@ disponibili; tre crash di fila → `error` senza altri tentativi; `dispose()` du
 `entities@^7`) e `robots-parser@3.1.2` (`engines: node >=10`), con le note di terze parti rigenerate, e una regola
 `ignore` in Dependabot per `htmlparser2 >= 11` finché vale ADR-027 (Node 20.18).
 
+**Fatto (2026-12-17)** su `refactor/controller-services`: `htmlparser2@10.1.0` (con `entities@7.0.1`) e
+`robots-parser@3.1.2`, versioni sempre esatte, note di terze parti rigenerate. La regola `ignore` per
+`htmlparser2 >= 11` era già in `.github/dependabot.yml`. robots-parser 3.1 porta il confronto lineare dei percorsi
+(prima O(M·N) nel caso peggiore su un robots.txt non attendibile), un limite di parsing di 2 MB e un parsing più
+aderente alla RFC 9309; lo user-agent `SovranWeb` resta un token valido. htmlparser2 10.1 corregge la decodifica delle
+entità nel tokenizer.
+
 ## Riepilogo per punto
 
 | ID | Stato | Sforzo | Fase |
@@ -569,19 +592,19 @@ Ogni fase è una o più PR indipendenti da `main`, con commit Conventional Commi
 | Fase | Contenuto | Dipende da | File coinvolti | Branch | Verifica |
 |---|---|---|---|---|---|
 | 0 | A3 output del packaging | — | `package.json`, `.gitignore`, `docs/RELEASING.md`, `docs/DEVELOPMENT.md` | fatto su `perf/large-context-models` | `npm run package`, `npm run verify:vsix -- .artifacts/*.vsix` |
-| 0b | C1/C7 note e bump facoltativo | — | `docs/IMPLEMENTATION_STATUS.md`, `package.json`, `package-lock.json`, `THIRD_PARTY_NOTICES.md`, `.github/dependabot.yml` | note fatte su `perf/large-context-models`, bump non fatto | `npm run check`, `npm run test -- tests/integration/webFetch.test.ts` |
+| 0b | C1/C7 note e bump facoltativo | — | `docs/IMPLEMENTATION_STATUS.md`, `package.json`, `package-lock.json`, `THIRD_PARTY_NOTICES.md`, `.github/dependabot.yml` | note fatte su `perf/large-context-models`, bump fatto su `refactor/controller-services` | `npm run check`, `npm run test -- tests/integration/webFetch.test.ts` |
 | 1 | A2 refactor di `run()` | — | `src/core/agent/agentRunner.ts`, `tests/unit/agentRunner.test.ts` (1 test nuovo) | fatto su `perf/large-context-models` | `npm run check`; diff dei test: nessun assert modificato |
 | 2a | B1 fase 1 recupero da `context_length` | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | fatto su `perf/large-context-models` | `npm run check` |
 | 2b | C5 guard sui fallimenti di protocollo | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | fatto su `perf/large-context-models` | `npm run check` |
 | 3a | B5 istruzioni utente | — | `package.json`, `src/extension/config.ts`, `src/core/agent/systemPrompt.ts`, controller (`startRun`), test | fatto su `perf/large-context-models` | `npm run check`, `npm run test:extension` |
 | 3b | C3 guardrail personalizzati | — | `package.json`, `config.ts`, `commands.ts`, `policy.ts`, `approvals.test.ts`, `docs/DECISIONS.md` | fatto su `perf/large-context-models` (ADR-036) | `npm run check` |
 | 3c | B6 export della chat | (meglio dopo 4b) | `src/core/sessions/export.ts`, `slashCommands.ts`, `src/extension/exportChat.ts`, `package.json`, test | fatto su `perf/large-context-models` (in `src/extension/exportChat.ts`, prima di A1) | `npm run check`, `npm run test:extension` |
-| 4a | A1 `ApprovalCoordinator` | 2a, 2b mergiate (riduce conflitti) | `SovranController.ts`, `src/extension/approvals.ts`, test nuovi | `refactor/controller-approvals` | `npm run check`, `npm run test:extension` |
-| 4b | A1 `AttachmentService` | 4a | `SovranController.ts`, `src/extension/attachments.ts`, `hostAttachments.test.ts` | `refactor/controller-attachments` | idem |
-| 4c | A1 `ProviderStore` | 4b | `SovranController.ts`, `src/extension/providerStore.ts`, test nuovi | `refactor/controller-providers` | idem |
-| 4d | A1 `SurfaceHub` | 4c | `SovranController.ts`, `src/extension/surfaces.ts` | `refactor/controller-surfaces` | idem |
-| 5b | C6 riconnessione MCP | — | `src/core/mcp/hub.ts`, `src/core/mcp/status.ts`, webview (stato), `mcp.test.ts` | `feat/mcp-reconnect` | `npm run check`, `npm run test:extension` |
-| 5c | C2 runtime MCP separato | misura prima | `scripts/build-host.mjs`, `hub.ts`, `McpTransports.ts`, `.vscodeignore`, `scripts/verify-vsix.mjs` | `perf/lazy-mcp-runtime` | `npm run check`, `npm run build`, `npm run package`, `npm run verify:vsix`, `npm run test:extension` sul VSIX |
+| 4a | A1 `ApprovalCoordinator` | 2a, 2b mergiate (riduce conflitti) | `SovranController.ts`, `src/extension/approvals.ts`, test nuovi | fatto su `refactor/controller-services` (`tests/unit/approvalCoordinator.test.ts`) | `npm run check`, `npm run test:extension` |
+| 4b | A1 `AttachmentService` | 4a | `SovranController.ts`, `src/extension/attachments.ts`, `hostAttachments.test.ts` | fatto su `refactor/controller-services` | idem |
+| 4c | A1 `ProviderStore` | 4b | `SovranController.ts`, `src/extension/providerStore.ts`, test nuovi | fatto su `refactor/controller-services` (`tests/unit/providerStore.test.ts`) | idem |
+| 4d | A1 `SurfaceHub` | 4c | `SovranController.ts`, `src/extension/surfaces.ts` | fatto su `refactor/controller-services` (`tests/unit/surfaceHub.test.ts`) | idem |
+| 5b | C6 riconnessione MCP | — | `src/core/mcp/hub.ts`, `src/core/mcp/status.ts`, webview (stato), `mcp.test.ts` | fatto su `refactor/controller-services` (ADR-037) | `npm run check`, `npm run test:extension` |
+| 5c | C2 runtime MCP separato | misura prima | `scripts/build-host.mjs`, `hub.ts`, `McpTransports.ts`, `.vscodeignore`, `scripts/verify-vsix.mjs` | misurato: ~14 ms all'attivazione, non si procede (vedi C2) | `npm run check`, `npm run build`, `npm run package`, `npm run verify:vsix`, `npm run test:extension` sul VSIX |
 
 Esempi di messaggi di commit: `refactor(core): extract provider error recovery from AgentRunner.run`,
 `feat(core): compact and retry once when the context window overflows`,

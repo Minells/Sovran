@@ -226,12 +226,20 @@ export interface LiveSessionView {
   needsApproval: boolean;
 }
 
+/** A command the user confirms every time: command words, never a regular expression. */
+export interface AlwaysAskCommandView {
+  command: string;
+  reason?: string;
+}
+
 /** User-scope settings edited from the Settings view. Effective values; see `overriddenByWorkspace`. */
 export interface SettingsView {
   autocompleteEnabled?: boolean;
   /** Approval mode a new window starts in (`sovran.approvals.mode`). */
   defaultApprovalMode: ApprovalMode;
   allowedCommands: string[];
+  /** Commands that always ask, like the built-in guardrails (`sovran.approvals.alwaysAskCommands`). */
+  alwaysAskCommands: AlwaysAskCommandView[];
   disabledTools: string[];
   forceAskTools: string[];
   protectedPaths: string[];
@@ -476,6 +484,14 @@ const allowEntry = z
 
 const nativeToolName = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 
+/** Mirrors ALWAYS_ASK_LIMITS in core/permissions/commands.ts. */
+const alwaysAskEntry = z
+  .object({
+    command: z.string().trim().min(1).max(200),
+    reason: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
 /**
  * The settings the Settings view may change, each with its own value schema. Anything else (providers, headers,
  * models) goes through dedicated messages, so the webview can never write an arbitrary key.
@@ -491,6 +507,7 @@ export const settingUpdateSchema = z.discriminatedUnion('key', [
   }),
   z.object({ key: z.literal('approvals.mode'), value: approvalModeSchema }),
   z.object({ key: z.literal('approvals.allowedCommands'), value: z.array(allowEntry).max(200) }),
+  z.object({ key: z.literal('approvals.alwaysAskCommands'), value: z.array(alwaysAskEntry).max(100) }),
   z.object({
     key: z.literal('security.protectedPaths'),
     value: z.array(z.string().trim().min(1).max(300)).max(200),

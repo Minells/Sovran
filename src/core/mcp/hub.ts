@@ -45,6 +45,24 @@ const STDERR_LINES = 20;
 /** A schema larger than this is replaced by a permissive one, so one tool cannot fill the context window. */
 const MAX_SCHEMA_CHARS = 16_000;
 
+/**
+ * When a server that was working stops, Sovran connects it again after these waits, one per attempt. Only a server that
+ * stayed connected for `minUptimeMs` is reconnected: one that crashes right after starting (an `npx` package that fails
+ * at once) would otherwise be downloaded and started in a loop. The attempts count again from zero once a connection
+ * lasted `stableMs`. Every reconnection changes the tool definitions, so the prompt cache starts over (ADR-034).
+ */
+export interface McpReconnectPolicy {
+  delaysMs: readonly number[];
+  minUptimeMs: number;
+  stableMs: number;
+}
+
+export const MCP_RECONNECT: McpReconnectPolicy = {
+  delaysMs: [2_000, 10_000, 30_000],
+  minUptimeMs: 10_000,
+  stableMs: 300_000,
+};
+
 export type { McpStatus };
 
 export interface McpTransportFactory {
@@ -87,6 +105,8 @@ export interface McpHubDeps {
   onChange?: () => void;
   /** Values to mask in anything shown or logged (the servers' tokens). */
   secrets?: () => readonly (string | undefined)[];
+  /** When to connect a stopped server again; MCP_RECONNECT unless a test needs shorter waits. */
+  reconnect?: McpReconnectPolicy;
 }
 
 interface Connection {
@@ -102,6 +122,12 @@ interface Connection {
   definitions: WeakMap<Tool, AnyTool>;
   server?: { name: string; version: string };
   stderr: string[];
+  /** When the current connection was made, to tell a working server that stopped from one that crashes at start. */
+  connectedAt?: number;
+  /** Automatic reconnections since the last stable connection or the user's own start. */
+  attempts: number;
+  /** The pending automatic reconnection. */
+  retry?: ReturnType<typeof setTimeout>;
 }
 
 /** Arguments are an object; a model that sends nothing at all means "no arguments". */
@@ -177,7 +203,10 @@ export class McpHub implements ToolSource {
         old && connectionKey(old.config) === connectionKey(config) && old.config.enabled === config.enabled;
       if (old && keep) {
         old.config = config;
-        if (active && config.enabled && old.status === 'stopped') void this.start(old);
+        if (active && config.enabled && old.status === 'stopped') {
+          old.attempts = 0;
+          void this.start(old);
+        }
         if (!active && old.status !== 'disabled') void this.stop(old);
         next.set(config.id, old);
         continue;
@@ -190,6 +219,7 @@ export class McpHub implements ToolSource {
         tools: [],
         definitions: new WeakMap(),
         stderr: [],
+        attempts: 0,
       };
       next.set(config.id, conn);
       if (active && config.enabled) void this.start(conn);
@@ -203,6 +233,7 @@ export class McpHub implements ToolSource {
   async restart(id: string): Promise<void> {
     const conn = this.connections.get(id);
     if (!conn || !conn.config.enabled || !this.active) return;
+    conn.attempts = 0;
     const stopped = this.stop(conn);
     const generation = conn.generation;
     this.changed();
@@ -222,7 +253,8 @@ export class McpHub implements ToolSource {
     return this.disposed || conn.generation !== generation || this.connections.get(conn.config.id) !== conn;
   }
 
-  private async start(conn: Connection): Promise<void> {
+  /** Connects the server. `automatic`: a reconnection Sovran started on its own, which may be tried again. */
+  private async start(conn: Connection, automatic = false): Promise<void> {
     const generation = (conn.generation = ++this.generation);
     const { config } = conn;
     conn.status = 'starting';
@@ -262,6 +294,7 @@ export class McpHub implements ToolSource {
       conn.server = info ? { name: info.name, version: info.version } : undefined;
       conn.tools = tools.filter((tool) => integrationToolAllowed(config.managed, tool.name));
       conn.status = 'connected';
+      conn.connectedAt = Date.now();
       this.deps.logger.info(
         `MCP ${config.id}: connected${info ? ` to ${info.name} ${info.version}` : ''} · ${tools.length} tool${tools.length === 1 ? '' : 's'}`,
       );
@@ -269,15 +302,21 @@ export class McpHub implements ToolSource {
       if (this.stale(conn, generation)) return;
       const error = this.clean(this.describeStartFailure(e, conn));
       void this.stop(conn);
-      conn.status = 'error';
-      conn.error = error;
       this.deps.logger.warn(`MCP ${config.id}: ${error}`);
+      // A configuration problem (a missing token, a profile the server breaks) does not go away by trying again.
+      if (!automatic || e instanceof McpConfigError || !this.scheduleReconnect(conn, error)) {
+        conn.status = 'error';
+        conn.error = error;
+      }
     }
     this.changed();
   }
 
   private stop(conn: Connection): Promise<void> {
     conn.generation = ++this.generation;
+    clearTimeout(conn.retry);
+    conn.retry = undefined;
+    conn.connectedAt = undefined;
     const { client, transport } = conn;
     conn.client = undefined;
     conn.transport = undefined;
@@ -308,13 +347,42 @@ export class McpHub implements ToolSource {
   private onClosed(conn: Connection, generation: number) {
     if (this.stale(conn, generation) || conn.status !== 'connected') return;
     const last = tellingLine(conn.stderr);
-    conn.status = 'error';
-    conn.error = `The server stopped${last ? `: ${last}` : '.'}`;
+    const error = `The server stopped${last ? `: ${last}` : '.'}`;
+    const policy = this.deps.reconnect ?? MCP_RECONNECT;
+    const uptime = Date.now() - (conn.connectedAt ?? Date.now());
+    if (uptime >= policy.stableMs) conn.attempts = 0;
     conn.client = undefined;
     conn.transport = undefined;
     conn.tools = [];
-    this.deps.logger.warn(`MCP ${conn.config.id}: ${conn.error}`);
+    conn.connectedAt = undefined;
+    this.deps.logger.warn(`MCP ${conn.config.id}: ${error}`);
+    if (uptime < policy.minUptimeMs || !this.scheduleReconnect(conn, error)) {
+      conn.status = 'error';
+      conn.error = error;
+    }
     this.changed();
+  }
+
+  /**
+   * Connects the server again after the next wait of the policy, showing it as reconnecting meanwhile. False when the
+   * attempts are used up: the server then stays in error until the user restarts it.
+   */
+  private scheduleReconnect(conn: Connection, error: string): boolean {
+    const delay = (this.deps.reconnect ?? MCP_RECONNECT).delaysMs[conn.attempts];
+    if (delay === undefined || this.disposed || !this.active || !conn.config.enabled) return false;
+    conn.attempts++;
+    conn.status = 'reconnecting';
+    conn.error = error;
+    const generation = conn.generation;
+    this.deps.logger.info(
+      `MCP ${conn.config.id}: reconnecting in ${Math.round(delay / 1000)} s (attempt ${conn.attempts}).`,
+    );
+    conn.retry = setTimeout(() => {
+      conn.retry = undefined;
+      if (this.stale(conn, generation) || !this.active || !conn.config.enabled) return;
+      void this.start(conn, true);
+    }, delay);
+    return true;
   }
 
   private onToolsChanged(conn: Connection, generation: number, error: Error | null, tools: Tool[] | null) {
@@ -506,6 +574,11 @@ export class McpHub implements ToolSource {
   ): Promise<ToolResult> {
     const conn = this.connections.get(serverId);
     const name = conn?.config.name ?? serverId;
+    if (conn?.status === 'reconnecting') {
+      throw new ToolError(
+        `The MCP server ${name} stopped (${conn.error ?? 'no reason given'}). Sovran is connecting it again; its tools return when it is back.`,
+      );
+    }
     if (!conn?.client || conn.status !== 'connected') {
       throw new ToolError(
         `The MCP server ${name} is not connected${conn?.error ? ` (${conn.error})` : ''}. Restart it in Sovran Settings → Tools.`,

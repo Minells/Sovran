@@ -2800,6 +2800,30 @@ body.vscode-high-contrast-light .sv-settings__tab[aria-selected='true'] {
   height: 20px;
 }
 
+.sv-list-editor--rows {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.sv-list-editor--rows li {
+  display: flex;
+  gap: var(--sv-s1);
+}
+
+.sv-list-editor--rows .sv-icon-btn {
+  margin-left: auto;
+  flex: none;
+}
+
+.sv-list-editor__note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--sv-text-xs);
+  color: var(--sv-muted);
+}
+
 .sv-checkrow {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

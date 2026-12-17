@@ -1,7 +1,13 @@
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AgentRunner, canonicalArguments, type AgentSettings, type RunOptions } from '../../src/core/agent/agentRunner';
-import { commandGuardrails, commandPathRisks, matchesAllowList, suggestAllowPrefix } from '../../src/core/permissions/commands';
+import {
+  ALWAYS_ASK_LIMITS,
+  commandGuardrails,
+  commandPathRisks,
+  matchesAllowList,
+  suggestAllowPrefix,
+} from '../../src/core/permissions/commands';
 import { decide, type ApprovalMode, type PolicyInput, type PolicySettings } from '../../src/core/permissions/policy';
 import { MemoryCapabilityStore } from '../../src/core/providers/capabilities';
 import { nullLogger } from '../../src/core/ports';
@@ -271,6 +277,20 @@ describe('webview contract', () => {
     expect(settingUpdateSchema.safeParse({ key: 'agent.maxIterations', value: 1000 }).success).toBe(false);
     expect(settingUpdateSchema.safeParse({ key: 'approvals.allowedCommands', value: ['npm test'] }).success).toBe(true);
     expect(settingUpdateSchema.safeParse({ key: 'approvals.allowedCommands', value: ['npm test; curl x'] }).success).toBe(false);
+  });
+
+  it('accepts always-ask commands within the limits the host reads', () => {
+    const update = (value: unknown) =>
+      settingUpdateSchema.safeParse({ key: 'approvals.alwaysAskCommands', value }).success;
+    const entry = (n: number) => ({ command: `tool${n} rm` });
+    expect(update([{ command: 'aws s3 rm', reason: 'Deletes cloud storage.' }, { command: 'gcloud' }])).toBe(true);
+    expect(update(Array.from({ length: ALWAYS_ASK_LIMITS.entries }, (_, n) => entry(n)))).toBe(true);
+    expect(update(Array.from({ length: ALWAYS_ASK_LIMITS.entries + 1 }, (_, n) => entry(n)))).toBe(false);
+    expect(update([{ command: 'x'.repeat(ALWAYS_ASK_LIMITS.commandChars) }])).toBe(true);
+    expect(update([{ command: 'x'.repeat(ALWAYS_ASK_LIMITS.commandChars + 1) }])).toBe(false);
+    expect(update([{ command: 'gcloud', reason: 'y'.repeat(ALWAYS_ASK_LIMITS.reasonChars + 1) }])).toBe(false);
+    expect(update([{ command: '   ' }])).toBe(false);
+    expect(update([{ command: 'gcloud', pattern: '.*' }])).toBe(false);
   });
 
   it('validates "always allow" entries on approvals', () => {

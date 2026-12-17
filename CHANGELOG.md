@@ -10,7 +10,8 @@ pre-releases and even minor versions are stable releases.
 - `sovran.agent.customInstructions`: your own instructions for every chat and workspace, sent after Sovran's rules and
   before the project's `AGENTS.md`. Only user settings are honored.
 - `sovran.approvals.alwaysAskCommands`: commands that always ask before they run, like the built-in guardrails, also
-  in Auto mode and when allowed. Entries are command words such as `aws s3 rm`, not regular expressions.
+  in Auto mode and when allowed. Entries are command words such as `aws s3 rm`, not regular expressions. Edit them in
+  **Settings → Approvals**, each with an optional reason shown when the command asks.
 - `/export` and **Sovran: Export Chat as Markdown…** save the chat as a Markdown file, with tool calls, diffs and
   shortened command output. Reasoning and attached file contents are left out, and secrets are masked.
 
@@ -29,6 +30,17 @@ pre-releases and even minor versions are stable releases.
 - The run also stops when the model makes five calls in a row to the same tool that cannot run (malformed, invalid,
   or refused by the policy), even if it changes the arguments each time. Failing commands and actions you reject do
   not count.
+- An MCP server that stops after working for a while is reconnected automatically, up to three times, and shows
+  **Reconnecting…** meanwhile. A server that fails right at start, or has a configuration problem, still waits for
+  **Try again**.
+- Update the MCP client SDK to 2.5.0. It adds `@opentelemetry/api` as a dependency; Sovran does not turn telemetry
+  on, so nothing is traced or sent.
+
+### Security
+
+- Update robots-parser to 3.1.2 and htmlparser2 to 10.1.0 for the Web tools. robots.txt rules now match in linear
+  time, with a 2 MB parsing limit, and follow RFC 9309 more closely; HTML entity decoding is corrected. htmlparser2 11
+  and later still wait for the Node 20.19 floor (ADR-027).
 
 ## [1.1.3] — 2026-12-04
 
