@@ -34,6 +34,12 @@ pre-releases and even minor versions are stable releases.
   **Reconnecting…** meanwhile. A server that fails right at start, or has a configuration problem, still waits for
   **Try again**.
 
+### Security
+
+- Update robots-parser to 3.1.2 and htmlparser2 to 10.1.0 for the Web tools. robots.txt rules now match in linear
+  time, with a 2 MB parsing limit, and follow RFC 9309 more closely; HTML entity decoding is corrected. htmlparser2 11
+  and later still wait for the Node 20.19 floor (ADR-027).
+
 ## [1.1.3] — 2026-12-04
 
 ### Added

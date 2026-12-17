@@ -555,6 +555,13 @@ disponibili; tre crash di fila → `error` senza altri tentativi; `dispose()` du
 `entities@^7`) e `robots-parser@3.1.2` (`engines: node >=10`), con le note di terze parti rigenerate, e una regola
 `ignore` in Dependabot per `htmlparser2 >= 11` finché vale ADR-027 (Node 20.18).
 
+**Fatto (2026-12-17)** su `refactor/controller-services`: `htmlparser2@10.1.0` (con `entities@7.0.1`) e
+`robots-parser@3.1.2`, versioni sempre esatte, note di terze parti rigenerate. La regola `ignore` per
+`htmlparser2 >= 11` era già in `.github/dependabot.yml`. robots-parser 3.1 porta il confronto lineare dei percorsi
+(prima O(M·N) nel caso peggiore su un robots.txt non attendibile), un limite di parsing di 2 MB e un parsing più
+aderente alla RFC 9309; lo user-agent `SovranWeb` resta un token valido. htmlparser2 10.1 corregge la decodifica delle
+entità nel tokenizer.
+
 ## Riepilogo per punto
 
 | ID | Stato | Sforzo | Fase |
