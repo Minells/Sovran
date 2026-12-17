@@ -641,6 +641,27 @@ la richiesta rifiutata risulti oltre il budget (almeno del 10%, mai sotto 2,5) e
 compattazione automatica è attiva e tagliando i turni vecchi altrimenti. Un secondo rifiuto viene segnalato con il suo
 suggerimento.
 
+## Aggiornamento — UI/UX e uso quotidiano (2026-12-17)
+
+Chiusi i punti A–C, la fase successiva riguarda l'esperienza d'uso di Sovran: chat, composer, approvazioni,
+impostazioni, stati di errore e flussi ricorrenti dell'utente. Branch: `feat/ui-ux-improvements`, da `main` (`86d997d`),
+che porta anche la decisione su B1 fase 2.
+
+Metodo, come per i punti precedenti:
+
+- Ogni richiesta del proprietario riceve un ID (`U1`, `U2`, …) ed è verificata sul codice prima di cambiarlo:
+  componente della webview (`webview/src/`), messaggi host ↔ webview (`src/shared/`), comandi e impostazioni
+  (`src/extension/`, `package.json`).
+- Un commit Conventional Commits per miglioria (`feat(ui): …`, `fix(ui): …`), con test della webview quando il
+  comportamento cambia (`webview/src/**/*.test.tsx`).
+- Nessun cambio al core dell'agente se non serve alla miglioria; un'impostazione nuova segue ADR-006 sugli scope.
+- Gate per ogni commit: `npm run check` e `npm run build`; `npm run test:extension` quando cambiano comandi,
+  impostazioni o messaggi host ↔ webview. Verifica manuale nella webview per i cambi visivi.
+
+| ID | Richiesta | Esito della verifica | File | Stato |
+|---|---|---|---|---|
+| — | Da compilare con le migliorie richieste dal proprietario | — | — | — |
+
 ## Rischi e mitigazioni
 
 | Rischio | Dove | Mitigazione |
