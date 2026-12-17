@@ -10,6 +10,7 @@ import {
   knownContextWindow,
   resultBudgetShare,
   scaleAgentSettings,
+  summaryLimits,
   targetedContextLimits,
 } from '../../src/core/context/scaling';
 
@@ -91,6 +92,12 @@ describe('limits that scale with the context window', () => {
     expect(truncated(undefined)).toBe(true);
     expect(truncated(128_000)).toBe(false);
     expect(request(128_000).sources.some((s) => s.path === 'big.ts')).toBe(true);
+  });
+
+  it('asks for longer summaries on extra large windows only', () => {
+    expect(summaryLimits(undefined)).toEqual({ words: 400, maxTokens: 1200 });
+    expect(summaryLimits(65_536)).toEqual({ words: 400, maxTokens: 1200 });
+    expect(summaryLimits(128_000)).toEqual({ words: 800, maxTokens: 2400 });
   });
 
   it('lets the targeted context read more on extra large windows only', () => {

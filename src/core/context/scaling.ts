@@ -78,6 +78,11 @@ export function attachmentBudgetShare(contextWindow: number | undefined): number
   return { base: 0.35, large: 0.4, xl: 0.5 }[contextTier(contextWindow)];
 }
 
+/** How long a compaction summary may be: the words asked of the model and the tokens it may write. */
+export function summaryLimits(contextWindow: number | undefined): { words: number; maxTokens: number } {
+  return contextTier(contextWindow) === 'xl' ? { words: 800, maxTokens: 2400 } : { words: 400, maxTokens: 1200 };
+}
+
 /** How large a file the targeted context may read, and how many excerpts it may add to a request. */
 export function targetedContextLimits(contextWindow: number | undefined): { maxFileBytes: number; maxExcerpts: number } {
   return contextTier(contextWindow) === 'xl'
