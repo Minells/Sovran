@@ -755,7 +755,7 @@ export function SettingsView() {
           >
             <NumberSetting
               label="Maximum steps per request"
-              help="Model round-trips before Sovran stops and asks you to continue."
+              help="Model round-trips before Sovran stops and asks you to continue. Unless you set it, models with a large context window get more: 50 from 32K tokens, 80 from 128K."
               value={s.maxIterations}
               min={1}
               max={200}
@@ -813,7 +813,7 @@ export function SettingsView() {
             />
             <NumberSetting
               label="Maximum characters per tool result"
-              help="Longer file contents and command output are shortened in the middle."
+              help="Longer file contents and command output are shortened in the middle. Unless you set it, models with a 128K-token context window or more get 60,000."
               value={s.maxToolResultChars}
               min={2000}
               max={200_000}

@@ -182,7 +182,7 @@ Secret Storage. See the [MCP guide](docs/USER_GUIDE.md#mcp-servers).
 - **Chats in editor tabs** that run in parallel, next to your code, and come back after a restart.
 - **Searchable history** for each workspace, with chat titles written by the model.
 - **Context you can see**: `@` file mentions, a context meter, automatic compaction and `/compact`.
-- **Slash commands**: `/explain`, `/fix`, `/test`, `/review`, `/doc`, `/compact` and `/new`, plus your own Markdown
+- **Slash commands**: `/explain`, `/fix`, `/test`, `/review`, `/doc`, `/compact`, `/new` and `/export`, plus your own Markdown
   prompts in `.sovran/commands/`.
 - **Theme-aware** in dark, light and high contrast, and fully usable from the keyboard.
 
@@ -255,7 +255,8 @@ Never put API keys in YAML or settings. Use **Sovran: Set Provider API Key…** 
 | `sovran.approvals.mode` | `ask` | `ask`, `edits` (Auto-edit) or `auto` |
 | `sovran.tools.loading` | `auto` | Load tools when needed, or send `all` with every request |
 | `sovran.tools.disabled` / `sovran.tools.forceAsk` | `[]` | Disable native tools, or always review their calls |
-| `sovran.agent.maxIterations` | `25` | Model round-trips per request |
+| `sovran.agent.maxIterations` | `25` | Model round-trips per request (more for models with a large known context window, unless set) |
+| `sovran.agent.customInstructions` | `""` | Your instructions for every chat, sent before `AGENTS.md` (user settings only) |
 | `sovran.terminal.timeoutSeconds` | `120` | Command timeout |
 | `sovran.terminal.hideSecretVariables` | `false` | Hide credential-like environment variables from agent commands |
 | `sovran.context.autoCompact` | `true` | Summarize older turns when the context is full |
@@ -285,7 +286,7 @@ resources, prompts or SSE-only servers). Read the [known limitations](docs/USER_
 git clone https://github.com/Minells/sovran.git
 cd sovran
 npm ci --ignore-scripts
-npm run package               # builds and creates sovran-<version>.vsix
+npm run package               # builds and creates .artifacts/sovran-<version>.vsix
 ```
 
 Use Node.js 22, the CI version. Press <kbd>F5</kbd> in VS Code to open an Extension Development Host.

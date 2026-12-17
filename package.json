@@ -205,6 +205,11 @@
         "command": "sovran.compact",
         "title": "Compact Conversation",
         "category": "Sovran"
+      },
+      {
+        "command": "sovran.exportChat",
+        "title": "Export Chat as Markdown\u2026",
+        "category": "Sovran"
       }
     ],
     "menus": {
@@ -504,6 +509,34 @@
             "markdownDescription": "Commands that run without approval when the requested command equals an entry or starts with it followed by a space (e.g. `npm test`). Commands containing shell operators (`; & | $ > <` \u2026) and risky commands (delete, push, publish, `sudo`, network, paths outside the workspace) always ask. Add entries from an approval card with **Always allow**.",
             "order": 2
           },
+          "sovran.approvals.alwaysAskCommands": {
+            "type": "array",
+            "scope": "application",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "The command words, such as `gcloud` or `aws s3 rm`. Matched as a command (also after `;`, `&&`, `|` or `xargs`), not as an argument, and ignoring case. Not a regular expression."
+                },
+                "reason": {
+                  "type": "string",
+                  "maxLength": 200,
+                  "description": "Shown on the approval card."
+                }
+              }
+            },
+            "default": [],
+            "markdownDescription": "Commands that always ask before they run, like Sovran's built-in guardrails: also in Auto mode and when `#sovran.approvals.allowedCommands#` matches them. Each entry is the command words, for example `{ \"command\": \"aws s3 rm\", \"reason\": \"Deletes cloud storage.\" }`. Only user settings are honored.",
+            "order": 2
+          },
           "sovran.security.protectedPaths": {
             "type": "array",
             "scope": "application",
@@ -609,7 +642,16 @@
             "default": 25,
             "minimum": 1,
             "maximum": 200,
-            "description": "Maximum model round-trips per request before the agent stops.",
+            "description": "Maximum model round-trips per request before the agent stops. Unless you set it, models whose context window Sovran knows get more: 50 from 32K tokens, 80 from 128K.",
+            "order": 1
+          },
+          "sovran.agent.customInstructions": {
+            "type": "string",
+            "scope": "application",
+            "default": "",
+            "maxLength": 8000,
+            "editPresentation": "multilineText",
+            "markdownDescription": "Your instructions for every chat and workspace, such as preferred languages, style or how to report changes. They are sent after Sovran's rules and before the project's `AGENTS.md`, up to 8,000 characters. Only user settings are honored.",
             "order": 1
           },
           "sovran.terminal.timeoutSeconds": {
@@ -872,7 +914,7 @@
             "default": 20000,
             "minimum": 2000,
             "maximum": 200000,
-            "description": "Maximum characters of a single tool result sent to the model. Models with small context windows get less: at most about 15% of their input budget.",
+            "description": "Maximum characters of a single tool result sent to the model. Unless you set it, models whose context window Sovran knows to be 128K tokens or more get 60000. A single result never takes more than a share of the input budget: 15%, 20% from 32K tokens, 30% from 128K.",
             "order": 4
           }
         }
@@ -925,7 +967,7 @@
     "notices:mcp": "node scripts/mcp-third-party-notices.mjs",
     "check:licenses": "node scripts/mcp-third-party-notices.mjs --check",
     "check": "npm run check:licenses && npm run typecheck && npm run lint && npm run test",
-    "package": "vsce package --no-dependencies",
+    "package": "node -e \"require('node:fs').mkdirSync('.artifacts', { recursive: true })\" && vsce package --no-dependencies --out .artifacts",
     "vscode:prepublish": "npm run build",
     "verify:vsix": "node scripts/verify-vsix.mjs"
   },

@@ -27,7 +27,7 @@ export interface ContextAttachment {
   truncated?: boolean;
 }
 
-export type ContextOrigin = 'attachment' | 'editor' | 'stack' | 'definition' | 'reference' | 'diagnostics' | 'search' | 'git' | 'path' | 'read-file' | 'instructions';
+export type ContextOrigin = 'attachment' | 'editor' | 'stack' | 'definition' | 'reference' | 'diagnostics' | 'search' | 'git' | 'path' | 'read-file' | 'instructions' | 'user-instructions';
 export type ContextSource = Pick<ContextAttachment, 'path' | 'startLine' | 'endLine' | 'origin' | 'detail' | 'truncated' | 'external'>;
 
 export type ToolDisplay =

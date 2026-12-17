@@ -328,3 +328,263 @@ describe('AgentRunner', () => {
     expect(t.workspace.get('b.txt')).toBe('2');
   });
 });
+
+describe('AgentRunner parallel reads', () => {
+  /** Delays reads of the given files and records when each read starts and ends. */
+  function slowReads(workspace: MemoryWorkspace, delays: Record<string, number>) {
+    const log: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const read = workspace.readFile.bind(workspace);
+    workspace.readFile = async (abs: string) => {
+      const name = abs.split(/[\\/]/).at(-1)!;
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      log.push(`start ${name}`);
+      await new Promise((r) => setTimeout(r, delays[name] ?? 0));
+      log.push(`end ${name}`);
+      inFlight--;
+      return read(abs);
+    };
+    return { log, maxInFlight: () => maxInFlight };
+  }
+
+  it('runs the read-only calls of one reply together and commits their results in call order', async () => {
+    const t = setup(
+      [[call(0, 'read_file', { path: 'src/a.ts' }), call(1, 'read_file', { path: 'src/b.ts' })], [text('ok')]],
+      { files: { 'src/a.ts': 'const a = 1;\n', 'src/b.ts': 'const b = 2;\n' } },
+    );
+    // The first file is slower, so it finishes last: the transcript must still follow the calls.
+    const reads = slowReads(t.workspace, { 'a.ts': 30, 'b.ts': 1 });
+    const outcome = await t.run();
+    expect(outcome.reason).toBe('completed');
+    expect(reads.maxInFlight()).toBe(2);
+    expect(reads.log.indexOf('end b.ts')).toBeLessThan(reads.log.indexOf('end a.ts'));
+    expect(toolMsgs(t.session).map((m) => [m.toolCallId, m.status])).toEqual([['c0', 'success'], ['c1', 'success']]);
+    expect(toolMsgs(t.session)[0]!.content).toContain('const a = 1;');
+    const committed = t.events.flatMap((e) => (e.type === 'message_committed' && e.message.role === 'tool' ? [e.message.toolCallId] : []));
+    expect(committed).toEqual(['c0', 'c1']);
+  });
+
+  it('keeps writes one at a time, each after its own approval', async () => {
+    const writesAtRequest: number[] = [];
+    const approvals = new ScriptedApprovals(() => {
+      writesAtRequest.push(t.workspace.writes.length);
+      return { approved: true };
+    });
+    const t = setup(
+      [
+        [
+          call(0, 'write_file', { path: 'n1.ts', content: 'one' }),
+          call(1, 'write_file', { path: 'n2.ts', content: 'two' }),
+          call(2, 'edit_file', { path: 'src/a.ts', old_string: 'const a = 1;', new_string: 'const a = 3;' }),
+        ],
+        [text('ok')],
+      ],
+      { approvals },
+    );
+    await t.run();
+    // Each approval is asked only once the previous change is written.
+    expect(toolMsgs(t.session).map((m) => [m.toolCallId, m.status])).toEqual([
+      ['c0', 'success'],
+      ['c1', 'success'],
+      ['c2', 'success'],
+    ]);
+    expect(writesAtRequest).toEqual([0, 1, 2]);
+  });
+
+  it('asks for a protected read after the others, in its place in the transcript', async () => {
+    const approvals = new ScriptedApprovals(() => ({ approved: true }));
+    const t = setup(
+      [
+        [
+          call(0, 'read_file', { path: 'src/a.ts' }),
+          call(1, 'read_file', { path: '.env' }),
+          call(2, 'read_file', { path: 'src/b.ts' }),
+        ],
+        [text('ok')],
+      ],
+      { approvals, files: { 'src/a.ts': 'a', 'src/b.ts': 'b', '.env': 'KEY=value' } },
+    );
+    const reads = slowReads(t.workspace, {});
+    await t.run();
+    expect(approvals.requests).toHaveLength(1);
+    expect(approvals.requests[0]!.callId).toBe('c1');
+    // The protected file is read last, after its approval; the others did not wait for it.
+    expect(reads.log.filter((entry) => entry.startsWith('start'))).toEqual(['start a.ts', 'start b.ts', 'start .env']);
+    expect(toolMsgs(t.session).map((m) => [m.toolCallId, m.status])).toEqual([
+      ['c0', 'success'],
+      ['c1', 'success'],
+      ['c2', 'success'],
+    ]);
+  });
+
+  it('cancels every read in flight and answers each call', async () => {
+    const ac = new AbortController();
+    const t = setup(
+      [[call(0, 'read_file', { path: 'src/a.ts' }), call(1, 'read_file', { path: 'src/b.ts' }), call(2, 'write_file', { path: 'n.ts', content: 'x' })]],
+      { files: { 'src/a.ts': 'a', 'src/b.ts': 'b' } },
+    );
+    const read = t.workspace.readFile.bind(t.workspace);
+    t.workspace.readFile = async (abs: string) => {
+      ac.abort();
+      return read(abs);
+    };
+    const outcome = await t.run({ signal: ac.signal });
+    expect(outcome.reason).toBe('cancelled');
+    expect(toolMsgs(t.session).map((m) => [m.toolCallId, m.status])).toEqual([
+      ['c0', 'cancelled'],
+      ['c1', 'cancelled'],
+      ['c2', 'cancelled'],
+    ]);
+    expect(t.workspace.writes).toEqual([]);
+  });
+
+  it('stops on repeated identical failures inside a batch of reads', async () => {
+    const t = setup([
+      [call(0, 'read_file', { path: 'missing.ts' }), call(1, 'read_file', { path: 'missing.ts' }), call(2, 'read_file', { path: 'missing.ts' }), call(3, 'read_file', { path: 'src/a.ts' })],
+    ]);
+    const outcome = await t.run();
+    expect(outcome.error?.kind).toBe('loop_guard');
+    expect(toolMsgs(t.session).map((m) => m.status)).toEqual(['error', 'error', 'error', 'cancelled']);
+  });
+});
+
+describe('AgentRunner token calibration', () => {
+  const contexts = (events: AgentEvent[]) =>
+    events.flatMap((e) => (e.type === 'context' ? [e.estimatedTokens] : []));
+  const usage = (promptTokens: number) => ({ type: 'usage' as const, promptTokens });
+  /** Two requests: a read, then the answer. `report` says what the server counted for the first one. */
+  const twoTurns = (report?: number) => [
+    [call(0, 'read_file', { path: 'src/a.ts' }), ...(report ? [usage(report)] : [])],
+    [text('ok')],
+  ];
+
+  it('estimates the next request with the ratio the server reported', async () => {
+    const control = setup(twoTurns());
+    await control.run();
+    const [first, second] = contexts(control.events);
+    expect(first).toBeGreaterThan(1000);
+
+    // The server counted fewer tokens than estimated: the next estimate shrinks towards its count.
+    const sparse = setup(twoTurns(Math.round(first! * 0.8)));
+    await sparse.run();
+    const [sparseFirst, sparseSecond] = contexts(sparse.events);
+    expect(sparseFirst).toBe(first);
+    expect(sparseSecond).toBeLessThan(second!);
+
+    // It counted more: the next estimate grows.
+    const dense = setup(twoTurns(Math.round(first! * 1.3)));
+    await dense.run();
+    expect(contexts(dense.events)[1]).toBeGreaterThan(second!);
+  });
+
+  it('starts every run from the fixed ratio', async () => {
+    /** Two runs in one chat; only the first run's usage report differs. */
+    const twoRuns = async (report?: number) => {
+      const t = setup([...twoTurns(report), [text('again')]]);
+      await t.run();
+      const first = contexts(t.events);
+      t.session.messages.push({ role: 'user', id: 'u2', content: 'go', createdAt: 0 });
+      t.events.length = 0;
+      await t.run();
+      return { first, second: contexts(t.events) };
+    };
+    const plain = await twoRuns();
+    const calibrated = await twoRuns(100_000);
+    // The report changed the estimates of the first run...
+    expect(calibrated.first[1]).toBeGreaterThan(plain.first[1]!);
+    // ...but the next run starts again from 3.5 characters per token.
+    expect(calibrated.second[0]).toBe(plain.second[0]);
+  });
+});
+
+describe('AgentRunner context overflow', () => {
+  const overflow = () =>
+    new ProviderError('context_length', "HTTP 400: This model's maximum context length is 4000 tokens", 'Start a new chat', 400);
+  /** A model without tools, so the requests carry only the conversation, and a window it almost fills. */
+  const model = { id: 'm', toolMode: 'none' as const, contextWindow: 4000, maxOutputTokens: 500 };
+  /** Earlier exchanges that fit the budget by Sovran's estimate. */
+  const history = (session: Session) => {
+    const earlier = [1, 2, 3].flatMap((n) => [
+      { role: 'user' as const, id: `q${n}`, content: `question ${n} ${'x'.repeat(1800)}`, createdAt: 0 },
+      { role: 'assistant' as const, id: `a${n}`, content: `answer ${n} ${'y'.repeat(1800)}`, createdAt: 0 },
+    ]);
+    session.messages.unshift(...earlier);
+  };
+  const notices = (events: AgentEvent[]) => events.flatMap((e) => (e.type === 'notice' ? [e.message] : []));
+
+  it('sends less of the conversation once when the server finds it too long', async () => {
+    const t = setup([overflow(), [text('ok')]]);
+    history(t.session);
+    const outcome = await t.run({ model });
+    expect(outcome.reason).toBe('completed');
+    expect(t.provider.requests).toHaveLength(2);
+    expect(t.provider.requests[1]!.messages.length).toBeLessThan(t.provider.requests[0]!.messages.length);
+    expect(notices(t.events).some((n) => n.includes('did not fit in the context window'))).toBe(true);
+    // The refused attempt leaves nothing in the transcript.
+    expect(t.session.messages.filter((m) => m.role === 'assistant' && m.error)).toEqual([]);
+  });
+
+  it('summarizes earlier messages instead, when automatic compaction is on', async () => {
+    const t = setup([overflow(), [text('## Goal\nAnswer the questions')], [text('ok')]]);
+    history(t.session);
+    const outcome = await t.run({ model, autoCompact: true });
+    expect(outcome.reason).toBe('completed');
+    expect(t.session.compaction?.summary).toContain('Answer the questions');
+    expect(t.events.map((e) => e.type)).toContain('compacted');
+  });
+
+  it('reports a second refusal in the same run', async () => {
+    const t = setup([overflow(), overflow(), [text('never')]]);
+    history(t.session);
+    const outcome = await t.run({ model });
+    expect(outcome).toMatchObject({ reason: 'error', error: { kind: 'context_length', hint: 'Start a new chat' } });
+    expect(t.provider.requests).toHaveLength(2);
+  });
+});
+
+describe('AgentRunner refusal guard', () => {
+  /** An edit whose search text is not in the file, different each time so the identical-failure guard never fires. */
+  const miss = (n: number) => [call(0, 'edit_file', { path: 'src/a.ts', old_string: `missing ${n}`, new_string: 'x' })];
+  const range = (count: number, from = 0) => Array.from({ length: count }, (_, i) => from + i);
+
+  it('stops after five calls to one tool in a row that could not run, even with different arguments', async () => {
+    const t = setup([...range(6).map(miss), [text('never')]]);
+    const outcome = await t.run();
+    expect(outcome).toMatchObject({ reason: 'error', error: { kind: 'loop_guard' } });
+    expect(outcome.error?.message).toContain('5 calls to edit_file in a row could not run');
+    expect(t.provider.requests).toHaveLength(5);
+    expect(t.approvals.requests).toHaveLength(0);
+  });
+
+  it('starts counting again once a call to the tool runs', async () => {
+    const edit = [call(0, 'edit_file', { path: 'src/a.ts', old_string: 'a = 1', new_string: 'a = 2' })];
+    const t = setup([...range(4).map(miss), edit, ...range(4, 4).map(miss), [text('done')]]);
+    expect((await t.run()).reason).toBe('completed');
+    expect(t.workspace.get('src/a.ts')).toContain('a = 2');
+  });
+
+  it('never counts commands that fail or actions the user rejects', async () => {
+    const failing = new FakeProcess({ exitCode: 1, output: 'FAIL' });
+    const commands = range(10).map((n) => [call(0, 'execute_terminal', { command: `npm test -- case${n}` })]);
+    const t = setup([...commands, [text('done')]], { process: failing });
+    expect((await t.run({ settings: { ...settings, maxIterations: 20 } })).reason).toBe('completed');
+    expect(failing.commands).toHaveLength(10);
+
+    const edits = range(6).map((n) => [call(0, 'edit_file', { path: 'src/a.ts', old_string: 'a = 1', new_string: `a = ${n + 10}` })]);
+    const rejected = setup([...edits, [text('done')]], { approvals: new ScriptedApprovals(() => ({ approved: false })) });
+    expect((await rejected.run()).reason).toBe('completed');
+    expect(rejected.approvals.requests).toHaveLength(6);
+  });
+});
+
+describe('AgentRunner user instructions', () => {
+  it('sends them in the system prompt and lists them in the context sent', async () => {
+    const t = setup([[text('ok')]]);
+    await t.run({ userInstructions: 'Answer in Italian.' });
+    expect(t.provider.requests[0]!.messages[0]!.content).toContain('# User instructions (from Sovran settings)\nAnswer in Italian.');
+    const context = t.events.find((e): e is Extract<AgentEvent, { type: 'context' }> => e.type === 'context')!;
+    expect(context.sources?.[0]).toMatchObject({ origin: 'user-instructions', external: true });
+  });
+});

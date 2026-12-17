@@ -52,7 +52,8 @@ import { ProviderError, errorFromException } from '../core/providers/errors';
 import { OpenAICompatibleProvider } from '../core/providers/openaiCompatible';
 import { parseModelReference, resolveInfillModel, selectActModel } from '../core/providers/modelSelection';
 import { normalizeApiKey, probeConnection } from '../core/providers/connection';
-import type { ModelInfo, ServerLimits } from '../core/providers/limits';
+import { effectiveLimits, type ModelInfo, type ServerLimits } from '../core/providers/limits';
+import { attachmentLimits, knownContextWindow, scaleAgentSettings } from '../core/context/scaling';
 import type { ModelConfig, ProviderConfig } from '../core/providers/types';
 import {
   PathError,
@@ -138,12 +139,11 @@ import {
   type HostSettings,
 } from './config';
 import { ConfigFileBusyError, type ConfigFileHost } from './configFileHost';
+import { exportChat } from './exportChat';
 import type { McpHost } from './mcpHost';
 import type { HostLogger, ProviderSecrets, SovranStatusBar } from './services';
 
-const MAX_ATTACHMENT_CHARS = 50_000;
-const MAX_EDITOR_FILE_CHARS = 12_000;
-/** Larger files are refused rather than read into memory only to be truncated to MAX_ATTACHMENT_CHARS. */
+/** Larger files are refused rather than read into memory only to be truncated (see `attachmentLimits`). */
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 /** Converted documents kept for the send (and for files attached again), keyed by path and checked by size and mtime. */
 const DOCUMENT_CACHE_SIZE = 16;
@@ -1094,6 +1094,8 @@ export class SovranController implements vscode.Disposable {
 
   private async collectAttachments(surface: Surface): Promise<ContextAttachment[]> {
     const out: ContextAttachment[] = [];
+    // Models with a large window take more of each file; the request still fits everything to the budget.
+    const { maxEditorFileChars, maxAttachmentChars } = attachmentLimits(this.nextRunWindow());
     const ed = this.textEditor();
     if (surface.includeEditor && ed && ed.document.uri.scheme === 'file') {
       const rel = vscode.workspace.asRelativePath(
@@ -1114,8 +1116,8 @@ export class SovranController implements vscode.Disposable {
             path: rel,
             startLine: sel.start.line + 1,
             endLine: sel.end.line + 1,
-            content: text.slice(0, MAX_ATTACHMENT_CHARS),
-            truncated: text.length > MAX_ATTACHMENT_CHARS || undefined,
+            content: text.slice(0, maxAttachmentChars),
+            truncated: text.length > maxAttachmentChars || undefined,
           });
         } else {
           const text = ed.document.getText();
@@ -1123,8 +1125,8 @@ export class SovranController implements vscode.Disposable {
             kind: 'file',
             origin: 'editor',
             path: rel,
-            content: text.slice(0, MAX_EDITOR_FILE_CHARS),
-            truncated: text.length > MAX_EDITOR_FILE_CHARS || undefined,
+            content: text.slice(0, maxEditorFileChars),
+            truncated: text.length > maxEditorFileChars || undefined,
           });
         }
       }
@@ -1158,8 +1160,8 @@ export class SovranController implements vscode.Disposable {
           out.push({
             kind: 'file',
             path: a.path,
-            content: markdown.slice(0, MAX_ATTACHMENT_CHARS),
-            truncated: truncated || markdown.length > MAX_ATTACHMENT_CHARS || undefined,
+            content: markdown.slice(0, maxAttachmentChars),
+            truncated: truncated || markdown.length > maxAttachmentChars || undefined,
             format,
             ...(detail ? { detail } : {}),
             ...(a.external ? { external: true } : {}),
@@ -1175,8 +1177,8 @@ export class SovranController implements vscode.Disposable {
         out.push({
           kind: 'file',
           path: a.path,
-          content: text.slice(0, MAX_ATTACHMENT_CHARS),
-          truncated: text.length > MAX_ATTACHMENT_CHARS || undefined,
+          content: text.slice(0, maxAttachmentChars),
+          truncated: text.length > maxAttachmentChars || undefined,
           ...(a.external ? { external: true } : {}),
         });
       } catch (e) {
@@ -1310,7 +1312,7 @@ export class SovranController implements vscode.Disposable {
           absolute,
           stat,
           async () => new Uint8Array(await fs.readFile(absolute)),
-          MAX_ATTACHMENT_CHARS,
+          attachmentLimits(this.nextRunWindow()).maxAttachmentChars,
         ),
     );
   }
@@ -2562,6 +2564,7 @@ export class SovranController implements vscode.Disposable {
     if (command?.kind === 'action') {
       if (command.name === 'compact') return this.compactNow(surface);
       if (command.name === 'new') return this.newSession(surface);
+      if (command.name === 'export') return this.exportChat(surface);
     }
     const user: UserMessage = {
       role: 'user',
@@ -2580,16 +2583,42 @@ export class SovranController implements vscode.Disposable {
   }
 
   private resolveModel(session: Session): { provider: ProviderConfig; model: ModelConfig } | undefined {
+    const resolved = this.nextRunModel();
+    if (!resolved) {
+      this.notice('error', 'Add a model provider before chatting.', this.surfaceFor(session.id));
+      void this.setView(this.sidebar, 'providers');
+    }
+    return resolved;
+  }
+
+  /** The provider and model the next request uses, with the limits the server reported; undefined when none is set. */
+  private nextRunModel(): { provider: ProviderConfig; model: ModelConfig } | undefined {
     const sel = this.effectiveModel();
     const provider = sel && this.providers.find((p) => p.id === sel.providerId);
     const model = sel && provider?.models?.find((m) => m.id === sel.modelId);
-    if (!provider || !model) {
-      this.notice('error', 'Add a model provider before chatting.', this.surfaceFor(session.id));
-      void this.setView(this.sidebar, 'providers');
-      return undefined;
-    }
+    if (!provider || !model) return undefined;
     // A copy: the limits the server reported are used for this run and never written back to settings or the file.
     return { provider, model: { ...model, serverLimits: this.serverLimits(provider.id, model.id) } };
+  }
+
+  /** The known context window of the model the next request uses (see `knownWindow`). */
+  private nextRunWindow(): number | undefined {
+    const next = this.nextRunModel();
+    return next && this.knownWindow(next.model);
+  }
+
+  /**
+   * The model's context window when Sovran knows it (the user's value or the one the server reported), for the limits
+   * that scale with it. Undefined for a model Sovran knows nothing about: it keeps the limits for small models.
+   */
+  private knownWindow(model: ModelConfig): number | undefined {
+    const { defaultContextWindow, defaultMaxOutputTokens } = this.settings.agent;
+    return knownContextWindow(
+      effectiveLimits(model, model.serverLimits, {
+        contextWindow: defaultContextWindow,
+        maxOutputTokens: defaultMaxOutputTokens,
+      }),
+    );
   }
 
   /** A runner for one chat: its approval requests carry the chat, so they reach the surface that shows it. */
@@ -2610,12 +2639,16 @@ export class SovranController implements vscode.Disposable {
     });
   }
 
-  private beginRun(session: Session, activity: RunView['activity']): ActiveRun {
+  private beginRun(
+    session: Session,
+    activity: RunView['activity'],
+    maxIterations = this.settings.agent.maxIterations,
+  ): ActiveRun {
     const abort = new AbortController();
     const view: RunView = {
       sessionId: session.id,
       iteration: 0,
-      maxIterations: this.settings.agent.maxIterations,
+      maxIterations,
       startedAt: Date.now(),
       activity,
     };
@@ -2673,7 +2706,9 @@ export class SovranController implements vscode.Disposable {
     void this.persist(session);
 
     const mode: AgentMode = vscode.workspace.isTrusted ? this.mode : 'plan';
-    const run = this.beginRun(session, { phase: 'thinking', label: 'Thinking' });
+    // Limits the user left unset scale with the model's window, for this run only.
+    const settings = scaleAgentSettings(this.settings.agent, this.knownWindow(model));
+    const run = this.beginRun(session, { phase: 'thinking', label: 'Thinking' }, settings.maxIterations);
     let secrets: readonly (string | undefined)[] = [];
     // Every write in this run goes through the recorder, so the run can be undone as a unit.
     // The checkpoint is saved as files change, not only when the run ends: after a crash or a window closed
@@ -2722,10 +2757,11 @@ export class SovranController implements vscode.Disposable {
         providerId: provider.id,
         model,
         mode,
-        settings: this.settings.agent,
+        settings,
         grants: this.grantsFor(session.id),
         signal: run.abort.signal,
         emit: (e) => this.onAgentEvent(session, e),
+        userInstructions: this.settings.customInstructions,
         projectInstructions: instructions?.content,
         projectInstructionsSource: instructions?.content.trim() ? {
           path: instructions.path, origin: 'instructions', startLine: 1,
@@ -3003,6 +3039,22 @@ export class SovranController implements vscode.Disposable {
   }
 
   /** Summarizes the older messages of `surface`'s chat (the last chat used, from the command). */
+  /** Saves the chat shown on `surface` as Markdown, masking every key Sovran holds and credential-like text. */
+  async exportChat(surface: Surface = this.target()) {
+    const session = surface.session;
+    if (!session.messages.length) return this.notice('info', 'There is nothing to export in this chat yet.', surface);
+    try {
+      const secrets = [
+        ...(await Promise.all(this.providers.map((p) => this.deps.secrets.get(p.id)))),
+        ...(this.deps.mcp?.secrets() ?? []),
+      ];
+      const file = await exportChat(session, secrets);
+      if (file) this.notice('info', `Exported the chat to ${vscode.workspace.asRelativePath(file)}.`, surface);
+    } catch (e) {
+      this.notice('error', `Could not export the chat: ${e instanceof Error ? e.message : String(e)}`, surface);
+    }
+  }
+
   async compactNow(surface: Surface = this.target()) {
     const session = surface.session;
     if (this.runs.has(session.id))

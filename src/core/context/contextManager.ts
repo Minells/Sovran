@@ -18,21 +18,56 @@ export const DOCUMENT_NOTE = 'Text extracted from the file by Sovran. Images, ch
 
 /** Conservative estimate: code tokenizes densely, so ~3.5 chars/token rather than the usual 4. */
 export const CHARS_PER_TOKEN = 3.5;
-export const estimateTokens = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
+export function estimateTokens(text: string, charsPerToken = CHARS_PER_TOKEN): number {
+  return Math.ceil(text.length / charsPerToken);
+}
+
+/** Bounds of a calibrated characters-per-token ratio: no tokenizer in use is denser or sparser than this. */
+export const MIN_CHARS_PER_TOKEN = 2.5;
+export const MAX_CHARS_PER_TOKEN = 5;
+/** Smaller prompts are mostly chat-template overhead, which says little about the tokenizer. */
+const MIN_CALIBRATION_TOKENS = 1000;
+
+/**
+ * Moves the characters-per-token ratio towards what the server counted. `estimated` is the estimate of a request made
+ * with `current`, `actual` the prompt tokens the server reported for it. The new ratio is an exponential moving
+ * average (30% of the new observation), within MIN_CHARS_PER_TOKEN and MAX_CHARS_PER_TOKEN. Without a usable report
+ * the ratio stays as it is.
+ */
+export function calibrateCharsPerToken(current: number, estimated: number, actual: number | undefined): number {
+  if (!actual || actual <= 0 || estimated < MIN_CALIBRATION_TOKENS) return current;
+  const observed = current * (estimated / actual);
+  const next = current * 0.7 + observed * 0.3;
+  return Math.min(MAX_CHARS_PER_TOKEN, Math.max(MIN_CHARS_PER_TOKEN, next));
+}
+
+/**
+ * The ratio to use after the server refused a request as too long for the model's window. The request was estimated at
+ * `estimated` tokens and is in fact longer than `budgetTokens` (the window less the reply), so the ratio was at least
+ * budgetTokens / estimated times too high. The new ratio takes that out, and 10% more since the request may have been
+ * well over. It is always at least 10% below `current`, and never below MIN_CHARS_PER_TOKEN.
+ */
+export function overflowCharsPerToken(current: number, estimated: number, budgetTokens: number): number {
+  const bound = estimated > 0 && budgetTokens > 0 ? current * Math.min(1, estimated / budgetTokens) : current;
+  return Math.max(MIN_CHARS_PER_TOKEN, bound * 0.9);
+}
 
 /** Token estimates of the image parts built for a request (the parts themselves only carry a data URL). */
 const imageTokens = new WeakMap<WireContentPart, number>();
 
-function contentTokens(content: string | WireContentPart[] | null): number {
+function contentTokens(content: string | WireContentPart[] | null, charsPerToken = CHARS_PER_TOKEN): number {
   if (content === null) return 0;
-  if (typeof content === 'string') return estimateTokens(content);
-  return content.reduce((n, p) => n + (p.type === 'text' ? estimateTokens(p.text) : (imageTokens.get(p) ?? 1600)), 0);
+  if (typeof content === 'string') return estimateTokens(content, charsPerToken);
+  return content.reduce(
+    (n, p) => n + (p.type === 'text' ? estimateTokens(p.text, charsPerToken) : (imageTokens.get(p) ?? 1600)),
+    0,
+  );
 }
 
-export function wireTokens(m: WireMessage): number {
-  let n = 4 + contentTokens(m.content);
+export function wireTokens(m: WireMessage, charsPerToken = CHARS_PER_TOKEN): number {
+  let n = 4 + contentTokens(m.content, charsPerToken);
   if (m.role === 'assistant' && m.tool_calls) {
-    for (const c of m.tool_calls) n += 8 + estimateTokens(c.function.name + c.function.arguments);
+    for (const c of m.tool_calls) n += 8 + estimateTokens(c.function.name + c.function.arguments, charsPerToken);
   }
   return n;
 }
@@ -109,6 +144,8 @@ export interface BuildContextOptions {
   vision?: boolean;
   targeted?: { messageId: string; attachments: readonly ContextAttachment[] };
   secrets?: readonly (string | undefined)[];
+  /** Characters per token for the estimates, when calibrated from what the server counted (default CHARS_PER_TOKEN). */
+  charsPerToken?: number;
 }
 
 export interface BuildContextResult {
@@ -125,6 +162,7 @@ const ELIDED = '[Earlier tool output removed to fit the context window. Re-run t
 
 function fitAttachments(o: BuildContextOptions, fixed: number): Map<string, ContextAttachment[]> {
   const output = new Map<string, ContextAttachment[]>();
+  const cpt = o.charsPerToken ?? CHARS_PER_TOKEN;
   const recentUser = o.messages.findLastIndex((message) => message.role === 'user');
   const recentReads = o.messages.slice(recentUser + 1).flatMap((message) =>
     message.role === 'tool' && message.content.length <= Math.min(2000, o.maxToolResultChars)
@@ -155,22 +193,22 @@ function fitAttachments(o: BuildContextOptions, fixed: number): Map<string, Cont
         (a.startLine <= endLine! && a.endLine! >= startLine)
       ))) continue;
       const attachment = { ...candidate, content, startLine, endLine, origin: candidate.origin ?? 'attachment' as const };
-      const overhead = estimateTokens(renderAttachments([{ ...attachment, content: '' }])) + 8;
-      const room = Math.floor((remaining - overhead) * CHARS_PER_TOKEN);
+      const overhead = estimateTokens(renderAttachments([{ ...attachment, content: '' }]), cpt) + 8;
+      const room = Math.floor((remaining - overhead) * cpt);
       if (room <= 0) continue;
       if (content.length > room) {
         attachment.content = content.slice(0, room);
         attachment.endLine = startLine === undefined ? undefined : startLine + attachment.content.split(/\r?\n/).length - 1;
         attachment.truncated = true;
       }
-      while (estimateTokens(renderAttachments([attachment])) > remaining && attachment.content.length > 0) {
+      while (estimateTokens(renderAttachments([attachment]), cpt) > remaining && attachment.content.length > 0) {
         attachment.content = attachment.content.slice(0, Math.floor(attachment.content.length * 0.8));
         attachment.endLine = startLine === undefined ? undefined : startLine + attachment.content.split(/\r?\n/).length - 1;
         attachment.truncated = true;
       }
       if (!attachment.content && content) continue;
       selected.push(attachment);
-      remaining -= estimateTokens(renderAttachments([attachment]));
+      remaining -= estimateTokens(renderAttachments([attachment]), cpt);
     }
     output.set(message.id, selected);
   }
@@ -263,7 +301,6 @@ function toWire(
   return turns;
 }
 
-const sum = (msgs: WireMessage[]) => msgs.reduce((n, m) => n + wireTokens(m), 0);
 
 /**
  * Builds the request messages within a token budget:
@@ -275,7 +312,9 @@ export function buildContext(o: BuildContextOptions): BuildContextResult {
     role: 'system',
     content: o.summary ? `${o.systemPrompt}\n\n# Summary of the earlier conversation\n${o.summary}` : o.systemPrompt,
   };
-  const fixed = wireTokens(system) + o.toolSchemaTokens;
+  const cpt = o.charsPerToken ?? CHARS_PER_TOKEN;
+  const sum = (msgs: WireMessage[]) => msgs.reduce((n, m) => n + wireTokens(m, cpt), 0);
+  const fixed = wireTokens(system, cpt) + o.toolSchemaTokens;
   const sourceByMessage = new Map<WireMessage, ContextSource[]>();
   const toolWires = new Set<WireMessage>();
   const turns = toWire(o.messages, o.toolMode, o.maxToolResultChars, o, fitAttachments(o, fixed), sourceByMessage, toolWires);

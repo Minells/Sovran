@@ -278,6 +278,40 @@ describe('attachPath', () => {
   });
 });
 
+describe('attachment limits', () => {
+  /** Makes the next request use a model with this window, as the chosen model in Settings would. */
+  const useModel = (model: { id: string; contextWindow?: number }) => {
+    const c = controller as unknown as {
+      providers: unknown[];
+      selected: unknown;
+      deps: { capabilities: { get(): undefined } };
+    };
+    c.providers = [{ id: 'p', name: 'P', baseUrl: 'http://localhost:1', models: [model] }];
+    c.selected = { providerId: 'p', modelId: model.id };
+    c.deps.capabilities = { get: () => undefined };
+  };
+
+  it('keeps 50 000 characters per file for small or unknown windows', async () => {
+    await write('big.txt', 'x'.repeat(120_000));
+    await controller.handle({ type: 'attachPath', path: 'big.txt' });
+    expect(await collect()).toMatchObject([{ path: 'big.txt', truncated: true }]);
+    expect((await collect())[0]!.content).toHaveLength(50_000);
+    useModel({ id: 'm', contextWindow: 16_384 });
+    expect((await collect())[0]!.content).toHaveLength(50_000);
+    useModel({ id: 'm' });
+    expect((await collect())[0]!.content).toHaveLength(50_000);
+  });
+
+  it('sends more of each file to a model with a large window', async () => {
+    await write('big.txt', 'x'.repeat(120_000));
+    useModel({ id: 'm', contextWindow: 128_000 });
+    await controller.handle({ type: 'attachPath', path: 'big.txt' });
+    const [file] = await collect();
+    expect(file!.content).toHaveLength(120_000);
+    expect(file!.truncated).toBeUndefined();
+  });
+});
+
 describe('uploadFiles', () => {
   it('attaches files picked outside the workspace as external, and workspace files as usual', async () => {
     h.dialog = [path.join(outside, 'notes.md'), path.join(h.root, 'src/b.ts'), path.join(outside, 'blob.bin')];

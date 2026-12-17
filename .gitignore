@@ -4,4 +4,5 @@ out/
 coverage/
 .vscode-test/
 *.vsix
+.artifacts/
 .DS_Store

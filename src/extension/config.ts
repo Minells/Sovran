@@ -2,8 +2,10 @@ import * as vscode from 'vscode';
 import { z } from 'zod';
 import type { AgentSettings } from '../core/agent/agentRunner';
 import { mergeMcpEntries, parseMcpServers, type McpServerConfig } from '../core/mcp/config';
+import { ALWAYS_ASK_LIMITS, type AlwaysAskCommand } from '../core/permissions/commands';
 import type { ApprovalMode } from '../core/permissions/policy';
 import type { Logger } from '../core/ports';
+import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../core/providers/limits';
 import type { ProviderConfig } from '../core/providers/types';
 import type { NativeToolSetting, SettingKey, SettingUpdate, SettingsView } from '../shared/protocol';
@@ -22,6 +24,18 @@ function userSetting<T>(key: string, fallback: T): T {
 function setting<T>(key: string, fallback: T): T {
   return vscode.workspace.getConfiguration(SECTION).get<T>(key, fallback);
 }
+
+/** Whether the user set `key` in any scope, even to its default value (a workspace may override these keys). */
+function isSet(key: string): boolean {
+  const i = vscode.workspace.getConfiguration(SECTION).inspect(key);
+  return i?.globalValue !== undefined || i?.workspaceValue !== undefined || i?.workspaceFolderValue !== undefined;
+}
+
+/**
+ * Keys whose default scales with the model's context window. A value written from the Settings view is kept even when
+ * it equals the static default: the user chose it, so it must not start scaling again.
+ */
+const ADAPTIVE_KEYS: readonly SettingKey[] = ['agent.maxIterations', 'context.maxToolResultChars'];
 
 const modelSchema = z.object({
   id: z.string().min(1),
@@ -144,6 +158,8 @@ export interface HostSettings {
   agent: AgentSettings;
   includeActiveEditor: boolean;
   projectInstructions: boolean;
+  /** The user's instructions for every chat, at most CUSTOM_INSTRUCTIONS_MAX characters. */
+  customInstructions: string;
   persistSessions: boolean;
   openDiffOnProposal: boolean;
   mirrorToTerminal: boolean;
@@ -168,11 +184,38 @@ function readToolNames(key: string): string[] {
     : [];
 }
 
+/** Like AGENTS.md: instructions sent with every request stay short. */
+const CUSTOM_INSTRUCTIONS_MAX = 8000;
+
+function readCustomInstructions(): string {
+  const raw = userSetting<unknown>('agent.customInstructions', '');
+  return typeof raw === 'string' ? raw.trim().slice(0, CUSTOM_INSTRUCTIONS_MAX) : '';
+}
+
+/** Malformed entries are skipped; the user scope only, so a workspace can neither add nor remove guardrails. */
+function readAlwaysAskCommands(): AlwaysAskCommand[] {
+  const raw = userSetting<unknown>('approvals.alwaysAskCommands', []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .flatMap((entry: unknown) => {
+      if (!entry || typeof entry !== 'object') return [];
+      const { command, reason } = entry as { command?: unknown; reason?: unknown };
+      if (typeof command !== 'string') return [];
+      const words = command.trim().replace(/\s+/g, ' ');
+      if (!words || words.length > ALWAYS_ASK_LIMITS.commandChars) return [];
+      return [{
+        command: words,
+        ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim().slice(0, ALWAYS_ASK_LIMITS.reasonChars) } : {}),
+      }];
+    })
+    .slice(0, ALWAYS_ASK_LIMITS.entries);
+}
+
 export function readSettings(): HostSettings {
   const protectedPaths = userSetting<string[]>('security.protectedPaths', []).filter((p) => typeof p === 'string');
   return {
     agent: {
-      maxIterations: Math.min(200, Math.max(1, setting('agent.maxIterations', 25))),
+      maxIterations: Math.min(200, Math.max(1, setting('agent.maxIterations', DEFAULT_MAX_ITERATIONS))),
       policy: {
         approvalMode: readDefaultApprovalMode(),
         disabledTools: readToolNames('tools.disabled'),
@@ -180,19 +223,30 @@ export function readSettings(): HostSettings {
         allowedCommands: userSetting<string[]>('approvals.allowedCommands', []).filter(
           (c) => typeof c === 'string',
         ),
+        alwaysAskCommands: readAlwaysAskCommands(),
         protectedPaths,
       },
       tools: {
         terminalTimeoutMs: Math.max(5, userSetting('terminal.timeoutSeconds', 120)) * 1000,
-        maxToolResultChars: Math.min(200_000, Math.max(2000, setting('context.maxToolResultChars', 20_000))),
+        maxToolResultChars: Math.min(
+          200_000,
+          Math.max(2000, setting('context.maxToolResultChars', DEFAULT_MAX_TOOL_RESULT_CHARS)),
+        ),
         protectedPaths,
       },
       defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
       defaultMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
       toolLoading: userSetting<string>('tools.loading', 'auto') === 'all' ? 'all' : 'auto',
+      adaptive: {
+        maxIterations: !isSet('agent.maxIterations'),
+        maxToolResultChars: !isSet('context.maxToolResultChars'),
+      },
     },
     includeActiveEditor: setting('context.includeActiveEditor', true),
     projectInstructions: setting('context.projectInstructions', true),
+    // User scope only: a cloned repository must not add instructions through `.vscode/settings.json` (AGENTS.md is
+    // the project's channel, and it is shown as such).
+    customInstructions: readCustomInstructions(),
     persistSessions: setting('sessions.persist', true),
     openDiffOnProposal: setting('diff.openOnProposal', true),
     // Command visibility is a safety property: a workspace must not be able to hide the terminal mirror.
@@ -259,7 +313,9 @@ export async function writeSetting(update: SettingUpdate): Promise<void> {
 
 async function writeUserSetting(update: SettingUpdate): Promise<void> {
   const config = vscode.workspace.getConfiguration(SECTION);
-  const isDefault = JSON.stringify(config.inspect(update.key)?.defaultValue) === JSON.stringify(update.value);
+  const isDefault =
+    !ADAPTIVE_KEYS.includes(update.key) &&
+    JSON.stringify(config.inspect(update.key)?.defaultValue) === JSON.stringify(update.value);
   await config.update(update.key, isDefault ? undefined : update.value, vscode.ConfigurationTarget.Global);
   // The new key supersedes the legacy one; clear it so the two can never disagree.
   if (update.key === 'approvals.mode' && config.inspect('approvals.fileEdits')?.globalValue !== undefined) {

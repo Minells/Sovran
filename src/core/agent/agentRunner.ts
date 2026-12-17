@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { planCompaction, renderForSummary, summarize } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
-import { buildContext, CHARS_PER_TOKEN, estimateTokens } from '../context/contextManager';
+import {
+  buildContext,
+  calibrateCharsPerToken,
+  CHARS_PER_TOKEN,
+  estimateTokens,
+  overflowCharsPerToken,
+} from '../context/contextManager';
+import { knownContextWindow, resultBudgetShare, targetedContextLimits } from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
 import { commandPathRisks } from '../permissions/commands';
 import { decide, type AgentMode, type PolicySettings, type SessionGrants } from '../permissions/policy';
@@ -53,8 +60,7 @@ import { buildSystemPrompt } from './systemPrompt';
 import type { WebFetchPort } from '../web/types';
 import { TaggedStreamParser } from './taggedStream';
 
-/** Share of the input budget a single tool result may take: small windows get shorter results and smaller pages. */
-const RESULT_BUDGET_SHARE = 0.15;
+/** The shortest limit a tool result gets, however small the window (see `toolSettings`). */
 const MIN_RESULT_CHARS = 2000;
 
 const defaultsOf = (s: Pick<AgentSettings, 'defaultContextWindow' | 'defaultMaxOutputTokens'>) => ({
@@ -70,6 +76,8 @@ export interface AgentSettings {
   defaultMaxOutputTokens: number;
   /** `auto` offers the core tools and loads the others on demand; missing means `all`, every tool each request. */
   toolLoading?: ToolLoadingMode;
+  /** Limits the user left unset: they scale with the model's context window (see `scaleAgentSettings`). */
+  adaptive?: { maxIterations?: boolean; maxToolResultChars?: boolean };
 }
 
 export interface AgentDeps {
@@ -98,6 +106,8 @@ export interface RunOptions {
   grants: SessionGrants;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
+  /** The user's instructions from Sovran's settings, sent in the system prompt of every request. */
+  userInstructions?: string;
   projectInstructions?: string;
   projectInstructionsSource?: ContextSource;
   /** Secrets to scrub from any error text (e.g. the provider API key). */
@@ -126,13 +136,58 @@ export type CompactOptions = Pick<
 
 type ToolResultFactory = (status: ToolStatus, content: string, extra?: Partial<ToolMessage>) => ToolMessage;
 
+/** What a run keeps across its steps: the recoveries already used and the failures the loop guard counts. */
+interface RunState {
+  /** Native tool calling was refused, and the model switched to prompted tools. */
+  downgraded: boolean;
+  /** The server refused images: the rest of the run sends their names. */
+  visionRefused: boolean;
+  /** A request was sent again after the server found it too long for the window. */
+  overflowRetried: boolean;
+  /** Automatic compaction already ran. */
+  compacted: boolean;
+  /** Retries of the current step after a busy server. */
+  retries: number;
+  /** Failed calls by name and canonical arguments. */
+  failures: Map<string, number>;
+  /** Calls in a row that never ran, by tool name. */
+  refusals: Map<string, number>;
+}
+
+/** The step a provider error ended. */
+interface FailedStep {
+  assistant: AssistantMessage;
+  toolMode: ResolvedToolMode;
+  vision: boolean;
+  /** The request sent, as estimated, and the budget it was fitted to; undefined when none was built. */
+  sent?: { estimatedTokens: number; budgetTokens: number };
+}
+
+/** A provider error the run recovers from: the step is sent again after the notice (and the wait, when there is one). */
+interface Recovery {
+  notice: string;
+  waitMs?: number;
+}
+
 interface TurnResult {
   text: string;
   reasoning: string;
   calls: ToolCall[];
+  /** The prompt tokens the server counted for this request, when it reported usage. */
+  promptTokens?: number;
 }
 
+/** The name of a prompted tool call that could not be parsed; its arguments carry the parse error. */
+const INVALID_CALL = '__invalid__';
 const LOOP_GUARD_LIMIT = 3;
+/**
+ * Calls to one tool in a row that never ran (malformed, unknown, or refused by the policy) before the run stops: a
+ * model that varies its arguments slightly escapes LOOP_GUARD_LIMIT. Results of calls that ran, such as a failing
+ * command, and the user's rejections never count.
+ */
+const REFUSAL_GUARD_LIMIT = 5;
+/** Read-only calls of one reply that run at the same time (searches spawn processes; keep the machine responsive). */
+const MAX_PARALLEL_READS = 4;
 
 /** A busy or restarting server (rate limit, gateway errors) is asked again after these waits, then reported. */
 const RETRY_DELAYS_MS = [1000, 3000];
@@ -154,6 +209,28 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Runs `fn` on every item, at most `limit` at a time, and settles all of them (in the order of `items`). */
+async function settleLimited<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const settled: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      try {
+        settled[index] = { status: 'fulfilled', value: await fn(items[index]!) };
+      } catch (reason) {
+        settled[index] = { status: 'rejected', reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return settled;
+}
+
 /**
  * The agent loop: context → model → tool calls → validation → policy → approval → execution → repeat.
  * Pure orchestration over ports; owns no I/O of its own.
@@ -161,6 +238,14 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export class AgentRunner {
   private readonly newId: () => string;
   private readonly now: () => number;
+  /**
+   * Characters per token for the context estimates of the current run. It starts at CHARS_PER_TOKEN and moves towards
+   * what the server counts, when it reports usage; it is never kept between runs. Tool loading decisions keep the
+   * fixed ratio, so the units offered do not change in the middle of a run.
+   */
+  private charsPerToken = CHARS_PER_TOKEN;
+  /** Results of calls that never ran: malformed, unknown, or refused before dispatch (see REFUSAL_GUARD_LIMIT). */
+  private readonly refused = new WeakSet<ToolMessage>();
 
   constructor(private readonly deps: AgentDeps) {
     this.newId = deps.newId ?? (() => randomUUID());
@@ -168,13 +253,18 @@ export class AgentRunner {
   }
 
   async run(o: RunOptions): Promise<RunOutcome> {
+    this.charsPerToken = CHARS_PER_TOKEN;
     const key = capabilityKey(o.providerId, o.model.id);
-    const failures = new Map<string, number>();
-    let downgraded = false;
-    let visionRefused = false;
-    let compactedThisRun = false;
+    const state: RunState = {
+      downgraded: false,
+      visionRefused: false,
+      overflowRetried: false,
+      compacted: false,
+      retries: 0,
+      failures: new Map(),
+      refusals: new Map(),
+    };
     let iteration = 0;
-    let retries = 0;
 
     const latest = [...o.session.messages].reverse().find((m) => m.role === 'user');
     if (
@@ -214,6 +304,7 @@ export class AgentRunner {
       excluded: target.excluded,
       allowed,
       secrets: o.secrets,
+      ...targetedContextLimits(this.inputBudget(o).knownWindow),
       tool: {
         workspace: this.deps.workspace,
         process: this.deps.process,
@@ -222,13 +313,32 @@ export class AgentRunner {
       },
     }).catch(() => []) : Promise.resolve([]);
     let selected = await collect(failed?.error);
+    /** The targeted context of the next request: selected again after a newer command failed, each file checked again. */
+    const targetedFor = async () => {
+      const failure = lastFailure();
+      if (failure !== failed) {
+        failed = failure;
+        selected = await collect(failed?.error);
+      }
+      const checked: ContextAttachment[] = [];
+      if (target && allowed('read_file') && this.deps.workspace.isTrusted()) {
+        const policy = o.policy?.() ?? o.settings.policy;
+        for (const attachment of selected) {
+          if (o.signal.aborted || !allowed('read_file')) break;
+          if (await automaticFile(attachment.path, this.deps.workspace, policy.protectedPaths, target.excluded)) {
+            checked.push(attachment);
+          }
+        }
+      }
+      return latest && checked.length ? { messageId: latest.id, attachments: checked } : undefined;
+    };
 
     while (iteration < o.settings.maxIterations) {
       if (o.signal.aborted) return { reason: 'cancelled' };
       iteration++;
       const toolMode = resolveToolMode(o.model.toolMode, this.deps.capabilities.get(key));
       // A refusal in this run counts at once, whether or not the capability store kept it.
-      const vision = !visionRefused && resolveVision(o.model.vision, this.deps.capabilities.get(key));
+      const vision = !state.visionRefused && resolveVision(o.model.vision, this.deps.capabilities.get(key));
       o.emit({ type: 'iteration', iteration, maxIterations: o.settings.maxIterations });
 
       const assistant: AssistantMessage = {
@@ -241,139 +351,31 @@ export class AgentRunner {
       };
 
       let turn: TurnResult;
-      let offered: ReadonlyMap<string, AnyTool>;
-      let loadable: readonly LoadableUnit[];
+      let built: Awaited<ReturnType<AgentRunner['prepareRequest']>>;
       try {
-        const failure = lastFailure();
-        if (failure !== failed) {
-          failed = failure;
-          selected = await collect(failed?.error);
-        }
-        const checked: ContextAttachment[] = [];
-        if (target && allowed('read_file') && this.deps.workspace.isTrusted()) {
-          const policy = o.policy?.() ?? o.settings.policy;
-          for (const attachment of selected) {
-            if (o.signal.aborted || !allowed('read_file')) break;
-            if (await automaticFile(attachment.path, this.deps.workspace, policy.protectedPaths, target.excluded)) {
-              checked.push(attachment);
-            }
-          }
-        }
-        const targeted = latest && checked.length ? { messageId: latest.id, attachments: checked } : undefined;
-        let built = this.buildRequest(o, toolMode, vision, targeted);
-        if (built.droppedTurns > 0 && o.autoCompact && !compactedThisRun) {
-          compactedThisRun = true;
-          if (await this.compact(o)) {
-            // The prompt changed from the start: a good moment to drop tools the conversation no longer uses.
-            this.prepareToolUnits(o);
-            built = this.buildRequest(o, toolMode, vision, targeted);
-          }
-          if (o.signal.aborted) return { reason: 'cancelled' };
-        }
-        if (built.droppedTurns > 0) {
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `Context window is full: ${built.droppedTurns} earlier exchange(s) are no longer sent to the model.`,
-          });
-        }
-        o.emit({
-          type: 'context',
-          estimatedTokens: built.estimatedTokens,
-          budgetTokens: built.budgetTokens,
-          contextWindow: built.contextWindow,
-          breakdown: built.breakdown,
-          sources: [...(o.projectInstructionsSource ? [o.projectInstructionsSource] : []), ...built.sources],
-        });
-        const request = built.request;
-        offered = built.offered;
-        loadable = built.loadable;
+        built = await this.prepareRequest(o, state, toolMode, vision, await targetedFor());
+        if (!built) return { reason: 'cancelled' };
         o.session.messages.push(assistant);
         o.emit({ type: 'message_started', message: { ...assistant } });
-        turn = await this.streamTurn(assistant, request, toolMode, o);
+        turn = await this.streamTurn(assistant, built.request, toolMode, o);
       } catch (e) {
         const err =
           e instanceof ProviderError ? e : errorFromException(e, { url: o.providerId, secrets: o.secrets });
-        // Like tools: an unconfigured model that refuses images is remembered as text-only, and the step is retried
-        // with each image's name in its place. A model configured with `vision: true` reports the error instead.
-        if (err.kind === 'vision_unsupported' && vision && o.model.vision === undefined && !visionRefused) {
-          visionRefused = true;
-          this.deps.capabilities.set(key, {
-            ...this.deps.capabilities.get(key),
-            vision: false,
-            updatedAt: this.now(),
-          });
-          this.removeMessage(o, assistant.id);
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `${o.model.name ?? o.model.id} does not accept images. Sovran sent their names instead and retried; it will not send images to this model again.`,
-          });
-          iteration--;
-          continue;
-        }
-        if (
-          err.kind === 'tools_unsupported' &&
-          toolMode === 'native' &&
-          (o.model.toolMode ?? 'auto') === 'auto' &&
-          !downgraded
-        ) {
-          downgraded = true;
-          // Merge: the same record also holds the limits the server reported.
-          this.deps.capabilities.set(key, {
-            ...this.deps.capabilities.get(key),
-            toolMode: 'prompted',
-            updatedAt: this.now(),
-          });
-          this.removeMessage(o, assistant.id);
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `${o.model.name ?? o.model.id} rejected native tool calling. Sovran switched this model to prompted tools and retried.`,
-          });
-          iteration--;
-          continue;
-        }
-        // Only when nothing of the reply arrived: a retry must not repeat text the user already saw.
-        const wait = err.retryAfterMs ?? RETRY_DELAYS_MS[retries];
-        if (
-          err.status !== undefined &&
-          RETRY_STATUS.has(err.status) &&
-          wait !== undefined &&
-          retries < RETRY_DELAYS_MS.length &&
-          wait <= MAX_RETRY_AFTER_MS &&
-          !assistant.content &&
-          !assistant.reasoning &&
-          !o.signal.aborted
-        ) {
-          retries++;
-          this.removeMessage(o, assistant.id);
-          o.emit({
-            type: 'notice',
-            level: 'info',
-            message: `${o.model.name ?? o.model.id} is busy (HTTP ${err.status}). Retrying in ${Math.ceil(wait / 1000)} s (attempt ${retries} of ${RETRY_DELAYS_MS.length}).`,
-          });
-          await (this.deps.sleep ?? sleep)(wait, o.signal);
-          iteration--;
-          continue;
-        }
-        assistant.streaming = undefined;
-        if (err.kind === 'cancelled' || o.signal.aborted) {
-          this.commitOrDrop(o, assistant);
-          return { reason: 'cancelled' };
-        }
-        const info: ErrorInfo = {
-          kind: err.kind,
-          message: redact(err.message, o.secrets ?? []),
-          hint: err.hint,
-        };
-        assistant.error = info;
-        this.deps.logger.warn(`Provider error (${err.kind}): ${info.message}`);
-        o.emit({ type: 'message_committed', message: { ...assistant } });
-        return { reason: 'error', error: info };
+        const recovery = this.recoveryFor(err, o, key, state, { assistant, toolMode, vision, sent: built });
+        if (!recovery) return this.failTurn(o, assistant, err);
+        // The step is sent again: what was started of it goes, and the iteration keeps its number.
+        this.removeMessage(o, assistant.id);
+        o.emit({ type: 'notice', level: 'info', message: recovery.notice });
+        if (recovery.waitMs !== undefined) await (this.deps.sleep ?? sleep)(recovery.waitMs, o.signal);
+        iteration--;
+        continue;
       }
 
-      retries = 0;
+      state.retries = 0;
+      // Images are estimated apart from text, so a request that carries any cannot calibrate the ratio.
+      if (!built.request.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))) {
+        this.charsPerToken = calibrateCharsPerToken(this.charsPerToken, built.estimatedTokens, turn.promptTokens);
+      }
       assistant.streaming = undefined;
       assistant.content = turn.text;
       if (turn.reasoning) assistant.reasoning = turn.reasoning;
@@ -386,16 +388,180 @@ export class AgentRunner {
       o.emit({ type: 'message_committed', message: { ...assistant } });
       if (turn.calls.length === 0) return { reason: 'completed' };
 
-      for (const [i, call] of turn.calls.entries()) {
-        if (o.signal.aborted) {
-          this.cancelRemaining(o, turn.calls.slice(i));
-          return { reason: 'cancelled' };
-        }
-        const result = await this.executeCall(call, o, offered, loadable);
+      const stopped = await this.runCalls(o, turn.calls, built.offered, built.loadable, state);
+      if (stopped) return stopped;
+    }
+
+    o.emit({
+      type: 'notice',
+      level: 'warning',
+      message: `Reached the limit of ${o.settings.maxIterations} steps. Send "continue" to keep going, or raise sovran.agent.maxIterations.`,
+    });
+    return { reason: 'max_iterations' };
+  }
+
+  /**
+   * Builds the next request, compacting the conversation first (once per run, when automatic compaction is on) if it
+   * no longer fits, and reports the context it fills. Undefined when the run was cancelled meanwhile.
+   */
+  private async prepareRequest(
+    o: RunOptions,
+    state: RunState,
+    toolMode: ResolvedToolMode,
+    vision: boolean,
+    targeted: { messageId: string; attachments: readonly ContextAttachment[] } | undefined,
+  ) {
+    let built = this.buildRequest(o, toolMode, vision, targeted);
+    if (built.droppedTurns > 0 && o.autoCompact && !state.compacted) {
+      state.compacted = true;
+      if (await this.compact(o)) {
+        // The prompt changed from the start: a good moment to drop tools the conversation no longer uses.
+        this.prepareToolUnits(o);
+        built = this.buildRequest(o, toolMode, vision, targeted);
+      }
+      if (o.signal.aborted) return undefined;
+    }
+    if (built.droppedTurns > 0) {
+      o.emit({
+        type: 'notice',
+        level: 'info',
+        message: `Context window is full: ${built.droppedTurns} earlier exchange(s) are no longer sent to the model.`,
+      });
+    }
+    o.emit({
+      type: 'context',
+      estimatedTokens: built.estimatedTokens,
+      budgetTokens: built.budgetTokens,
+      contextWindow: built.contextWindow,
+      breakdown: built.breakdown,
+      sources: [
+        ...(o.userInstructions?.trim()
+          ? [{ path: 'sovran.agent.customInstructions', origin: 'user-instructions' as const, external: true }]
+          : []),
+        ...(o.projectInstructionsSource ? [o.projectInstructionsSource] : []),
+        ...built.sources,
+      ],
+    });
+    return built;
+  }
+
+  /**
+   * How the run recovers from a provider error by sending the step again, or undefined when it does not. Each recovery
+   * is used at most once per run (busy servers: a few times per step) and is recorded in `state`. The order matters:
+   * a refusal of images or tools is not a busy server, whatever its status.
+   */
+  private recoveryFor(
+    err: ProviderError,
+    o: RunOptions,
+    key: string,
+    state: RunState,
+    step: FailedStep,
+  ): Recovery | undefined {
+    const name = o.model.name ?? o.model.id;
+    // Nothing of the reply arrived: sending the step again does not repeat text the user already saw.
+    const unseen = !step.assistant.content && !step.assistant.reasoning && !o.signal.aborted;
+    // Like tools: an unconfigured model that refuses images is remembered as text-only, and the step is retried with
+    // each image's name in its place. A model configured with `vision: true` reports the error instead.
+    if (err.kind === 'vision_unsupported' && step.vision && o.model.vision === undefined && !state.visionRefused) {
+      state.visionRefused = true;
+      this.deps.capabilities.set(key, { ...this.deps.capabilities.get(key), vision: false, updatedAt: this.now() });
+      return {
+        notice: `${name} does not accept images. Sovran sent their names instead and retried; it will not send images to this model again.`,
+      };
+    }
+    if (
+      err.kind === 'tools_unsupported' &&
+      step.toolMode === 'native' &&
+      (o.model.toolMode ?? 'auto') === 'auto' &&
+      !state.downgraded
+    ) {
+      state.downgraded = true;
+      // Merge: the same record also holds the limits the server reported.
+      this.deps.capabilities.set(key, {
+        ...this.deps.capabilities.get(key),
+        toolMode: 'prompted',
+        updatedAt: this.now(),
+      });
+      return {
+        notice: `${name} rejected native tool calling. Sovran switched this model to prompted tools and retried.`,
+      };
+    }
+    // The server counts more tokens than Sovran estimated. Once per run: estimate more conservatively, so the next
+    // request is compacted (when automatic compaction is on) or trimmed to fit. A second refusal is reported: then the
+    // configured window is probably larger than the one the server runs with.
+    if (err.kind === 'context_length' && step.sent && !state.overflowRetried && unseen) {
+      state.overflowRetried = true;
+      this.charsPerToken = overflowCharsPerToken(this.charsPerToken, step.sent.estimatedTokens, step.sent.budgetTokens);
+      return {
+        notice: `The conversation did not fit in the context window of ${name}. Sovran now counts its size more conservatively and retried with less of it.`,
+      };
+    }
+    const wait = err.retryAfterMs ?? RETRY_DELAYS_MS[state.retries];
+    if (
+      err.status !== undefined &&
+      RETRY_STATUS.has(err.status) &&
+      wait !== undefined &&
+      state.retries < RETRY_DELAYS_MS.length &&
+      wait <= MAX_RETRY_AFTER_MS &&
+      unseen
+    ) {
+      state.retries++;
+      return {
+        notice: `${name} is busy (HTTP ${err.status}). Retrying in ${Math.ceil(wait / 1000)} s (attempt ${state.retries} of ${RETRY_DELAYS_MS.length}).`,
+        waitMs: wait,
+      };
+    }
+    return undefined;
+  }
+
+  /** Ends the run on a provider error it does not recover from, keeping what arrived of the reply with the error. */
+  private failTurn(o: RunOptions, assistant: AssistantMessage, err: ProviderError): RunOutcome {
+    assistant.streaming = undefined;
+    if (err.kind === 'cancelled' || o.signal.aborted) {
+      this.commitOrDrop(o, assistant);
+      return { reason: 'cancelled' };
+    }
+    const info: ErrorInfo = {
+      kind: err.kind,
+      message: redact(err.message, o.secrets ?? []),
+      hint: err.hint,
+    };
+    assistant.error = info;
+    this.deps.logger.warn(`Provider error (${err.kind}): ${info.message}`);
+    o.emit({ type: 'message_committed', message: { ...assistant } });
+    return { reason: 'error', error: info };
+  }
+
+  /**
+   * Runs the tool calls of one reply and commits their results in order. Returns how the run ends when a call was
+   * cancelled or the loop guard stopped it; undefined when the run goes on.
+   */
+  private async runCalls(
+    o: RunOptions,
+    calls: readonly ToolCall[],
+    offered: ReadonlyMap<string, AnyTool>,
+    loadable: readonly LoadableUnit[],
+    { failures, refusals }: Pick<RunState, 'failures' | 'refusals'>,
+  ): Promise<RunOutcome | undefined> {
+    for (let i = 0; i < calls.length; ) {
+      if (o.signal.aborted) {
+        this.cancelRemaining(o, calls.slice(i));
+        return { reason: 'cancelled' };
+      }
+      // Consecutive read-only calls run together; anything else, and a lone read, runs on its own as before.
+      const reads = this.readBatch(calls, i, offered);
+      const results = reads.length > 1
+        ? await this.executeReads(reads, o, offered, loadable)
+        : [await this.executeCall(calls[i]!, o, offered, loadable)];
+      // Results are committed in the order of the calls, and the checks below run as if the calls ran one by one:
+      // a cancellation or the loop guard drops the results of the calls after it, as they would never have run.
+      for (const [j, result] of results.entries()) {
+        const index = i + j;
+        const call = calls[index]!;
         o.session.messages.push(result);
         o.emit({ type: 'message_committed', message: { ...result } });
         if (result.status === 'cancelled') {
-          this.cancelRemaining(o, turn.calls.slice(i + 1));
+          this.cancelRemaining(o, calls.slice(index + 1));
           return { reason: 'cancelled' };
         }
         const signature = `${call.name}:${canonicalArguments(call.arguments)}`;
@@ -405,21 +571,29 @@ export class AgentRunner {
           if (count >= LOOP_GUARD_LIMIT) {
             const message = `Stopped: the agent repeated the same failing action (${call.name}) ${count} times.`;
             o.emit({ type: 'notice', level: 'warning', message });
-            this.cancelRemaining(o, turn.calls.slice(i + 1));
+            this.cancelRemaining(o, calls.slice(index + 1));
             return { reason: 'error', error: { kind: 'loop_guard', message } };
           }
         } else {
           failures.delete(signature);
         }
+        if (this.refused.has(result)) {
+          const count = (refusals.get(call.name) ?? 0) + 1;
+          refusals.set(call.name, count);
+          if (count >= REFUSAL_GUARD_LIMIT) {
+            const what = call.name === INVALID_CALL ? 'tool calls' : `calls to ${call.name}`;
+            const message = `Stopped: ${count} ${what} in a row could not run (malformed, unknown or refused by the policy).`;
+            o.emit({ type: 'notice', level: 'warning', message });
+            this.cancelRemaining(o, calls.slice(index + 1));
+            return { reason: 'error', error: { kind: 'loop_guard', message } };
+          }
+        } else {
+          refusals.delete(call.name);
+        }
       }
+      i += results.length;
     }
-
-    o.emit({
-      type: 'notice',
-      level: 'warning',
-      message: `Reached the limit of ${o.settings.maxIterations} steps. Send "continue" to keep going, or raise sovran.agent.maxIterations.`,
-    });
-    return { reason: 'max_iterations' };
+    return undefined;
   }
 
   private buildRequest(
@@ -449,13 +623,16 @@ export class AgentRunner {
       folders: this.deps.workspace.roots().map((r) => r.name),
       date: new Date(this.now()).toISOString().slice(0, 10),
       trusted: this.deps.workspace.isTrusted(),
+      userInstructions: o.userInstructions,
       projectInstructions: o.projectInstructions,
     });
     const { contextWindow, budgetTokens } = this.inputBudget(o);
-    const schemaTokens = toolMode === 'native' ? estimateTokens(JSON.stringify(schemas)) : 0;
+    const schemaTokens = toolMode === 'native' ? estimateTokens(JSON.stringify(schemas), this.charsPerToken) : 0;
     // Prompted tools are described inside the system prompt; the breakdown still counts them as tools.
     const promptedToolTokens =
-      toolMode === 'prompted' && schemas.length ? estimateTokens(renderToolInstructions(schemas)) : 0;
+      toolMode === 'prompted' && schemas.length
+        ? estimateTokens(renderToolInstructions(schemas), this.charsPerToken)
+        : 0;
     const messages = messagesForModel(o.session);
     const resume = o.resume;
     const anchor = resume ? messages.findIndex((m) => m.id === resume.afterMessageId) : -1;
@@ -483,6 +660,7 @@ export class AgentRunner {
       vision,
       targeted: targeted && continueId ? { ...targeted, messageId: continueId } : targeted,
       secrets: o.secrets,
+      charsPerToken: this.charsPerToken,
     });
     return {
       offered: new Map(tools.map((tool) => [tool.name, tool])),
@@ -521,19 +699,28 @@ export class AgentRunner {
   }
 
   /**
-   * Tool settings for this model. The result limit is the user's, lowered for small windows so that one result
-   * cannot take more than `RESULT_BUDGET_SHARE` of the input budget; tools then page at that size.
+   * Tool settings for this model. The result limit is the user's, lowered so that one result cannot take more than a
+   * share of the input budget (15%, more for large windows: see `resultBudgetShare`); tools then page at that size.
    */
   private toolSettings(o: Pick<RunOptions, 'model' | 'settings'>): ToolSettings {
-    const cap = Math.floor(this.inputBudget(o).budgetTokens * RESULT_BUDGET_SHARE * CHARS_PER_TOKEN);
+    const { budgetTokens, knownWindow } = this.inputBudget(o);
+    const cap = Math.floor(budgetTokens * resultBudgetShare(knownWindow) * this.charsPerToken);
     const maxToolResultChars = Math.min(o.settings.tools.maxToolResultChars, Math.max(MIN_RESULT_CHARS, cap));
     return { ...o.settings.tools, maxToolResultChars };
   }
 
-  /** The model's context window and the part of it left for the request once the reply is reserved. */
+  /**
+   * The model's context window, the part of it left for the request once the reply is reserved, and the window to
+   * scale limits by (undefined when it is only the fallback for a model Sovran knows nothing about).
+   */
   private inputBudget(o: Pick<RunOptions, 'model' | 'settings'>) {
-    const { contextWindow, reserveTokens } = effectiveLimits(o.model, o.model.serverLimits, defaultsOf(o.settings));
-    return { contextWindow, budgetTokens: Math.max(1024, contextWindow - reserveTokens) };
+    const limits = effectiveLimits(o.model, o.model.serverLimits, defaultsOf(o.settings));
+    const { contextWindow, reserveTokens } = limits;
+    return {
+      contextWindow,
+      budgetTokens: Math.max(1024, contextWindow - reserveTokens),
+      knownWindow: knownContextWindow(limits),
+    };
   }
 
   /**
@@ -662,6 +849,7 @@ export class AgentRunner {
     let text = '';
     let reasoning = '';
     let finishReason: string | null = null;
+    let promptTokens: number | undefined;
 
     const onSegments = (segments: { kind: string; text: string }[]) => {
       for (const s of segments) {
@@ -704,6 +892,7 @@ export class AgentRunner {
           break;
         }
         case 'usage':
+          if (ev.promptTokens) promptTokens = ev.promptTokens;
           o.emit({ type: 'usage', promptTokens: ev.promptTokens, completionTokens: ev.completionTokens });
           break;
         case 'finish':
@@ -738,21 +927,75 @@ export class AgentRunner {
             ? { id: `call_${this.newId()}`, name: parsed.name, arguments: parsed.argumentsJson }
             : {
                 id: `call_${this.newId()}`,
-                name: '__invalid__',
+                name: INVALID_CALL,
                 arguments: JSON.stringify({ error: parsed.error }),
               },
         );
       }
     }
-    return { text: text.trim(), reasoning: reasoning.trim(), calls };
+    return { text: text.trim(), reasoning: reasoning.trim(), calls, ...(promptTokens ? { promptTokens } : {}) };
   }
 
+  /**
+   * The read-only calls starting at `start`, up to the first call that is not one: tools offered in this request with
+   * `risk: 'read'`, never MCP tools or `load_tools`. Whether each may run without asking is decided when it runs.
+   */
+  private readBatch(calls: readonly ToolCall[], start: number, offered: ReadonlyMap<string, AnyTool>): ToolCall[] {
+    const batch: ToolCall[] = [];
+    for (const call of calls.slice(start)) {
+      const tool = call.name === LOAD_TOOLS ? undefined : this.deps.registry.get(call.name);
+      if (!tool || tool.risk !== 'read' || tool.mcpPolicy || offered.get(call.name) !== tool) break;
+      batch.push(call);
+    }
+    return batch;
+  }
+
+  /**
+   * Runs read-only calls in parallel (at most MAX_PARALLEL_READS at a time), with the run's signal. A call that needs
+   * approval (a protected path, a Web URL) does not ask from here: it runs afterwards, on its own and in order, as if
+   * the calls ran one by one. Returns the results in the order of the calls.
+   */
+  private async executeReads(
+    calls: readonly ToolCall[],
+    o: RunOptions,
+    offered: ReadonlyMap<string, AnyTool>,
+    loadable: readonly LoadableUnit[],
+  ): Promise<ToolMessage[]> {
+    const settled = await settleLimited(calls, MAX_PARALLEL_READS, (call) =>
+      this.executeCall(call, o, offered, loadable, true),
+    );
+    // A call that throws ends the run, as it does when calls run one by one; the others have settled by now.
+    const failed = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
+    if (failed) throw failed.reason;
+    const results: ToolMessage[] = [];
+    for (const [i, s] of settled.entries()) {
+      const done = (s as PromiseFulfilledResult<ToolMessage | undefined>).value;
+      results.push(done ?? (await this.executeCall(calls[i]!, o, offered, loadable)));
+    }
+    return results;
+  }
+
+  private executeCall(
+    call: ToolCall,
+    o: RunOptions,
+    offered: ReadonlyMap<string, AnyTool>,
+    loadable?: readonly LoadableUnit[],
+  ): Promise<ToolMessage>;
+  /** With `deferApproval`, a call that would ask returns undefined before asking or emitting anything. */
+  private executeCall(
+    call: ToolCall,
+    o: RunOptions,
+    offered: ReadonlyMap<string, AnyTool>,
+    loadable: readonly LoadableUnit[],
+    deferApproval: true,
+  ): Promise<ToolMessage | undefined>;
   private async executeCall(
     call: ToolCall,
     o: RunOptions,
     offered: ReadonlyMap<string, AnyTool>,
     loadable: readonly LoadableUnit[] = [],
-  ): Promise<ToolMessage> {
+    deferApproval = false,
+  ): Promise<ToolMessage | undefined> {
     const started = this.now();
     const result = (status: ToolStatus, content: string, extra: Partial<ToolMessage> = {}): ToolMessage => ({
       role: 'tool',
@@ -769,24 +1012,29 @@ export class AgentRunner {
       createdAt: this.now(),
       ...extra,
     });
+    const refuse: ToolResultFactory = (status, content, extra) => {
+      const message = result(status, content, extra);
+      this.refused.add(message);
+      return message;
+    };
 
-    if (call.name === '__invalid__') {
+    if (call.name === INVALID_CALL) {
       const parsed = parseJsonLenient(call.arguments);
       const msg = parsed.ok ? String((parsed.value as { error?: unknown }).error) : 'Invalid tool call.';
-      return result('error', msg);
+      return refuse('error', msg);
     }
     // Offered only while something is deferred; otherwise the name is unknown like any other.
-    if (call.name === LOAD_TOOLS && loadable.length) return this.loadTools(call, o, loadable, result);
+    if (call.name === LOAD_TOOLS && loadable.length) return this.loadTools(call, o, loadable, result, refuse);
     const tool = this.deps.registry.get(call.name);
     if (!tool) {
       const names = [...offered.keys(), ...(loadable.length ? [LOAD_TOOLS] : [])].join(', ');
       const more = loadable.length
         ? ` More tools load with ${LOAD_TOOLS}: ${loadable.map((unit) => unit.id).join(', ')}.`
         : '';
-      return result('error', `Unknown tool "${call.name}". Available tools: ${names}.${more}`);
+      return refuse('error', `Unknown tool "${call.name}". Available tools: ${names}.${more}`);
     }
     if (o.mode === 'plan' && tool.risk !== 'read') {
-      return result(
+      return refuse(
         'denied',
         `${tool.name} is not available in Plan mode (read-only). Describe the change in your plan instead.`,
       );
@@ -806,7 +1054,7 @@ export class AgentRunner {
     }
 
     if (offered.get(call.name) !== tool) {
-      return result(
+      return refuse(
         'denied',
         `${call.name} was not offered in this model request, or its definition changed. Request the current tools before retrying.`,
       );
@@ -818,18 +1066,18 @@ export class AgentRunner {
         workspaceTrusted: this.deps.workspace.isTrusted(),
       });
     const unavailableReason = unavailable();
-    if (unavailableReason) return result('denied', unavailableReason);
+    if (unavailableReason) return refuse('denied', unavailableReason);
     if (o.signal.aborted) return result('cancelled', 'Cancelled by the user.');
 
     const parsedJson = parseJsonLenient(call.arguments);
     if (!parsedJson.ok)
-      return result('error', `Arguments for ${tool.name} are not valid JSON: ${parsedJson.error}`);
+      return refuse('error', `Arguments for ${tool.name} are not valid JSON: ${parsedJson.error}`);
     const parsed = tool.schema.safeParse(parsedJson.value);
     if (!parsed.success) {
       const issues = parsed.error.issues
         .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
         .join('; ');
-      return result('error', `Invalid arguments for ${tool.name}: ${issues}`);
+      return refuse('error', `Invalid arguments for ${tool.name}: ${issues}`);
     }
     const args = parsed.data;
     const label = safeLabel(() => tool.label(args), call.name);
@@ -848,12 +1096,13 @@ export class AgentRunner {
     try {
       prepared = tool.prepare ? await tool.prepare(args, ctx) : { paths: [] };
     } catch (e) {
-      return result('error', describeToolFailure(e), { summary: label });
+      // Preparing checks the call against the workspace (an edit whose search text is not in the file, a bad cwd).
+      return refuse('error', describeToolFailure(e), { summary: label });
     }
 
     if (o.signal.aborted) return result('cancelled', 'Cancelled by the user.', { summary: label });
     const preparedUnavailable = unavailable();
-    if (preparedUnavailable) return result('denied', preparedUnavailable, { summary: label });
+    if (preparedUnavailable) return refuse('denied', preparedUnavailable, { summary: label });
 
     const evaluate = (policy = o.policy?.() ?? o.settings.policy) => {
       const mcp = tool.mcpPolicy?.() ?? prepared.mcp;
@@ -883,11 +1132,12 @@ export class AgentRunner {
       return decision;
     };
     const decision = evaluate();
-    if (decision.action === 'deny') return result('denied', decision.reason, { summary: label });
+    if (decision.action === 'deny') return refuse('denied', decision.reason, { summary: label });
     // Changes made without a human decision are labelled, so the transcript shows what ran unattended.
     let approvedReason: string | undefined;
 
     if (decision.action === 'ask') {
+      if (deferApproval) return undefined;
       o.emit({ type: 'tool_phase', callId: call.id, toolName: tool.name, label, phase: 'awaiting_approval' });
       const detail = prepared.approval ?? {
         kind: 'read' as const,
@@ -1007,11 +1257,12 @@ export class AgentRunner {
     o: RunOptions,
     loadable: readonly LoadableUnit[],
     result: ToolResultFactory,
+    refuse: ToolResultFactory,
   ): ToolMessage {
     const parsed = parseJsonLenient(call.arguments);
-    if (!parsed.ok) return result('error', `Arguments for ${LOAD_TOOLS} are not valid JSON: ${parsed.error}`);
+    if (!parsed.ok) return refuse('error', `Arguments for ${LOAD_TOOLS} are not valid JSON: ${parsed.error}`);
     const request = resolveLoadRequest(parsed.value, loadable);
-    if (!request.ok) return result('error', request.error);
+    if (!request.ok) return refuse('error', request.error);
     const added = this.loadUnits(o, request.units, 'model');
     const names = loadable
       .filter((unit) => request.units.includes(unit.id))

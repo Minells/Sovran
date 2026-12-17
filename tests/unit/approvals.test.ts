@@ -355,3 +355,28 @@ describe('AgentRunner with approval modes', () => {
     expect(t.tools()[1]!.autoApproved).toBe('Ran without asking (Auto mode).');
   });
 });
+
+describe('commands that always ask', () => {
+  const alwaysAskCommands = [{ command: 'aws  s3 rm', reason: 'Deletes cloud storage.' }, { command: 'gcloud' }];
+  const run = (command: string, mode: ApprovalMode = 'auto') =>
+    decide(input({ risk: 'execute', paths: [], command, settings: settings(mode, { allowedCommands: ['aws', 'gcloud'], alwaysAskCommands }) }));
+
+  it('asks in Auto mode and over the allow-list, with the reason given', () => {
+    expect(run('aws s3 rm s3://bucket/key')).toEqual({ action: 'ask', reason: 'Deletes cloud storage.' });
+    expect(run('npm run build && GCLOUD_X=1 gcloud deploy')).toMatchObject({ action: 'ask', reason: expect.stringContaining('`gcloud` every time') });
+    expect(run('AWS S3 RM s3://bucket/key').action).toBe('ask');
+  });
+
+  it('matches the words as a command, not as an argument or a longer name', () => {
+    expect(run('echo gcloud').action).toBe('allow');
+    expect(run('aws s3 ls').action).toBe('allow');
+    expect(run('gcloudx status').action).toBe('allow');
+  });
+
+  it('treats the words literally, never as a pattern', () => {
+    const literal = settings('auto', { alwaysAskCommands: [{ command: 'a.*(b' }] });
+    expect(commandGuardrails('abc', literal.alwaysAskCommands)).toEqual([]);
+    expect(commandGuardrails('a.*(b now', literal.alwaysAskCommands)).toHaveLength(1);
+    expect(commandGuardrails('ls', [{ command: '   ' }])).toEqual([]);
+  });
+});

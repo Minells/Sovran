@@ -579,6 +579,29 @@ describe('leaner tool context', () => {
     expect(tools(roomy.session)[0]!.content.startsWith('20000:')).toBe(true);
   });
 
+  it('lets one result take a larger share of a larger window, never more than the user allows', async () => {
+    const probe = fake('probe', {
+      unit: CORE_UNIT,
+      execute: vi.fn(async (_args, ctx) => ({ content: `${ctx.settings.maxToolResultChars}:` })),
+    });
+    const registry = new ToolRegistry().register(probe);
+    const generous = { ...settings, tools: { ...settings.tools, maxToolResultChars: 200_000 } };
+    const limitFor = async (model: { id: string; contextWindow?: number; serverLimits?: { contextWindow?: number } }) => {
+      const t = setup(registry, [[call(0, 'probe', {})], [text('done')]]);
+      await t.run({ settings: generous, model });
+      return Number(tools(t.session)[0]!.content.split(':')[0]);
+    };
+    // (window − 4096 reserved) × share × 3.5 characters per token.
+    expect(await limitFor({ id: 'm', contextWindow: 16_384 })).toBe(Math.floor((16_384 - 4096) * 0.15 * 3.5));
+    expect(await limitFor({ id: 'm', contextWindow: 65_536 })).toBe(Math.floor((65_536 - 4096) * 0.2 * 3.5));
+    expect(await limitFor({ id: 'm', contextWindow: 131_072 })).toBe(Math.floor((131_072 - 4096) * 0.3 * 3.5));
+    // A window reported by the server counts; the fallback for an unknown model keeps the small-model share.
+    expect(await limitFor({ id: 'm', serverLimits: { contextWindow: 131_072 } })).toBe(
+      Math.floor((131_072 - 4096) * 0.3 * 3.5),
+    );
+    expect(await limitFor({ id: 'm' })).toBe(Math.floor((32_768 - 4096) * 0.15 * 3.5));
+  });
+
   it('sends schemas without constraints that tell the model nothing, and still validates them', async () => {
     const registry = createBuiltinRegistry();
     const json = JSON.stringify(registry.schemas(registry.all()));

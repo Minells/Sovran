@@ -557,7 +557,7 @@ const TASK_STATUS: Record<TaskState['status'], string> = {
 const CONTEXT_ORIGIN: Record<ContextOrigin, string> = {
   attachment: 'Attachment', editor: 'Active editor', stack: 'Stack trace', definition: 'Definition',
   reference: 'Reference', diagnostics: 'Diagnostics', search: 'Text search', git: 'Git diff', path: 'Mentioned file',
-  'read-file': 'File read', instructions: 'Project instructions',
+  'read-file': 'File read', instructions: 'Project instructions', 'user-instructions': 'Your instructions',
 };
 
 function SentContext({ sources }: { sources: ContextSource[] }) {

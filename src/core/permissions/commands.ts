@@ -117,9 +117,33 @@ const HIGH_RISK: Array<[RegExp, string]> = [
 export const DECEPTIVE_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/;
 const DECEPTIVE_HINT = 'Contains invisible or text-direction characters that can disguise what runs. Inspect it carefully.';
 
+/** A command the user wants to confirm every time, from `sovran.approvals.alwaysAskCommands`. */
+export interface AlwaysAskCommand {
+  /** Words in command position, such as `gcloud` or `aws s3 rm`; never a regular expression. */
+  command: string;
+  reason?: string;
+}
+
+export const ALWAYS_ASK_LIMITS = { entries: 100, commandChars: 200, reasonChars: 200 } as const;
+
+/**
+ * The user's guardrails, matched like the built-in ones: the words in command position, so `echo gcloud` does not
+ * match `gcloud`. Each word is escaped, so a setting cannot make the pattern slow (ReDoS) or invalid. Case is ignored:
+ * a broader match only asks more often.
+ */
+function alwaysAskPatterns(entries: readonly AlwaysAskCommand[]): Array<[RegExp, string]> {
+  return entries.flatMap(({ command, reason }) => {
+    const words = command.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const pattern = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+    return [[new RegExp(asCommand(pattern).source, 'i'), reason?.trim() || `You asked to confirm \`${words.join(' ')}\` every time.`]];
+  });
+}
+
 /** Reasons a command must always be confirmed by the user, whatever the approval mode or allow-list says. */
-export function commandGuardrails(command: string): string[] {
-  const reasons = [...new Set(HIGH_RISK.filter(([re]) => re.test(command)).map(([, reason]) => reason))];
+export function commandGuardrails(command: string, alwaysAsk: readonly AlwaysAskCommand[] = []): string[] {
+  const patterns = [...HIGH_RISK, ...alwaysAskPatterns(alwaysAsk)];
+  const reasons = [...new Set(patterns.filter(([re]) => re.test(command)).map(([, reason]) => reason))];
   if (DECEPTIVE_CHARS.test(command)) reasons.unshift(DECEPTIVE_HINT);
   return reasons;
 }

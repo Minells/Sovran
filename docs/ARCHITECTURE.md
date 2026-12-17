@@ -117,6 +117,12 @@ emits a notice and retries the same iteration once.
 limit) stores `vision: false` in the `CapabilityStore`, emits a notice and retries the iteration with each image's
 label in its place. The refusal applies to the rest of the run even if the store does not keep it.
 
+**Context overflow.** A `context_length` refusal before any of the reply arrived means the server counts more tokens
+than Sovran estimated. Once per run, the runner lowers the run's characters-per-token ratio so that the refused request
+estimates above the budget (and at least 10% lower, never below 2.5), emits a notice and retries the iteration: the
+next request is compacted when automatic compaction is on, and trimmed to fit otherwise. A second refusal is reported
+with its hint, since the configured window is then probably larger than the server's.
+
 ## 5. Agent loop
 
 ```mermaid
@@ -141,15 +147,21 @@ sequenceDiagram
 ```
 
 - **Iteration limit.** `sovran.agent.maxIterations` (default 25). Reaching it ends the run with a clear notice.
-- **Loop guard.** The same tool and identical arguments failing 3 times in a row stops the run.
+- **Loop guard.** The same tool with identical arguments failing or denied 3 times stops the run; the count for a call
+  resets only when that call succeeds. Separately, 5 calls to one tool in a row that never ran (malformed, unknown,
+  invalid arguments, failed preparation such as an edit whose search text is missing, or denied by the policy) stop it
+  too, whatever their arguments. Calls that ran, such as a failing command, and the user's rejections never count.
 - **Self-correction.** Unknown tools, invalid JSON, schema violations, failed edits and denied actions
   become tool results that the model can read and react to.
 - **Prompted mode.** Tool schemas are rendered into the system prompt. The model replies with
   `<tool_call>{"name": "...", "arguments": {...}}</tool_call>`. Results come back as
   `<tool_result name="..." id="...">...</tool_result>` in a user message. A streaming
   `TaggedStreamParser` hides `<tool_call>` and `<think>` blocks from visible text as they stream.
-- **Sequential execution.** Calls execute one at a time, even when the model emits several (safer
-  approvals, deterministic diffs).
+- **Sequential execution, parallel reads.** Writes, commands and MCP tools execute one at a time, even when the
+  model emits several (safer approvals, deterministic diffs). Consecutive read-only calls of one reply run together,
+  at most four at a time; one that needs approval (a protected path, a Web URL) waits and runs on its own after
+  them. Results are committed in call order, and cancellation and the loop guard treat them as if they ran one by
+  one.
 
 ### Events (core → host)
 
@@ -240,7 +252,7 @@ attachments, files or tool results; `tests/fixtures/routingCorpus.ts` measures i
 | read | allow (ask if path matches `protectedPaths`) | same |
 | write | **deny** | `ask` in Ask mode · `allow` in Auto-edit and Auto mode, or when a session grant exists. Protected paths always ask |
 | execute (MCP tool) | **deny** | `ask` in every approval mode, Auto included, unless the user allowed that tool (`allowedTools`): then `allow`, labelled *auto* |
-| execute | **deny** | Guardrails first: high-risk patterns, protected paths or paths outside the workspace named in the command, and invisible characters always **ask**. Otherwise `allow` if the command matches `approvals.allowedCommands` (no shell metacharacters `; & \| \` $ > < ( ) { }` or newlines) or the mode is Auto, else `ask` |
+| execute | **deny** | Guardrails first: high-risk patterns, the user's `approvals.alwaysAskCommands`, protected paths or paths outside the workspace named in the command, and invisible characters always **ask**. Otherwise `allow` if the command matches `approvals.allowedCommands` (no shell metacharacters `; & \| \` $ > < ( ) { }` or newlines) or the mode is Auto, else `ask` |
 
 **Approval modes** (`ask` · `edits` · `auto`) decide how much Act mode may do without asking. The mode is per window,
 starts from `sovran.approvals.mode`, and is read before every action (`RunOptions.policy`), so a change during a run

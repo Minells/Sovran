@@ -239,7 +239,10 @@ choose **Resume**. To check the undo conflict, edit the same file yourself befor
 
 **`@` files and `/` commands.**
 - **`@`:** type `@` to fuzzy-find a workspace file and attach it.
-- **Built-in commands:** type `/` for `/explain`, `/fix`, `/test`, `/review`, `/doc`, `/compact` and `/new`.
+- **Built-in commands:** type `/` for `/explain`, `/fix`, `/test`, `/review`, `/doc`, `/compact`, `/new` and `/export`.
+  `/export` (or **Sovran: Export Chat as Markdown…**) saves the chat as a Markdown file you choose: your messages as
+  you typed them, the replies, and each tool call with its outcome, the diff of file changes and shortened command
+  output. Reasoning and the contents of attached files are left out, and keys and credential-like text are masked.
 - **Your own commands:** add Markdown files to `.sovran/commands/` (for example `.sovran/commands/release-notes.md`, using `$ARGUMENTS` for the text you type after the command). They load only in trusted workspaces. An optional front matter block can set the description and the tools the command needs, which then load with it:
 
   ```markdown
@@ -748,18 +751,20 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.autocomplete.enabled` | `false` | Enable ghost-text suggestions with a compatible model. Sends a bounded active-file prefix and suffix to its endpoint |
 | `sovran.autocomplete.model` | `""` | Follow the Act model when empty, or set a dedicated `providerId/modelId` with a supported FIM transport |
 | `sovran.configFile.enabled` | `true` | Use `~/.sovran/config.yaml` when it exists, kept in sync with `sovran.providers`. User scope only |
-| `sovran.agent.maxIterations` | `25` | Maximum model round-trips per request |
+| `sovran.agent.maxIterations` | `25` | Maximum model round-trips per request. Unless you set it, models whose context window Sovran knows get 50 from 32K tokens and 80 from 128K |
+| `sovran.agent.customInstructions` | `""` | Your instructions for every chat and workspace (languages, style, how to report changes). Sent after Sovran's rules and before `AGENTS.md`, up to 8,000 characters, and listed as *Your instructions* in the context sent. User settings only |
 | `sovran.tools.loading` | `auto` | `auto` sends the core tools and loads the others when a chat needs them ([details](#tools-loaded-when-needed)); `all` sends every tool with every request. User scope only |
 | `sovran.tools.disabled` / `sovran.tools.forceAsk` | `[]` | Native tool names to disable or always approve; user scope only |
 | `sovran.mcp.servers` | `[]` | MCP servers whose tools the agent can use in Act mode (see [MCP servers](#mcp-servers)). User scope only |
 | `sovran.approvals.mode` | `ask` | Approval mode a new window starts in: `ask`, `edits` (Auto-edit) or `auto`. User scope only |
 | `sovran.approvals.allowedCommands` | `[]` | Commands that run without asking, for example `npm test`. Never applies to commands that contain shell operators or trip a guardrail |
+| `sovran.approvals.alwaysAskCommands` | `[]` | Your own guardrails: commands that always ask, also in Auto mode and when allowed, for example `[{ "command": "aws s3 rm", "reason": "Deletes cloud storage." }]`. The words match as a command (also after `&&`, `\|` or `xargs`), not as an argument, ignoring case; they are not a regular expression. At most 100 entries. User settings only |
 | `sovran.security.protectedPaths` | `.env`, keys, `.git/` and others | Always ask before reading, changing or naming these in a command, in every mode. Their contents are excluded from search |
 | `sovran.terminal.timeoutSeconds` | `120` | Command timeout |
 | `sovran.terminal.mirrorToTerminal` | `true` | Show command output in a Sovran terminal |
 | `sovran.terminal.hideSecretVariables` | `false` | Remove credential-like environment variables (`*TOKEN*`, `*SECRET*`, `*API_KEY*`…) from the agent's commands |
 | `sovran.context.includeActiveEditor` | `true` | Attach the active file or selection by default |
-| `sovran.context.maxToolResultChars` | `20000` | Size cap for each tool result sent to the model. Small windows get less: at most about 15% of the model's input budget, so tools page sooner |
+| `sovran.context.maxToolResultChars` | `20000` | Size cap for each tool result sent to the model. Unless you set it, models with a known window of 128K tokens or more get 60000. One result never takes more than a share of the model's input budget (15%, 20% from 32K tokens, 30% from 128K), so small windows page sooner |
 | `sovran.context.autoCompact` | `true` | Summarize older messages when the context window is full |
 | `sovran.context.projectInstructions` | `true` | Use `AGENTS.md` from the workspace root (trusted workspaces only) |
 | `sovran.sessions.persist` | `true` | Save chats in VS Code workspace storage |

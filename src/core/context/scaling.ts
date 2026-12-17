@@ -1,0 +1,98 @@
+/**
+ * Limits that grow with the model's context window.
+ *
+ * Sovran's defaults suit small local models (8K–32K windows). A model with a large window gets more steps per request,
+ * longer tool results, larger attachments and more automatic context. Only a window Sovran knows scales anything: one
+ * the user configured or the server reported. The fallback used for unknown models (32 768, see ADR-025) keeps the
+ * small-model limits, because the real window of such a model may be much smaller.
+ */
+
+/** From this window on (inclusive) a model gets the "large" limits. */
+export const LARGE_CONTEXT_WINDOW = 32_768;
+/** From this window on (inclusive) a model gets the "extra large" limits. */
+export const XL_CONTEXT_WINDOW = 128_000;
+
+/** Defaults for small or unknown windows: the values Sovran always used. */
+export const DEFAULT_MAX_ITERATIONS = 25;
+export const DEFAULT_MAX_TOOL_RESULT_CHARS = 20_000;
+export const DEFAULT_MAX_EDITOR_FILE_CHARS = 12_000;
+export const DEFAULT_MAX_ATTACHMENT_CHARS = 50_000;
+export const DEFAULT_TARGETED_MAX_FILE_BYTES = 256 * 1024;
+export const DEFAULT_TARGETED_MAX_EXCERPTS = 10;
+
+export type ContextTier = 'base' | 'large' | 'xl';
+
+/** The tier of a known window. `undefined` (window unknown) is always `base`. */
+export function contextTier(contextWindow: number | undefined): ContextTier {
+  if (contextWindow === undefined) return 'base';
+  if (contextWindow >= XL_CONTEXT_WINDOW) return 'xl';
+  if (contextWindow >= LARGE_CONTEXT_WINDOW) return 'large';
+  return 'base';
+}
+
+/** The window to scale limits by: undefined when it is only Sovran's fallback for a model it knows nothing about. */
+export function knownContextWindow(limits: { contextWindow: number; contextSource: 'model' | 'server' | 'default' }) {
+  return limits.contextSource === 'default' ? undefined : limits.contextWindow;
+}
+
+/** Model round-trips per request when the user did not set `sovran.agent.maxIterations`. */
+export function defaultMaxIterations(contextWindow: number | undefined): number {
+  return { base: DEFAULT_MAX_ITERATIONS, large: 50, xl: 80 }[contextTier(contextWindow)];
+}
+
+/** Characters of one tool result when the user did not set `sovran.context.maxToolResultChars`. */
+export function defaultMaxToolResultChars(contextWindow: number | undefined): number {
+  return contextTier(contextWindow) === 'xl' ? 60_000 : DEFAULT_MAX_TOOL_RESULT_CHARS;
+}
+
+/** The largest share of the input budget a single tool result may take (it lowers the user's limit, never raises it). */
+export function resultBudgetShare(contextWindow: number | undefined): number {
+  return { base: 0.15, large: 0.2, xl: 0.3 }[contextTier(contextWindow)];
+}
+
+/**
+ * How much of an attached file goes into a message: the active editor's file, and any other attachment (a selection,
+ * a picked file, a converted document). Below the large tier these are the fixed limits Sovran always used; above,
+ * about 15% and 40% of the window, within bounds. The request still fits attachments to the budget when it is built.
+ */
+export function attachmentLimits(contextWindow: number | undefined): {
+  maxEditorFileChars: number;
+  maxAttachmentChars: number;
+} {
+  if (contextWindow === undefined || contextTier(contextWindow) === 'base') {
+    return { maxEditorFileChars: DEFAULT_MAX_EDITOR_FILE_CHARS, maxAttachmentChars: DEFAULT_MAX_ATTACHMENT_CHARS };
+  }
+  const chars = contextWindow * 3.5;
+  return {
+    maxEditorFileChars: Math.min(120_000, Math.max(DEFAULT_MAX_EDITOR_FILE_CHARS, Math.floor(chars * 0.15))),
+    maxAttachmentChars: Math.min(200_000, Math.max(DEFAULT_MAX_ATTACHMENT_CHARS, Math.floor(chars * 0.4))),
+  };
+}
+
+/** How large a file the targeted context may read, and how many excerpts it may add to a request. */
+export function targetedContextLimits(contextWindow: number | undefined): { maxFileBytes: number; maxExcerpts: number } {
+  return contextTier(contextWindow) === 'xl'
+    ? { maxFileBytes: 512 * 1024, maxExcerpts: 20 }
+    : { maxFileBytes: DEFAULT_TARGETED_MAX_FILE_BYTES, maxExcerpts: DEFAULT_TARGETED_MAX_EXCERPTS };
+}
+
+/** Settings whose defaults scale: `adaptive` says which ones the user left unset. */
+export interface ScalableSettings {
+  maxIterations: number;
+  tools: { maxToolResultChars: number };
+  adaptive?: { maxIterations?: boolean; maxToolResultChars?: boolean };
+}
+
+/** The settings for a run on a model with this window: values the user set stay as they are. */
+export function scaleAgentSettings<T extends ScalableSettings>(settings: T, contextWindow: number | undefined): T {
+  const adaptive = settings.adaptive;
+  if (!adaptive?.maxIterations && !adaptive?.maxToolResultChars) return settings;
+  return {
+    ...settings,
+    ...(adaptive.maxIterations ? { maxIterations: defaultMaxIterations(contextWindow) } : {}),
+    tools: {
+      ...settings.tools,
+      ...(adaptive.maxToolResultChars ? { maxToolResultChars: defaultMaxToolResultChars(contextWindow) } : {}),
+    },
+  };
+}

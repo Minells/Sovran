@@ -18,6 +18,7 @@ const COMMANDS = [
   'sovran.cancelRun',
   'sovran.showLogs',
   'sovran.compact',
+  'sovran.exportChat',
   'sovran.newChatInEditor',
   'sovran.openInEditor',
   'sovran.acceptProposal',

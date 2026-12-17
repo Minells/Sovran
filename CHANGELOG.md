@@ -5,6 +5,31 @@ pre-releases and even minor versions are stable releases.
 
 ## [Unreleased]
 
+### Added
+
+- `sovran.agent.customInstructions`: your own instructions for every chat and workspace, sent after Sovran's rules and
+  before the project's `AGENTS.md`. Only user settings are honored.
+- `sovran.approvals.alwaysAskCommands`: commands that always ask before they run, like the built-in guardrails, also
+  in Auto mode and when allowed. Entries are command words such as `aws s3 rm`, not regular expressions.
+- `/export` and **Sovran: Export Chat as Markdown…** save the chat as a Markdown file, with tool calls, diffs and
+  shortened command output. Reasoning and attached file contents are left out, and secrets are masked.
+
+### Changed
+
+- Models whose context window Sovran knows (set on the model or reported by the server) get limits that grow with it:
+  more steps per request (50 from 32K tokens, 80 from 128K), longer tool results, more of each attached file and more
+  automatic context. Values you set yourself always win, and models with small or unknown windows keep the limits
+  they had.
+- Read-only tool calls in one reply (file reads, searches, Git status) run in parallel. Edits, commands and MCP tools
+  still run one at a time, each with its own approval.
+- When the server reports token usage, a run estimates its context from what the server counts instead of a fixed
+  ratio, so large models are no longer compacted or trimmed early.
+- When the server refuses a request as too long for the model's context window, Sovran summarizes or trims the
+  conversation and retries once, instead of stopping the run.
+- The run also stops when the model makes five calls in a row to the same tool that cannot run (malformed, invalid,
+  or refused by the policy), even if it changes the arguments each time. Failing commands and actions you reject do
+  not count.
+
 ## [1.1.3] — 2026-12-04
 
 ### Added

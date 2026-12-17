@@ -1,8 +1,17 @@
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { buildSystemPrompt } from '../../src/core/agent/systemPrompt';
 import { TaggedStreamParser } from '../../src/core/agent/taggedStream';
 import { parseToolCallBlock, repairJson } from '../../src/core/agent/promptedTools';
-import { buildContext } from '../../src/core/context/contextManager';
+import {
+  buildContext,
+  calibrateCharsPerToken,
+  CHARS_PER_TOKEN,
+  estimateTokens,
+  MAX_CHARS_PER_TOKEN,
+  MIN_CHARS_PER_TOKEN,
+  overflowCharsPerToken,
+} from '../../src/core/context/contextManager';
 import { commandRiskHints, hasShellMetacharacters, matchesAllowList } from '../../src/core/permissions/commands';
 import { decide, type PolicyInput } from '../../src/core/permissions/policy';
 import { resolveToolMode } from '../../src/core/providers/capabilities';
@@ -175,5 +184,86 @@ describe('session model', () => {
     expect(fixed.messages).toHaveLength(2);
     expect(fixed.messages[1]).toMatchObject({ role: 'tool', toolCallId: 'c', status: 'cancelled' });
     expect((fixed.messages[0] as { streaming?: boolean }).streaming).toBeUndefined();
+  });
+});
+
+describe('token estimate calibration', () => {
+  /** One request of `chars` characters estimated with `current`, counted by a tokenizer with `trueRatio`. */
+  const step = (current: number, trueRatio: number, chars = 40_000) =>
+    calibrateCharsPerToken(current, Math.ceil(chars / current), Math.ceil(chars / trueRatio));
+
+  it('converges on the ratio the server counts', () => {
+    let ratio = CHARS_PER_TOKEN;
+    const seen: number[] = [];
+    for (let i = 0; i < 12; i++) seen.push((ratio = step(ratio, 4.1)));
+    expect(seen[0]).toBeGreaterThan(CHARS_PER_TOKEN);
+    expect(seen[0]).toBeLessThan(4.1);
+    expect(Math.abs(ratio - 4.1)).toBeLessThan(0.02);
+    // A denser tokenizer lowers the ratio, so the estimates grow.
+    let dense = CHARS_PER_TOKEN;
+    for (let i = 0; i < 12; i++) dense = step(dense, 3);
+    expect(Math.abs(dense - 3)).toBeLessThan(0.02);
+  });
+
+  it('stays within 2.5 and 5 characters per token', () => {
+    let low = CHARS_PER_TOKEN;
+    let high = CHARS_PER_TOKEN;
+    for (let i = 0; i < 30; i++) {
+      low = step(low, 1);
+      high = step(high, 12);
+    }
+    expect(low).toBe(MIN_CHARS_PER_TOKEN);
+    expect(high).toBe(MAX_CHARS_PER_TOKEN);
+  });
+
+  it('keeps the ratio without a usable report, or for a request too small to say much', () => {
+    expect(calibrateCharsPerToken(3.5, 10_000, undefined)).toBe(3.5);
+    expect(calibrateCharsPerToken(3.5, 10_000, 0)).toBe(3.5);
+    expect(calibrateCharsPerToken(3.5, 400, 200)).toBe(3.5);
+  });
+
+  it('after an overflow, estimates the refused request above the budget', () => {
+    // Estimated at 9 000 of a 10 000 budget, but too long: the ratio drops by 10% (9 000 / 10 000), then 10% more.
+    expect(overflowCharsPerToken(3.5, 9000, 10_000)).toBeCloseTo(3.5 * 0.9 * 0.9);
+    const ratio = overflowCharsPerToken(3.5, 9000, 10_000);
+    expect(Math.ceil((9000 * 3.5) / ratio)).toBeGreaterThan(10_000);
+    // Always at least 10% lower, never below the minimum.
+    expect(overflowCharsPerToken(4, 12_000, 10_000)).toBeCloseTo(3.6);
+    expect(overflowCharsPerToken(3.5, 1000, 10_000)).toBe(MIN_CHARS_PER_TOKEN);
+  });
+
+  it('estimates and builds the context with the calibrated ratio', () => {
+    expect(estimateTokens('x'.repeat(100))).toBe(29);
+    expect(estimateTokens('x'.repeat(100), 5)).toBe(20);
+    const options = {
+      systemPrompt: 's'.repeat(7000),
+      messages: [{ role: 'user' as const, id: 'u', content: 'q'.repeat(7000), createdAt: 0 }],
+      toolMode: 'native' as const,
+      budgetTokens: 100_000,
+      toolSchemaTokens: 0,
+      maxToolResultChars: 2000,
+    };
+    expect(buildContext(options).estimatedTokens).toBe(8 + 2 * 2000);
+    expect(buildContext({ ...options, charsPerToken: 5 }).estimatedTokens).toBe(8 + 2 * 1400);
+  });
+});
+
+describe('system prompt instructions', () => {
+  const base = {
+    mode: 'act' as const, toolMode: 'native' as const, tools: [], os: 'linux', shell: 'bash', folders: ['/w'],
+    date: '2026-12-16', trusted: true,
+  };
+
+  it('puts the user instructions after the rules and environment, and before the project instructions', () => {
+    const prompt = buildSystemPrompt({ ...base, userInstructions: ' Answer in Italian. ', projectInstructions: 'Use pnpm.' });
+    const user = prompt.indexOf('# User instructions (from Sovran settings)\nAnswer in Italian.');
+    expect(user).toBeGreaterThan(prompt.indexOf('# Rules'));
+    expect(user).toBeGreaterThan(prompt.indexOf('# Environment'));
+    expect(prompt.indexOf('# Project instructions (from AGENTS.md)\nUse pnpm.')).toBeGreaterThan(user);
+  });
+
+  it('leaves the prompt as it was without them', () => {
+    expect(buildSystemPrompt({ ...base, userInstructions: '  ' })).toBe(buildSystemPrompt(base));
+    expect(buildSystemPrompt(base)).not.toContain('User instructions');
   });
 });

@@ -19,7 +19,7 @@ the VSIX checksum. Preview the notes locally with:
 
 ```bash
 npm run package
-node scripts/release-notes.mjs 0.1.0 sovran-0.1.0.vsix
+node scripts/release-notes.mjs 0.1.0 .artifacts/sovran-0.1.0.vsix
 ```
 
 ## Publishing a GitHub release
@@ -94,14 +94,14 @@ new patch version instead.
 ## Manual packaging
 
 ```bash
-npm run build
-npx vsce package --no-dependencies --pre-release
+npm run package -- --pre-release
 ```
 
-The command produces `sovran-<version>.vsix`. Install it with:
+The command builds the extension and writes `.artifacts/sovran-<version>.vsix` (leave out `--pre-release` for an even
+minor). Install it with:
 
 ```bash
-code --install-extension sovran-<version>.vsix
+code --install-extension .artifacts/sovran-<version>.vsix
 ```
 
 ## Post-publication

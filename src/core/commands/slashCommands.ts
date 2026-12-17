@@ -57,6 +57,7 @@ export const BUILTIN_COMMANDS: readonly SlashCommand[] = [
   },
   { name: 'compact', description: 'Summarize older messages to free context', kind: 'action', source: 'builtin' },
   { name: 'new', description: 'Start a new chat', kind: 'action', source: 'builtin' },
+  { name: 'export', description: 'Save this chat as Markdown, with secrets masked', kind: 'action', source: 'builtin' },
 ];
 
 const NAME_RE = /^[a-z][a-z0-9-]{0,40}$/;

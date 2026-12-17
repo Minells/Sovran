@@ -12,6 +12,8 @@ export interface SystemPromptInput {
   folders: readonly string[];
   date: string;
   trusted: boolean;
+  /** The user's own instructions, from Sovran's settings: the same in every workspace. */
+  userInstructions?: string;
   projectInstructions?: string;
   /** Some tools load on demand through `load_tools`. */
   onDemandTools?: boolean;
@@ -59,6 +61,10 @@ export function buildSystemPrompt(i: SystemPromptInput): string {
 - Workspace trusted: ${i.trusted ? 'yes' : 'no (read-only)'}
 - Date: ${i.date}`,
   ];
+  // After the rules, which they cannot replace, and before the project's, which are more specific.
+  if (i.userInstructions?.trim()) {
+    sections.push(`# User instructions (from Sovran settings)\n${i.userInstructions.trim()}`);
+  }
   if (i.projectInstructions?.trim()) {
     sections.push(`# Project instructions (from AGENTS.md)\n${i.projectInstructions.trim()}`);
   }

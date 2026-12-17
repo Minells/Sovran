@@ -1,5 +1,5 @@
 import picomatch from 'picomatch';
-import { commandGuardrails, matchesAllowList } from './commands';
+import { commandGuardrails, matchesAllowList, type AlwaysAskCommand } from './commands';
 
 export type AgentMode = 'plan' | 'act';
 export type ToolRisk = 'read' | 'write' | 'execute';
@@ -23,6 +23,8 @@ export interface PolicySettings {
   disabledTools?: readonly string[];
   forceAskTools?: readonly string[];
   allowedCommands: readonly string[];
+  /** Commands that always ask, like the built-in guardrails; read only from user settings. */
+  alwaysAskCommands?: readonly AlwaysAskCommand[];
   protectedPaths: readonly string[];
 }
 
@@ -102,7 +104,7 @@ export function decide(input: PolicyInput): PolicyDecision {
           : { action: 'ask', reason: 'Tools of MCP servers ask before they run, in every approval mode, until you allow them.' };
       }
       // Guardrails win over the allow-list and over Auto mode: these commands always need a human.
-      const guardrails = [...commandGuardrails(input.command ?? ''), ...(input.risks ?? [])];
+      const guardrails = [...commandGuardrails(input.command ?? '', settings.alwaysAskCommands), ...(input.risks ?? [])];
       if (guardrails.length) return { action: 'ask', reason: guardrails[0]! };
       if (input.command && matchesAllowList(input.command, settings.allowedCommands)) {
         return { action: 'allow', reason: 'Ran without asking (in your allowed commands).' };
