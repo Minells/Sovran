@@ -626,7 +626,7 @@ export class AgentRunner {
       userInstructions: o.userInstructions,
       projectInstructions: o.projectInstructions,
     });
-    const { contextWindow, budgetTokens } = this.inputBudget(o);
+    const { contextWindow, budgetTokens, knownWindow } = this.inputBudget(o);
     const schemaTokens = toolMode === 'native' ? estimateTokens(JSON.stringify(schemas), this.charsPerToken) : 0;
     // Prompted tools are described inside the system prompt; the breakdown still counts them as tools.
     const promptedToolTokens =
@@ -661,6 +661,7 @@ export class AgentRunner {
       targeted: targeted && continueId ? { ...targeted, messageId: continueId } : targeted,
       secrets: o.secrets,
       charsPerToken: this.charsPerToken,
+      contextWindow: knownWindow,
     });
     return {
       offered: new Map(tools.map((tool) => [tool.name, tool])),

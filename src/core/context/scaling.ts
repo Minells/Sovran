@@ -69,6 +69,15 @@ export function attachmentLimits(contextWindow: number | undefined): {
   };
 }
 
+/**
+ * The share of the input budget, after the system prompt and tool definitions, that attached files may fill in one
+ * request. It grows with the window so that an attachment within `attachmentLimits` is not cut again when the request
+ * is built; small windows keep the 35% Sovran always used.
+ */
+export function attachmentBudgetShare(contextWindow: number | undefined): number {
+  return { base: 0.35, large: 0.4, xl: 0.5 }[contextTier(contextWindow)];
+}
+
 /** How large a file the targeted context may read, and how many excerpts it may add to a request. */
 export function targetedContextLimits(contextWindow: number | undefined): { maxFileBytes: number; maxExcerpts: number } {
   return contextTier(contextWindow) === 'xl'
