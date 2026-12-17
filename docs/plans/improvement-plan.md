@@ -641,6 +641,24 @@ la richiesta rifiutata risulti oltre il budget (almeno del 10%, mai sotto 2,5) e
 compattazione automatica è attiva e tagliando i turni vecchi altrimenti. Un secondo rifiuto viene segnalato con il suo
 suggerimento.
 
+## Aggiornamento — verifica delle evidenze E1–E6 su contesto e latenza (2026-12-17)
+
+Un'analisi esterna proponeva sei limiti da rendere adattivi per i modelli con finestra ≥128K, sempre con il tier
+`base` invariato. Verifica sul codice di `feat/ui-ux-improvements`: **2 confermate e implementate, 4 respinte.** Ogni
+modifica fatta passa da `scaling.ts`; decisione registrata come ADR-038.
+
+| ID | Proposta | Esito | Motivo |
+|---|---|---|---|
+| E1 | Quota dei tool caricati in anticipo 10% / 15% / 25% | Respinta (rimandata a una misura) | Il 10% (ADR-034) non è un limite pensato per i modelli piccoli: è il compromesso, dichiarato aperto nel piano dei tool on demand, tra un round trip in più e accuratezza nella scelta del tool e prefill. Un'unità esclusa non è persa: il router e `load_tools` la caricano quando serve. Il 25% di 124K porterebbe ~31K token di definizioni in ogni richiesta, su hardware locale. Si cambia solo dopo una misura su Maia/GLM con un server MCP reale (tool scelti, tempo di prefill) |
+| E2 | Turni tenuti dalla compattazione 2 / 4 / 6 | Respinta | La premessa è falsa: la compattazione parte solo quando la richiesta non entra più nella finestra (`droppedTurns > 0`, una volta per run), non "anche se il modello ha spazio". Con 6, una chat con al più 6 messaggi utente (il caso tipico: un task lungo in pochi messaggi) non ha nulla da compattare (`planCompaction` → `null`) e i turni vengono scartati senza riassunto. Tenerne di più libera anche meno spazio. Se servirà, l'alternativa giusta è tenere i turni recenti per budget di token, non per numero |
+| E3 | Quota degli allegati 35% / 40% / 50% | Confermata, implementata | Incoerenza reale con P3: a 128K `attachmentLimits` ammette un file di 179 200 caratteri, ma `fitAttachments` gli lasciava ~40K token (~139K caratteri) e lo tagliava di nuovo. Con il 50% entra intero (test in `contextScaling.test.ts`). `base` resta 35% |
+| E4 | Riassunto 800 parole / 2 400 token da 128K | Confermata con correzione, implementata | La proposta leggeva la finestra con un fallback di 32 768 e una soglia fissa, fuori da `scaling.ts`: ora `summaryLimits(knownContextWindow(...))`, quindi un modello sconosciuto resta a 400/1 200. Il transcript lascia spazio alla risposta più lunga (`maxTokens + 300`, cioè i 1 500 di prima per il riassunto standard). Richiesta identica per `base` e `large` (test in `agentRunner.test.ts`) |
+| E5 | Letture parallele 8 da 128K | Respinta | Il limite protegge la macchina (le ricerche avviano `rg`), non dipende dalla finestra del modello: un modello da 128K locale carica anzi di più la stessa macchina. Il guadagno è di millisecondi contro secondi di latenza del modello. ADR-035 fissa "al massimo quattro" |
+| E6 | Terzo retry (8 s) da 128K | Respinta | I retry ripartono da zero dopo ogni passo riuscito (`state.retries = 0`), quindi sono per passo, non per sessione: 80 iterazioni non rendono un passo più fragile. La disponibilità del server non dipende dalla finestra. Dopo i retry la run si ferma con **Try again** (decisione su B1 fase 2) |
+
+Commit: `perf(core): scale attachment budget share by context window`,
+`perf(core): allow richer summaries for large context windows`. `webview/` e impostazioni non cambiano.
+
 ## Aggiornamento — UI/UX e uso quotidiano (2026-12-17)
 
 Chiusi i punti A–C, la fase successiva riguarda l'esperienza d'uso di Sovran: chat, composer, approvazioni,
