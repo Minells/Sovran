@@ -78,6 +78,8 @@ exports.run = async function run() {
     assert.ok(cfg.get('security.protectedPaths').includes('**/.env'));
     // Chats are named by the model by default (owner decision, ADR-023); the first-words title shows until it arrives.
     assert.strictEqual(cfg.get('sessions.generateTitles'), true);
+    // Command output is in the chat; the Sovran terminal opens only when the user turns the mirror on (U1).
+    assert.strictEqual(cfg.get('terminal.mirrorToTerminal'), false);
     assert.deepStrictEqual(cfg.get('mcp.servers'), []);
     assert.deepStrictEqual(cfg.get('tools.disabled'), []);
     assert.deepStrictEqual(cfg.get('tools.forceAsk'), []);

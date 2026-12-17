@@ -151,7 +151,7 @@ Sovran reads context window and output limits from the server when it reports th
 | Tool | What it does |
 |---|---|
 | **Files and search** | Read, list and search files (ripgrep, `.gitignore`-aware), and edit them with exact search and replace |
-| **Terminal** | Runs approved commands, mirrored in a Sovran terminal, with a timeout |
+| **Terminal** | Runs approved commands with a timeout, output in the chat and optionally mirrored in a Sovran terminal |
 | **Native Git** | Status, diff, log, show and branches. In Act, approved staging, commits, fetch, push, fast-forward pull and rebase |
 | **Diagnostics** | Reads the editor's Problems for a file or folder, filtered by severity |
 | **Semantic navigation** | File symbols, go to definition and find references, using your language extensions |

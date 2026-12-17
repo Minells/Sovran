@@ -818,7 +818,7 @@ function baseState(): AppState {
       ],
       maxIterations: 25,
       terminalTimeoutSeconds: 120,
-      mirrorToTerminal: true,
+      mirrorToTerminal: false,
       openDiffOnProposal: true,
       includeActiveEditor: true,
       autoCompact: true,

@@ -17,6 +17,8 @@ pre-releases and even minor versions are stable releases.
 
 ### Changed
 
+- Commands no longer open the Sovran terminal by default: their output is in the chat, under each command. Turn
+  **Settings → Agent → Show commands in a terminal** (`sovran.terminal.mirrorToTerminal`) on to mirror them again.
 - Models whose context window Sovran knows (set on the model or reported by the server) get limits that grow with it:
   more steps per request (50 from 32K tokens, 80 from 128K), longer tool results, more of each attached file and more
   automatic context. Values you set yourself always win, and models with small or unknown windows keep the limits

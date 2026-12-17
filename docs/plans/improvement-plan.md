@@ -660,7 +660,7 @@ Metodo, come per i punti precedenti:
 
 | ID | Richiesta | Esito della verifica | File | Stato |
 |---|---|---|---|---|
-| — | Da compilare con le migliorie richieste dal proprietario | — | — | — |
+| U1 | Non aprire il terminale di VS Code a ogni comando: l'output si legge già nella tendina del comando in chat | Confermato. Lo fa `TerminalMirror` (`src/extension/adapters/NodeProcessRunner.ts`), che apre e porta in primo piano il terminale "Sovran" a ogni comando. Esiste già l'impostazione `sovran.terminal.mirrorToTerminal` (Settings → Agent), ma era attiva di default. L'output in chat non dipende dal mirror. Decisione del proprietario: default `false`, impostazione e mirror restano per chi li vuole, sempre `application`-scoped | `package.json`, `src/extension/config.ts`, `webview/src/components/Settings.tsx`, `webview/src/dev/mockHost.ts`, `tests/extension/suite.cjs`, `README.md`, `docs/USER_GUIDE.md`, `docs/PRODUCT_REQUIREMENTS.md`, `CHANGELOG.md` | fatto |
 
 ## Rischi e mitigazioni
 

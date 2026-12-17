@@ -249,8 +249,9 @@ export function readSettings(): HostSettings {
     customInstructions: readCustomInstructions(),
     persistSessions: setting('sessions.persist', true),
     openDiffOnProposal: setting('diff.openOnProposal', true),
-    // Command visibility is a safety property: a workspace must not be able to hide the terminal mirror.
-    mirrorToTerminal: userSetting('terminal.mirrorToTerminal', true),
+    // User scope only: a workspace must not decide whether commands open a terminal. Off by default, because every
+    // command and its output are already shown in the chat.
+    mirrorToTerminal: userSetting('terminal.mirrorToTerminal', false),
     // User scope only: a workspace must not decide which credentials its commands can read.
     hideSecretVariables: userSetting<unknown>('terminal.hideSecretVariables', false) === true,
     autoCompact: setting('context.autoCompact', true),

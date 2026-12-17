@@ -665,8 +665,8 @@
           },
           "sovran.terminal.mirrorToTerminal": {
             "type": "boolean",
-            "default": true,
-            "description": "Mirror agent command output to a Sovran terminal panel. User settings only.",
+            "default": false,
+            "description": "Also mirror agent command output to a Sovran terminal panel. The output is always in the chat, under each command. User settings only.",
             "scope": "application",
             "order": 3
           },
