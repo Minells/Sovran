@@ -2699,6 +2699,20 @@ describe('MCP servers', () => {
       patch: { mcp: { active: true, servers: [{ ...context7, enabled: true, status: 'connected' }] } },
     });
     expect(within(card).getByRole('status')).toHaveTextContent('Connected');
+    host({
+      type: 'patch',
+      patch: {
+        mcp: {
+          active: true,
+          servers: [
+            { ...context7, enabled: true, status: 'reconnecting', error: 'The server stopped: socket hang up' },
+          ],
+        },
+      },
+    });
+    expect(within(card).getByRole('status')).toHaveTextContent('Reconnecting');
+    expect(within(card).getByText('The server stopped: socket hang up Sovran is connecting it again.')).toBeVisible();
+    expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('saves and launches managed Chrome debugging from the browser card', async () => {

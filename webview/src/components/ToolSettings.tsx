@@ -105,6 +105,7 @@ function ChatToolGroups({ app, inSettings = false }: { app: AppState; inSettings
     } else if (server) {
       if (!app.mcp.active) description = 'Unavailable in Restricted Mode';
       else if (server.status === 'starting') description = 'Connecting…';
+      else if (server.status === 'reconnecting') description = 'Reconnecting…';
       else if (server.status !== 'connected') description = 'Disconnected';
       else if (app.mode === 'plan') description = 'Available in Act mode';
     }
