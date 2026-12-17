@@ -42,6 +42,7 @@ const baseState = (over: Partial<AppState> = {}): AppState => ({
   settings: {
     defaultApprovalMode: 'ask',
     allowedCommands: ['npm test'],
+    alwaysAskCommands: [{ command: 'gcloud' }],
     protectedPaths: ['**/.env'],
     disabledTools: [],
     forceAskTools: [],
@@ -1541,6 +1542,35 @@ describe('settings view', () => {
     expect(sent).toContainEqual({
       type: 'updateSetting',
       setting: { key: 'approvals.allowedCommands', value: [] },
+    });
+  });
+
+  it('edits the commands that always ask, with an optional reason', async () => {
+    mount(settingsState());
+    await openArea('Approvals');
+    await clickButton(/^Approval defaults and exceptions/);
+    const command = screen.getByLabelText('Commands that always ask');
+    await userEvent.type(command, 'GCLOUD');
+    expect(screen.getByText('Already in the list.')).toBeInTheDocument();
+    expect(within(command.closest('.sv-field') as HTMLElement).getByRole('button', { name: 'Add' })).toBeDisabled();
+    await userEvent.clear(command);
+    await userEvent.type(command, '  aws   s3 rm ');
+    await userEvent.type(
+      screen.getByLabelText('Reason shown when it asks (optional)'),
+      'Deletes cloud storage.{Enter}',
+    );
+    expect(sent).toContainEqual({
+      type: 'updateSetting',
+      setting: {
+        key: 'approvals.alwaysAskCommands',
+        value: [{ command: 'gcloud' }, { command: 'aws s3 rm', reason: 'Deletes cloud storage.' }],
+      },
+    });
+    expect(command).toHaveValue('');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove gcloud' }));
+    expect(sent).toContainEqual({
+      type: 'updateSetting',
+      setting: { key: 'approvals.alwaysAskCommands', value: [] },
     });
   });
 

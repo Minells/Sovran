@@ -10,7 +10,8 @@ pre-releases and even minor versions are stable releases.
 - `sovran.agent.customInstructions`: your own instructions for every chat and workspace, sent after Sovran's rules and
   before the project's `AGENTS.md`. Only user settings are honored.
 - `sovran.approvals.alwaysAskCommands`: commands that always ask before they run, like the built-in guardrails, also
-  in Auto mode and when allowed. Entries are command words such as `aws s3 rm`, not regular expressions.
+  in Auto mode and when allowed. Entries are command words such as `aws s3 rm`, not regular expressions. Edit them in
+  **Settings → Approvals**, each with an optional reason shown when the command asks.
 - `/export` and **Sovran: Export Chat as Markdown…** save the chat as a Markdown file, with tool calls, diffs and
   shortened command output. Reasoning and attached file contents are left out, and secrets are masked.
 

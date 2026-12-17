@@ -800,6 +800,7 @@ function baseState(): AppState {
     settings: {
       defaultApprovalMode: 'ask',
       allowedCommands: ['npm test', 'git status', 'npm run lint'],
+      alwaysAskCommands: [{ command: 'aws s3 rm', reason: 'Deletes files in cloud storage.' }, { command: 'gcloud' }],
       protectedPaths: ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/id_rsa*', '**/.git/**'],
       disabledTools: [],
       forceAskTools: [],
@@ -1031,6 +1032,7 @@ onPost((m) => {
           'tools.forceAsk': 'forceAskTools',
           'approvals.mode': 'defaultApprovalMode',
           'approvals.allowedCommands': 'allowedCommands',
+          'approvals.alwaysAskCommands': 'alwaysAskCommands',
           'security.protectedPaths': 'protectedPaths',
           'agent.maxIterations': 'maxIterations',
           'terminal.timeoutSeconds': 'terminalTimeoutSeconds',
