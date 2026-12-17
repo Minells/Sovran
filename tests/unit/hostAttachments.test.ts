@@ -292,12 +292,11 @@ describe('attachment limits', () => {
   /** Makes the next request use a model with this window, as the chosen model in Settings would. */
   const useModel = (model: { id: string; contextWindow?: number }) => {
     const c = controller as unknown as {
-      providers: unknown[];
-      selected: unknown;
+      providerStore: { current: unknown[]; act: unknown };
       deps: { capabilities: { get(): undefined } };
     };
-    c.providers = [{ id: 'p', name: 'P', baseUrl: 'http://localhost:1', models: [model] }];
-    c.selected = { providerId: 'p', modelId: model.id };
+    c.providerStore.current = [{ id: 'p', name: 'P', baseUrl: 'http://localhost:1', models: [model] }];
+    c.providerStore.act = { providerId: 'p', modelId: model.id };
     c.deps.capabilities = { get: () => undefined };
   };
 
