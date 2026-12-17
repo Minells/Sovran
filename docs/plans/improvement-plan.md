@@ -592,7 +592,7 @@ Ogni fase è una o più PR indipendenti da `main`, con commit Conventional Commi
 | Fase | Contenuto | Dipende da | File coinvolti | Branch | Verifica |
 |---|---|---|---|---|---|
 | 0 | A3 output del packaging | — | `package.json`, `.gitignore`, `docs/RELEASING.md`, `docs/DEVELOPMENT.md` | fatto su `perf/large-context-models` | `npm run package`, `npm run verify:vsix -- .artifacts/*.vsix` |
-| 0b | C1/C7 note e bump facoltativo | — | `docs/IMPLEMENTATION_STATUS.md`, `package.json`, `package-lock.json`, `THIRD_PARTY_NOTICES.md`, `.github/dependabot.yml` | note fatte su `perf/large-context-models`, bump non fatto | `npm run check`, `npm run test -- tests/integration/webFetch.test.ts` |
+| 0b | C1/C7 note e bump facoltativo | — | `docs/IMPLEMENTATION_STATUS.md`, `package.json`, `package-lock.json`, `THIRD_PARTY_NOTICES.md`, `.github/dependabot.yml` | note fatte su `perf/large-context-models`, bump fatto su `refactor/controller-services` | `npm run check`, `npm run test -- tests/integration/webFetch.test.ts` |
 | 1 | A2 refactor di `run()` | — | `src/core/agent/agentRunner.ts`, `tests/unit/agentRunner.test.ts` (1 test nuovo) | fatto su `perf/large-context-models` | `npm run check`; diff dei test: nessun assert modificato |
 | 2a | B1 fase 1 recupero da `context_length` | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | fatto su `perf/large-context-models` | `npm run check` |
 | 2b | C5 guard sui fallimenti di protocollo | 1 | `agentRunner.ts`, `tests/unit/agentRunner.test.ts`, `docs/ARCHITECTURE.md` §5 | fatto su `perf/large-context-models` | `npm run check` |
