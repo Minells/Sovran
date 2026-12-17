@@ -483,6 +483,13 @@ flowchart LR
   `deactivate` awaits `McpHost.dispose()`, which ends HTTP sessions and stops local processes. Disconnect withdraws
   tools before closing the transport. Restart checks its generation after closing so it cannot revive a replaced or
   disabled connection.
+- **Reconnection (ADR-037).** A server that stops after at least 10 seconds connected shows `reconnecting` and is
+  started again after 2, 10 and 30 seconds, one wait per attempt; a start that fails during these attempts tries the
+  next one, except a configuration problem (`McpConfigError`). With the attempts used up the server stays in `error`
+  until the user restarts it. The count starts over after five minutes connected or a restart by the user. Stop,
+  disable, Restricted Mode and dispose cancel a pending attempt. Calls made meanwhile fail with an error that tells
+  the model the server is coming back. There is no periodic health check: `onclose` already reports a local server
+  that stops, and a remote one shows up at its next call.
 
 ### Managed profiles and chat selection
 

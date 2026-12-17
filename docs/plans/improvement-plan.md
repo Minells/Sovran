@@ -580,7 +580,7 @@ Ogni fase è una o più PR indipendenti da `main`, con commit Conventional Commi
 | 4b | A1 `AttachmentService` | 4a | `SovranController.ts`, `src/extension/attachments.ts`, `hostAttachments.test.ts` | fatto su `refactor/controller-services` | idem |
 | 4c | A1 `ProviderStore` | 4b | `SovranController.ts`, `src/extension/providerStore.ts`, test nuovi | fatto su `refactor/controller-services` (`tests/unit/providerStore.test.ts`) | idem |
 | 4d | A1 `SurfaceHub` | 4c | `SovranController.ts`, `src/extension/surfaces.ts` | fatto su `refactor/controller-services` (`tests/unit/surfaceHub.test.ts`) | idem |
-| 5b | C6 riconnessione MCP | — | `src/core/mcp/hub.ts`, `src/core/mcp/status.ts`, webview (stato), `mcp.test.ts` | `feat/mcp-reconnect` | `npm run check`, `npm run test:extension` |
+| 5b | C6 riconnessione MCP | — | `src/core/mcp/hub.ts`, `src/core/mcp/status.ts`, webview (stato), `mcp.test.ts` | fatto su `refactor/controller-services` (ADR-037) | `npm run check`, `npm run test:extension` |
 | 5c | C2 runtime MCP separato | misura prima | `scripts/build-host.mjs`, `hub.ts`, `McpTransports.ts`, `.vscodeignore`, `scripts/verify-vsix.mjs` | `perf/lazy-mcp-runtime` | `npm run check`, `npm run build`, `npm run package`, `npm run verify:vsix`, `npm run test:extension` sul VSIX |
 
 Esempi di messaggi di commit: `refactor(core): extract provider error recovery from AgentRunner.run`,
