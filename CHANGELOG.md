@@ -7,6 +7,10 @@ pre-releases and even minor versions are stable releases.
 
 ### Added
 
+- Under the output of a command in the chat, **Copy output** copies it and **Open in terminal** opens a terminal in the
+  same folder with the command typed, to run it again and read all of its output. Commands with line breaks, tabs or
+  hidden characters are not typed.
+
 - `sovran.agent.customInstructions`: your own instructions for every chat and workspace, sent after Sovran's rules and
   before the project's `AGENTS.md`. Only user settings are honored.
 - `sovran.approvals.alwaysAskCommands`: commands that always ask before they run, like the built-in guardrails, also

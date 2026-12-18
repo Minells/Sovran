@@ -690,6 +690,13 @@ a {
   min-width: 0;
 }
 
+.sv-tool__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: var(--sv-s1);
+}
+
 .sv-output {
   margin: 0;
   max-height: 280px;

@@ -8,7 +8,8 @@ import { useStore } from '../state/store';
 import { ApprovalDetail, approvalAnchor } from './Approval';
 import { DiffView } from './Diff';
 import { canResume, testOutcome, type TaskAction, type TaskState } from '../../../src/core/sessions/task';
-import type { ContextOrigin, ContextSource } from '../../../src/core/sessions/model';
+import type { ContextOrigin, ContextSource, ToolDisplay } from '../../../src/core/sessions/model';
+import { canTypeInTerminal } from '../../../src/core/permissions/shell';
 import { StickyPrompt } from './StickyPrompt';
 import { Button, Icon, IconButton, Mark } from './primitives';
 
@@ -170,8 +171,7 @@ function ToolResultDetail({ result }: { result: ToolMessageView }) {
       </>
     );
   }
-  if (d?.kind === 'command')
-    return <pre className="sv-output">{`$ ${d.command}\n${d.output || '(no output)'}`}</pre>;
+  if (d?.kind === 'command') return <CommandResult callId={result.toolCallId} display={d} />;
   if (d?.kind === 'list' && result.status === 'success') {
     return (
       <ul className="sv-list">
@@ -529,19 +529,52 @@ function UserBlock({ message, canEdit }: { message: UserMessageView; canEdit: bo
   );
 }
 
-function CopyButton({ text }: { text: string }) {
+/** Copies text to the clipboard; `copied` stays true for a moment afterwards, for the button to confirm it. */
+function useCopy(): [copied: boolean, copy: (text: string) => void] {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1500);
     return () => clearTimeout(t);
   }, [copied]);
+  return [copied, (text) => void navigator.clipboard?.writeText(text).then(() => setCopied(true))];
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, copy] = useCopy();
   return (
-    <IconButton
-      icon={copied ? 'check' : 'copy'}
-      label={copied ? 'Copied' : 'Copy response'}
-      onClick={() => void navigator.clipboard?.writeText(text).then(() => setCopied(true))}
-    />
+    <IconButton icon={copied ? 'check' : 'copy'} label={copied ? 'Copied' : 'Copy response'} onClick={() => copy(text)} />
+  );
+}
+
+/**
+ * A command that ran, with its output, and two ways to take it further now that commands no longer open a terminal by
+ * default: copy the output (shortened like the model's copy when it was long), or open a terminal with the command
+ * typed, to run it again and read all of it.
+ */
+function CommandResult({ callId, display }: { callId: string; display: Extract<ToolDisplay, { kind: 'command' }> }) {
+  const [copied, copy] = useCopy();
+  return (
+    <>
+      <pre className="sv-output">{`$ ${display.command}\n${display.output || '(no output)'}`}</pre>
+      <div className="sv-tool__actions">
+        {display.output ? (
+          <Button variant="ghost" icon={copied ? 'check' : 'copy'} onClick={() => copy(display.output)}>
+            {copied ? 'Copied' : 'Copy output'}
+          </Button>
+        ) : null}
+        {canTypeInTerminal(display.command) ? (
+          <Button
+            variant="ghost"
+            icon="terminal"
+            title="Open a terminal in the same folder with this command typed. It runs when you press Enter."
+            onClick={() => post({ type: 'openCommandInTerminal', callId })}
+          >
+            Open in terminal
+          </Button>
+        ) : null}
+      </div>
+    </>
   );
 }
 

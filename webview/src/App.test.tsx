@@ -1288,6 +1288,58 @@ describe('approval modes', () => {
     expect(screen.getByLabelText('Ran without asking (Auto mode).')).toHaveTextContent('auto');
   });
 
+  describe('command output', () => {
+    const commandResult = (command: string, output: string) =>
+      baseState({
+        session: {
+          id: 's',
+          title: 't',
+          messages: [
+            {
+              role: 'assistant',
+              id: 'a',
+              content: '',
+              createdAt: 0,
+              toolCalls: [{ id: 'c1', name: 'execute_terminal', arguments: JSON.stringify({ command }) }],
+            },
+            {
+              role: 'tool',
+              id: 't',
+              toolCallId: 'c1',
+              toolName: 'execute_terminal',
+              content: output,
+              status: 'success',
+              summary: 'exit 0 · 1.0s',
+              createdAt: 0,
+              display: { kind: 'command', command, cwd: '.', output, exitCode: 0, timedOut: false },
+            },
+          ],
+        },
+      });
+
+    it('copies the output and opens the command in a terminal, typed and not run', async () => {
+      const writeText = vi.fn(() => Promise.resolve());
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      mount(commandResult('npm test', 'Tests  148 passed'));
+      await userEvent.click(screen.getByRole('button', { name: /npm test/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'Copy output' }));
+      expect(writeText).toHaveBeenCalledWith('Tests  148 passed');
+      expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+      const open = screen.getByRole('button', { name: 'Open in terminal' });
+      expect(open).toHaveAttribute('title', expect.stringContaining('runs when you press Enter'));
+      await userEvent.click(open);
+      expect(sent).toContainEqual({ type: 'openCommandInTerminal', callId: 'c1' });
+    });
+
+    it('offers neither action when there is nothing to copy and the command spans lines', async () => {
+      mount(commandResult('echo one\necho two', ''));
+      await userEvent.click(screen.getByRole('button', { name: /echo one/ }));
+      expect(screen.getByText(/\(no output\)/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Copy output' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Open in terminal' })).not.toBeInTheDocument();
+    });
+  });
+
   it('never presents a file outside the workspace as included', () => {
     mount(
       baseState({
