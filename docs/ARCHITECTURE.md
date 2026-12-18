@@ -410,7 +410,8 @@ its webview attached while the view is resolved) and any number of chats in edit
 The decision for a pending approval is a card between the conversation and the chat input (`ApprovalBar`), so it never
 scrolls away, and it is where the eyes are after sending a message; it replaces the run status line while it waits. It
 uses neutral surfaces and VS Code's own button colours (`--vscode-button-*`), not the brand accent. It holds every decision (approve, reject, reject with feedback, always allow, apply future edits in this
-chat) and the short facts a decision needs (the command, warnings, the reason an unattended mode still asks). A long
+chat) and the short facts a decision needs: the command, and one quiet line saying why it asks (`ApprovalNotice`: the
+reason an unattended mode still asks, or the first warning; further warnings behind "+N more" and in the tooltip). A long
 proposal (the diff) is read inline under its tool call (`ApprovalDetail`), which cannot be folded while pending.
 
 ### Pinned message

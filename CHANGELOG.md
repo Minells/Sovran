@@ -21,6 +21,9 @@ pre-releases and even minor versions are stable releases.
 
 ### Changed
 
+- The approval card says why an action asks in one quiet line instead of a yellow banner and a list: the reason Auto
+  mode still asks, or the first warning. More warnings open from **+N more** and show in the tooltip, so the card is
+  smaller.
 - Commands no longer open the Sovran terminal by default: their output is in the chat, under each command. Turn
   **Settings → Agent → Show commands in a terminal** (`sovran.terminal.mirrorToTerminal`) on to mirror them again.
 - Models whose context window Sovran knows (set on the model or reported by the server) get limits that grow with it:
