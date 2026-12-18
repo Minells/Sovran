@@ -40,6 +40,7 @@ import {
   type SessionSummary,
   type UserMessage,
 } from '../core/sessions/model';
+import { commandToType } from '../core/sessions/commandToType';
 import { generateTitle } from '../core/sessions/titles';
 import { canResume, taskFacts, type TaskAction } from '../core/sessions/task';
 import { redact } from '../core/security/redact';
@@ -480,6 +481,8 @@ export class SovranController implements vscode.Disposable {
           );
         case 'openApprovalDiff':
           return await this.approvals.showDiff(msg.id);
+        case 'openCommandInTerminal':
+          return await this.openCommandInTerminal(surface, msg.callId);
         case 'newSession':
           return this.newSession(surface);
         case 'openSession':
@@ -2059,6 +2062,27 @@ export class SovranController implements vscode.Disposable {
       preview: true,
       viewColumn: this.editorColumn(surface),
     });
+  }
+
+  /** Opens a terminal where a command of the chat ran, with the command typed: the user reads it and presses Enter. */
+  private async openCommandInTerminal(surface: Surface, callId: string) {
+    if (!vscode.workspace.isTrusted) {
+      return this.surfaces.notice('warning', 'Trust the workspace to run commands from the chat.', surface);
+    }
+    const found = commandToType(surface.session, callId);
+    if ('error' in found) return this.surfaces.notice('warning', found.error, surface);
+    let cwd: string;
+    try {
+      cwd = (await resolveAndVerify(found.cwd, this.deps.workspace)).absolute;
+    } catch {
+      return this.surfaces.notice('warning', `Cannot open a terminal in ${found.cwd}: it is not inside the workspace.`, surface);
+    }
+    if ((await this.deps.workspace.stat(cwd))?.type !== 'directory') {
+      return this.surfaces.notice('warning', `Cannot open a terminal in ${found.cwd}: the folder no longer exists.`, surface);
+    }
+    const terminal = vscode.window.createTerminal({ name: 'Sovran', cwd, iconPath: new vscode.ThemeIcon('terminal') });
+    terminal.show();
+    terminal.sendText(found.command, false);
   }
 
   private async openExternal(url: string) {

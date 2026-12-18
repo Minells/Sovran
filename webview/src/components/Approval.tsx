@@ -171,9 +171,19 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
       ?.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
   };
 
-  // In an unattended mode the bar explains why this action still needs a human, without repeating a listed warning.
+  // In an unattended mode the bar says why this action still needs a human, first, then the warnings about it.
   const paused = app.approvalMode !== 'ask' && !!approval.reason;
-  const reasonListed = d.kind === 'command' && !!approval.reason && d.warnings.includes(approval.reason);
+  const notice = (
+    <ApprovalNotice
+      lead={paused ? `${approvalOption(app.approvalMode).label} mode still asks:` : undefined}
+      reasons={[
+        ...new Set([
+          ...(paused && approval.reason ? [approval.reason] : []),
+          ...(d.kind === 'command' || d.kind === 'git' ? d.warnings : []),
+        ]),
+      ]}
+    />
+  );
   const target =
     d.kind === 'web' ? d.url : d.kind === 'command' || d.kind === 'mcp' || d.kind === 'git' ? null : d.path;
 
@@ -236,22 +246,15 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
         ) : null}
       </div>
 
-      {paused ? (
-        <div className="sv-approval__paused" role="note">
-          <Icon name="shield" />
-          <span>
-            {approvalOption(app.approvalMode).label} mode still asks here
-            {reasonListed ? ', for the reason below.' : `: ${approval.reason}`}
-          </span>
-        </div>
-      ) : null}
-
       {d.kind === 'web' ? (
-        <div className="sv-approval__meta">
-          Reads this public URL and its robots.txt, with up to 3 redirects per resource within the same
-          origin. No login or browser cookies. Page body up to 1 MiB, robots.txt up to 128 KiB and 30 seconds
-          total. Every URL asks for approval.
-        </div>
+        <>
+          <div className="sv-approval__meta">
+            Reads this public URL and its robots.txt, with up to 3 redirects per resource within the same
+            origin. No login or browser cookies. Page body up to 1 MiB, robots.txt up to 128 KiB and 30 seconds
+            total. Every URL asks for approval.
+          </div>
+          {notice}
+        </>
       ) : d.kind === 'git' ? (
         <>
           <button type="button" className="sv-link-btn" onClick={showDetail}>
@@ -266,26 +269,21 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
               {d.target.refs.map(revealHidden).join('\n')}
             </pre>
           ) : null}
-          <ul className="sv-approval__warnings">
-            {d.warnings.map((warning) => (
-              <li key={warning}>{warning}</li>
-            ))}
-          </ul>
+          {notice}
         </>
       ) : d.kind === 'command' ? (
         <>
           <pre className="sv-approval__command">{revealHidden(d.command)}</pre>
-          <div className="sv-approval__meta">{d.cwd === '.' ? 'in the workspace folder' : `in ${d.cwd}`}</div>
-          {d.warnings.length ? (
-            <ul className="sv-approval__warnings">
-              {d.warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          ) : null}
+          <div className="sv-approval__facts">
+            <div className="sv-approval__meta">{d.cwd === '.' ? 'in the workspace folder' : `in ${d.cwd}`}</div>
+            {notice}
+          </div>
         </>
       ) : d.kind === 'read' ? (
-        <div className="sv-approval__meta">{d.reason}</div>
+        <>
+          <div className="sv-approval__meta">{d.reason}</div>
+          {notice}
+        </>
       ) : d.kind === 'mcp' ? (
         <>
           {d.hints.length ? (
@@ -308,8 +306,11 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
           <pre className="sv-approval__command sv-approval__arguments" aria-label="Arguments">
             {revealHidden(d.arguments)}
           </pre>
+          {notice}
         </>
-      ) : null}
+      ) : (
+        notice
+      )}
 
       {step === 'decide' ? (
         <div className="sv-approval-bar__options">
@@ -419,6 +420,37 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
         </div>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * Why an action asks, in one quiet line instead of a banner and a list: the reason Auto or Auto-edit still asks, or the
+ * first warning, in full. More warnings open from "+N more", and every reason shows in the tooltip.
+ */
+function ApprovalNotice({ lead, reasons }: { lead?: string; reasons: readonly string[] }) {
+  const [open, setOpen] = useState(false);
+  const [first, ...more] = reasons;
+  if (first === undefined) return null;
+  return (
+    <div className="sv-approval__notice" role="note" title={reasons.join('\n')}>
+      <Icon name="shield" />
+      <div className="sv-approval__notice-body">
+        {lead ? <span className="sv-approval__notice-lead">{lead} </span> : null}
+        <span className="sv-approval__notice-reason">{first}</span>
+        {more.length && open ? (
+          <ul className="sv-approval__notice-more">
+            {more.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+      {more.length ? (
+        <button type="button" className="sv-link-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Less' : `+${more.length} more`}
+        </button>
+      ) : null}
+    </div>
   );
 }
 

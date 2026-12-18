@@ -1221,9 +1221,7 @@ describe('approval modes', () => {
         approvals: [{ ...commandApproval().approvals[0]!, reason: 'Pushes commits to a remote repository.' }],
       }),
     );
-    expect(screen.getByRole('note')).toHaveTextContent(
-      'Auto mode still asks here: Pushes commits to a remote repository.',
-    );
+    expect(screen.getByRole('note')).toHaveTextContent('Auto mode still asks: Pushes commits to a remote repository.');
   });
 
   it('does not repeat a reason that is already listed as a warning', () => {
@@ -1231,8 +1229,39 @@ describe('approval modes', () => {
     const base = commandApproval().approvals[0]!;
     const detail = base.detail.kind === 'command' ? { ...base.detail, warnings: [reason] } : base.detail;
     mount(commandApproval({ approvalMode: 'auto', approvals: [{ ...base, reason, detail }] }));
-    expect(screen.getByRole('note')).toHaveTextContent('Auto mode still asks here, for the reason below.');
+    expect(screen.getByRole('note')).toHaveTextContent(`Auto mode still asks: ${reason}`);
     expect(screen.getAllByText(reason)).toHaveLength(1);
+  });
+
+  it('says why a command asks in one quiet line, with the other warnings a click or a hover away', async () => {
+    const reason = 'Pushes commits to a remote repository.';
+    const others = ['Uses shell operators (chaining, pipes, redirection or substitution).', 'Reaches outside the workspace.'];
+    const base = commandApproval().approvals[0]!;
+    const detail = base.detail.kind === 'command' ? { ...base.detail, warnings: [reason, ...others] } : base.detail;
+    mount(commandApproval({ approvalMode: 'auto', approvals: [{ ...base, reason, detail }] }));
+    const bar = screen.getByRole('region', { name: 'Run this command?' });
+    const note = within(bar).getByRole('note');
+    // One element: no banner above the command and no list under it.
+    expect(within(bar).getAllByRole('note')).toHaveLength(1);
+    expect(within(bar).queryByRole('list')).not.toBeInTheDocument();
+    expect(note).toHaveTextContent(`Auto mode still asks: ${reason}`);
+    expect(note).toHaveAttribute('title', [reason, ...others].join('\n'));
+    expect(within(note).queryByText(others[0]!)).not.toBeInTheDocument();
+    const more = within(note).getByRole('button', { name: '+2 more' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    // Enter on the toggle opens it; it does not approve the command.
+    more.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(sent.some((m) => m.type === 'approval')).toBe(false);
+    expect(within(note).getByRole('list')).toHaveTextContent(others.join(''));
+    expect(within(note).getByRole('button', { name: 'Less' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('shows warnings without a lead in Ask mode, where asking is expected', () => {
+    const base = commandApproval().approvals[0]!;
+    const detail = base.detail.kind === 'command' ? { ...base.detail, warnings: ['Deletes files.'] } : base.detail;
+    mount(commandApproval({ approvals: [{ ...base, reason: 'Terminal commands require approval.', detail }] }));
+    expect(screen.getByRole('note')).toHaveTextContent(/^Deletes files\.$/);
   });
 
   it('runs and always allows a command prefix the user can narrow', async () => {
@@ -1286,6 +1315,58 @@ describe('approval modes', () => {
       }),
     );
     expect(screen.getByLabelText('Ran without asking (Auto mode).')).toHaveTextContent('auto');
+  });
+
+  describe('command output', () => {
+    const commandResult = (command: string, output: string) =>
+      baseState({
+        session: {
+          id: 's',
+          title: 't',
+          messages: [
+            {
+              role: 'assistant',
+              id: 'a',
+              content: '',
+              createdAt: 0,
+              toolCalls: [{ id: 'c1', name: 'execute_terminal', arguments: JSON.stringify({ command }) }],
+            },
+            {
+              role: 'tool',
+              id: 't',
+              toolCallId: 'c1',
+              toolName: 'execute_terminal',
+              content: output,
+              status: 'success',
+              summary: 'exit 0 · 1.0s',
+              createdAt: 0,
+              display: { kind: 'command', command, cwd: '.', output, exitCode: 0, timedOut: false },
+            },
+          ],
+        },
+      });
+
+    it('copies the output and opens the command in a terminal, typed and not run', async () => {
+      const writeText = vi.fn(() => Promise.resolve());
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      mount(commandResult('npm test', 'Tests  148 passed'));
+      await userEvent.click(screen.getByRole('button', { name: /npm test/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'Copy output' }));
+      expect(writeText).toHaveBeenCalledWith('Tests  148 passed');
+      expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+      const open = screen.getByRole('button', { name: 'Open in terminal' });
+      expect(open).toHaveAttribute('title', expect.stringContaining('runs when you press Enter'));
+      await userEvent.click(open);
+      expect(sent).toContainEqual({ type: 'openCommandInTerminal', callId: 'c1' });
+    });
+
+    it('offers neither action when there is nothing to copy and the command spans lines', async () => {
+      mount(commandResult('echo one\necho two', ''));
+      await userEvent.click(screen.getByRole('button', { name: /echo one/ }));
+      expect(screen.getByText(/\(no output\)/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Copy output' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Open in terminal' })).not.toBeInTheDocument();
+    });
   });
 
   it('never presents a file outside the workspace as included', () => {
@@ -2203,7 +2284,10 @@ describe('native Git approvals', () => {
         name: operation === 'commit' ? 'Commit these staged changes?' : `${verb} these files?`,
       });
       expect(within(bar).getByText(/refs\/heads\/main/)).toBeInTheDocument();
-      expect(within(bar).getByText('Hooks and signing may run programs.')).toBeInTheDocument();
+      const note = within(bar).getByRole('note');
+      expect(note).toHaveTextContent('Auto mode still asks: Git writes always ask.');
+      expect(note).toHaveAttribute('title', expect.stringContaining('Hooks and signing may run programs.'));
+      expect(within(note).getByRole('button', { name: '+2 more' })).toBeInTheDocument();
       expect(screen.getByRole('list', { name: 'Files included in the Git action' })).toHaveTextContent(
         'src/a.ts',
       );
@@ -3028,7 +3112,7 @@ describe('MCP servers', () => {
     ).toBeInTheDocument();
     expect(within(bar).getByLabelText('Arguments')).toHaveTextContent('"title": "Bug"');
     expect(within(bar).getByRole('note')).toHaveTextContent(
-      'Auto mode still asks here: Tools of MCP servers ask before they run',
+      'Auto mode still asks: Tools of MCP servers ask before they run',
     );
     // The transcript row names the tool and its server.
     expect(screen.getByText('Create issue · GitHub', { selector: '.sv-tool__target' })).toBeInTheDocument();

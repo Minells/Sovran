@@ -690,6 +690,13 @@ a {
   min-width: 0;
 }
 
+.sv-tool__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: var(--sv-s1);
+}
+
 .sv-output {
   margin: 0;
   max-height: 280px;
@@ -995,11 +1002,47 @@ a {
   overflow-y: auto;
 }
 
-.sv-approval__warnings {
-  margin: 0;
-  padding-left: 18px;
+/* Where a command runs and why it asks, read together under the command. */
+.sv-approval__facts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Why an action asks: one quiet line with a small warning mark, not a banner. */
+.sv-approval__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+  line-height: 1.45;
+}
+
+.sv-approval__notice > .codicon {
+  flex: none;
+  margin-top: 1px;
   color: var(--sv-warn);
-  font-size: var(--sv-text-sm);
+  font-size: 12px;
+}
+
+.sv-approval__notice-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.sv-approval__notice-reason {
+  color: var(--sv-fg);
+}
+
+.sv-approval__notice-more {
+  margin: 2px 0 0;
+  padding-left: 14px;
+  color: var(--sv-fg);
+}
+
+.sv-approval__notice > .sv-link-btn {
+  flex: none;
 }
 
 .sv-approval__actions {
@@ -2295,22 +2338,6 @@ body[data-surface='panel'] .sv-approval-bar {
 .sv-chip--blocked {
   color: var(--sv-muted);
   border-style: dashed;
-}
-
-.sv-approval__paused {
-  display: flex;
-  gap: var(--sv-s2);
-  align-items: flex-start;
-  padding: 6px var(--sv-s2);
-  border-left: 2px solid var(--sv-warn);
-  border-radius: 0 var(--sv-radius) var(--sv-radius) 0;
-  background: color-mix(in srgb, var(--sv-warn) 9%, transparent);
-  font-size: var(--sv-text-sm);
-}
-
-.sv-approval__paused .codicon {
-  color: var(--sv-warn);
-  margin-top: 2px;
 }
 
 .sv-allow {

@@ -7,6 +7,10 @@ pre-releases and even minor versions are stable releases.
 
 ### Added
 
+- Under the output of a command in the chat, **Copy output** copies it and **Open in terminal** opens a terminal in the
+  same folder with the command typed, to run it again and read all of its output. Commands with line breaks, tabs or
+  hidden characters are not typed.
+
 - `sovran.agent.customInstructions`: your own instructions for every chat and workspace, sent after Sovran's rules and
   before the project's `AGENTS.md`. Only user settings are honored.
 - `sovran.approvals.alwaysAskCommands`: commands that always ask before they run, like the built-in guardrails, also
@@ -17,6 +21,9 @@ pre-releases and even minor versions are stable releases.
 
 ### Changed
 
+- The approval card says why an action asks in one quiet line instead of a yellow banner and a list: the reason Auto
+  mode still asks, or the first warning. More warnings open from **+N more** and show in the tooltip, so the card is
+  smaller.
 - Commands no longer open the Sovran terminal by default: their output is in the chat, under each command. Turn
   **Settings → Agent → Show commands in a terminal** (`sovran.terminal.mirrorToTerminal`) on to mirror them again.
 - Models whose context window Sovran knows (set on the model or reported by the server) get limits that grow with it:

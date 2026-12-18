@@ -545,6 +545,8 @@ export const webviewMessageSchema = z.discriminatedUnion('type', [
     allowTool: z.literal(true).optional(),
   }),
   z.object({ type: z.literal('openApprovalDiff'), id }),
+  /** Opens a terminal with a command of the chat typed, not run. The host reads the command from the chat. */
+  z.object({ type: z.literal('openCommandInTerminal'), callId: id }),
   z.object({ type: z.literal('newSession') }),
   z.object({ type: z.literal('openSession'), id }),
   /** Opens a chat in an editor tab (focusing the tab when it is already open there). */

@@ -176,7 +176,7 @@ The current mode is always visible in the composer and the status bar.
 
 Errors tell you what went wrong and how to fix it.
 
-**Native to VS Code.** Proposed edits open in the native diff editor and are applied as undoable edits (Ctrl+Z works). Command output is in the chat, under each command, and can also be mirrored in a Sovran terminal (**Settings → Agent → Show commands in a terminal**). Other native touches:
+**Native to VS Code.** Proposed edits open in the native diff editor and are applied as undoable edits (Ctrl+Z works). Command output is in the chat, under each command, with **Copy output** and **Open in terminal**, which opens a terminal in the same folder with the command typed, ready to run again. It can also be mirrored in a Sovran terminal (**Settings → Agent → Show commands in a terminal**). Other native touches:
 
 - The model picker is a Quick Pick, and the status bar shows the model and mode.
 - The UI follows your theme, including high contrast.

@@ -194,7 +194,9 @@ Manual checks for this branch (first F5 session):
 - [ ] Onboarding: add Ollama from the preset, test the connection, add a discovered model, chat.
 - [ ] A bearer-key provider: the key prompt is a password box. The webview never shows the key. `hasKey` badge appears.
 - [ ] Act mode: an edit opens the native diff. Apply writes the file, and Ctrl+Z undoes it. Reject with feedback reaches the model.
-- [ ] A command runs only after approval. Output streams into the row and the SOVRAN terminal. Esc cancels a long command.
+- [ ] A command runs only after approval. Output streams into the row, and no terminal opens unless
+  **Settings → Agent → Show commands in a terminal** is on. **Copy output** copies it; **Open in terminal** opens a
+  terminal in the same folder with the command typed and not run. Esc cancels a long command.
 - [ ] Plan mode never offers write or exec tools.
 - [ ] Reloading the window restores the chat. History rename and delete work.
 - [ ] Restricted Mode: the banner shows and Act is disabled.
