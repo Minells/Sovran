@@ -3165,3 +3165,92 @@ describe('MCP servers', () => {
     expect(screen.getAllByText('Used').length).toBeGreaterThan(0);
   });
 });
+
+describe('transcript updates of unchanged turns', () => {
+  // Turns are memoized: these change what an earlier turn shows without replacing its messages.
+  const run = (activity: NonNullable<AppState['run']>['activity']): AppState['run'] => ({
+    sessionId: 's',
+    iteration: 2,
+    maxIterations: 25,
+    startedAt: Date.now(),
+    activity,
+  });
+  const session = (): AppState['session'] => ({
+    id: 's',
+    title: 't',
+    messages: [
+      { role: 'user', id: 'u1', content: 'first', createdAt: 0 },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Checking.',
+        createdAt: 0,
+        toolCalls: [{ id: 'c1', name: 'execute_terminal', arguments: '{"command":"npm test"}' }],
+      },
+      { role: 'user', id: 'u2', content: 'second', createdAt: 0 },
+      { role: 'assistant', id: 'a2', content: 'Working', createdAt: 0, streaming: true },
+    ],
+  });
+  const row = () => screen.getByRole('button', { name: /npm test/ });
+
+  it('follows the run: a call without a result is queued, running, then cancelled', () => {
+    mount(baseState({ session: session(), run: run({ phase: 'streaming', label: 'Writing' }) }));
+    expect(within(row()).getByRole('img', { name: 'Queued' })).toBeInTheDocument();
+    host({ type: 'patch', patch: { run: run({ phase: 'running', label: 'npm test', toolName: 'execute_terminal', callId: 'c1' }) } });
+    expect(within(row()).getByRole('img', { name: 'Running' })).toBeInTheDocument();
+    host({ type: 'patch', patch: { run: null } });
+    expect(within(row()).getByRole('img', { name: 'Cancelled' })).toBeInTheDocument();
+  });
+
+  it('streams command output into the row, then shows the result when it arrives', () => {
+    mount(baseState({ session: session(), run: run({ phase: 'running', label: 'npm test', toolName: 'execute_terminal', callId: 'c1' }) }));
+    host({ type: 'toolOutput', sessionId: 's', callId: 'c1', chunk: 'first line' });
+    expect(screen.getByText('first line')).toBeInTheDocument();
+    host({ type: 'toolOutput', sessionId: 's', callId: 'c1', chunk: '\nsecond line' });
+    expect(screen.getByText(/second line/)).toBeInTheDocument();
+    host({
+      type: 'messageUpsert',
+      sessionId: 's',
+      message: {
+        role: 'tool',
+        id: 't1',
+        toolCallId: 'c1',
+        toolName: 'execute_terminal',
+        content: 'ok',
+        status: 'error',
+        summary: 'exit 1',
+        createdAt: 0,
+      },
+    });
+    expect(within(row()).getByRole('img', { name: 'Failed' })).toBeInTheDocument();
+  });
+
+  it('shows an approval that arrives for an earlier call', () => {
+    mount(baseState({ session: session(), run: run({ phase: 'streaming', label: 'Writing' }) }));
+    host({
+      type: 'patch',
+      patch: {
+        run: run({ phase: 'awaiting_approval', label: 'npm test', callId: 'c1' }),
+        approvals: [
+          {
+            id: 'ap',
+            callId: 'c1',
+            toolName: 'execute_terminal',
+            title: 'npm test',
+            detail: { kind: 'command', command: 'npm test', cwd: '.', warnings: [], allowPrefix: null },
+          },
+        ],
+      },
+    });
+    expect(within(row()).getByRole('img', { name: 'Waiting for approval' })).toBeInTheDocument();
+  });
+
+  it('keeps an earlier row open while a later reply streams', async () => {
+    mount(baseState({ session: session(), run: run({ phase: 'streaming', label: 'Writing' }) }));
+    await userEvent.click(row());
+    expect(row()).toHaveAttribute('aria-expanded', 'true');
+    host({ type: 'messageDelta', sessionId: 's', messageId: 'a2', field: 'content', text: ' on it' });
+    expect(screen.getByText('Working on it')).toBeInTheDocument();
+    expect(row()).toHaveAttribute('aria-expanded', 'true');
+  });
+});
