@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { ApprovalView, AssistantMessageView, RunViewT, ToolCallView, ToolMessageView } from './types';
-import type { SessionMessage } from '../../../src/shared/protocol';
+import type { McpServerView, SessionMessage } from '../../../src/shared/protocol';
 import { renderMarkdown } from '../lib/markdown';
 import { documentInfo, imageDescription, isMcpTool, mcpToolLabel, toolInfo, toolTarget, unitsLabel } from '../lib/format';
 import { post } from '../vscode';
@@ -69,20 +69,28 @@ const STATUS_ICON: Record<RowStatus, { name: string; spin?: boolean; label: stri
   cancelled: { name: 'debug-stop', label: 'Cancelled' },
 };
 
-export function ToolRow({
+/** MCP servers, to name their tools and units. Passed down rather than read from the store: see Turn. */
+type Servers = readonly McpServerView[];
+
+/**
+ * Memoized: while a reply streams, only rows whose call, result, approval or output changed render again. Every prop
+ * must therefore be stable between renders that do not concern the row (no new objects or callbacks).
+ */
+export const ToolRow = memo(function ToolRow({
   call,
   result,
   approval,
   run,
   output,
+  servers,
 }: {
   call: ToolCallView;
   result?: ToolMessageView;
   approval?: ApprovalView;
   run: RunViewT | null;
   output?: string;
+  servers: Servers;
 }) {
-  const { app } = useStore();
   const info = toolInfo(call.name);
   const status: RowStatus = result
     ? result.status
@@ -97,7 +105,7 @@ export function ToolRow({
   // A pending approval always shows its detail: the bar above links to it, so it must not be folded away.
   const expanded = status === 'awaiting' || (open ?? (status === 'running' && call.name === 'execute_terminal'));
   const target =
-    toolTarget(call.name, call.arguments) || result?.summary || (isMcpTool(call.name) ? (approval?.title ?? mcpToolLabel(call.name, app.mcp.servers)) : '');
+    toolTarget(call.name, call.arguments) || result?.summary || (isMcpTool(call.name) ? (approval?.title ?? mcpToolLabel(call.name, servers)) : '');
   const display = result?.display;
   const verb = status === 'running' || status === 'awaiting' || status === 'queued' ? info.doing : info.done;
   const st = STATUS_ICON[status];
@@ -157,7 +165,7 @@ export function ToolRow({
       ) : null}
     </div>
   );
-}
+});
 
 function ToolResultDetail({ result }: { result: ToolMessageView }) {
   const d = result.display;
@@ -229,7 +237,7 @@ type Part =
  * ("exploration") into one collapsible row, so the transcript shows decisions rather than noise. Calls that only
  * loaded tools fold in with them.
  */
-function buildParts(messages: AssistantMessageView[], results: Map<string, ToolMessageView>): Part[] {
+function buildParts(messages: AssistantMessageView[], results: ReadonlyMap<string, ToolMessageView>): Part[] {
   const raw: Part[] = [];
   for (const m of messages) {
     if (m.reasoning) raw.push({ kind: 'reasoning', key: `${m.id}:r`, message: m });
@@ -284,20 +292,19 @@ export function exploreSummary(calls: ToolCallView[], loaded = ''): string {
 }
 
 /** A call that loaded tools instead of doing work. Loading is housekeeping: one quiet line, nothing to open. */
-function LoadRow({ units }: { units: string[] }) {
-  const { app } = useStore();
+const LoadRow = memo(function LoadRow({ units, servers }: { units: string[]; servers: Servers }) {
   return (
     <div className="sv-tool sv-tool--quiet" data-status="success">
       <div className="sv-tool__row">
         <Icon name="extensions" className="sv-tool__icon" />
         <span className="sv-tool__verb">Loaded</span>
-        <span className="sv-tool__label">{unitsLabel(units, app.mcp.servers)} tools</span>
+        <span className="sv-tool__label">{unitsLabel(units, servers)} tools</span>
       </div>
     </div>
   );
-}
+});
 
-function Reasoning({ message }: { message: AssistantMessageView }) {
+const Reasoning = memo(function Reasoning({ message }: { message: AssistantMessageView }) {
   return (
     <details className="sv-reasoning">
       <summary>
@@ -307,7 +314,7 @@ function Reasoning({ message }: { message: AssistantMessageView }) {
       <div className="sv-reasoning__body">{message.reasoning}</div>
     </details>
   );
-}
+});
 
 function ErrorBlock({ message, running }: { message: AssistantMessageView; running: boolean }) {
   const error = message.error!;
@@ -339,11 +346,12 @@ function ErrorBlock({ message, running }: { message: AssistantMessageView; runni
 function ExploreGroup({
   items,
   render,
+  servers,
 }: {
   items: Array<ToolPart | ReasoningPart>;
   render: (p: ToolPart | ReasoningPart) => React.ReactNode;
+  servers: Servers;
 }) {
-  const { app } = useStore();
   const [open, setOpen] = useState(false);
   const calls = items.flatMap((p) => (p.kind === 'tool' && !p.loaded ? [p.call] : []));
   const loaded = items.flatMap((p) => (p.kind === 'tool' && p.loaded ? p.loaded : []));
@@ -353,7 +361,7 @@ function ExploreGroup({
         <Icon name="search" className="sv-tool__icon" />
         <span className="sv-tool__verb">Explored</span>
         <span className="sv-explore__summary">
-          {exploreSummary(calls, loaded.length ? unitsLabel(loaded, app.mcp.servers) : '')}
+          {exploreSummary(calls, loaded.length ? unitsLabel(loaded, servers) : '')}
         </span>
         <span className="sv-tool__meta" />
         <Icon name="chevron-down" className="sv-tool__chevron" />
@@ -370,20 +378,17 @@ function ExploreGroup({
 function TurnBody({
   messages,
   results,
+  approvals,
+  outputs,
+  servers,
   run,
-}: {
-  messages: AssistantMessageView[];
-  results: Map<string, ToolMessageView>;
-  run: RunViewT | null;
-}) {
-  const { app, state } = useStore();
-  const approvals = new Map(app.approvals.map((a) => [a.callId, a]));
+}: Pick<TurnProps, 'messages' | 'results' | 'approvals' | 'outputs' | 'servers' | 'run'>) {
   const parts = buildParts(messages, results);
   const renderTool = (p: ToolPart | ReasoningPart) =>
     p.kind === 'reasoning' ? (
       <Reasoning key={p.key} message={p.message} />
     ) : p.loaded ? (
-      <LoadRow key={p.key} units={p.loaded} />
+      <LoadRow key={p.key} units={p.loaded} servers={servers} />
     ) : (
       <ToolRow
         key={p.key}
@@ -391,7 +396,8 @@ function TurnBody({
         result={results.get(p.call.id)}
         approval={approvals.get(p.call.id)}
         run={run}
-        output={state.toolOutputs[p.call.id]}
+        output={outputs[p.call.id]}
+        servers={servers}
       />
     );
 
@@ -412,7 +418,7 @@ function TurnBody({
             <div key={s.key} className="sv-tools">
               {s.tools.map((p) =>
                 p.kind === 'explore' ? (
-                  <ExploreGroup key={p.key} items={p.items} render={renderTool} />
+                  <ExploreGroup key={p.key} items={p.items} render={renderTool} servers={servers} />
                 ) : (
                   renderTool(p as ToolPart)
                 ),
@@ -733,6 +739,61 @@ function TurnFooter({
   );
 }
 
+interface TurnProps {
+  messages: AssistantMessageView[];
+  /** The user message the turn answers. */
+  user: UserMessageView | undefined;
+  /** Tool results, approvals and streamed command output, by call id: of the whole chat, so a turn reads its own. */
+  results: ReadonlyMap<string, ToolMessageView>;
+  approvals: ReadonlyMap<string, ApprovalView>;
+  outputs: Readonly<Record<string, string>>;
+  servers: Servers;
+  run: RunViewT | null;
+  isLast: boolean;
+}
+
+/**
+ * One reply. Memoized, because a long run gathers hundreds of tool rows and each streamed chunk of text or command
+ * output would otherwise render them all again: a turn renders only when something it shows changed (see sameTurn).
+ * Nothing inside may read the store, since a context update reaches its readers past the memo; the exception is
+ * whatever only mounts while it is current, such as the detail of a pending approval.
+ */
+const Turn = memo(function Turn({ user, isLast, ...props }: TurnProps) {
+  const model = props.messages.find((m) => m.model)?.model?.modelId;
+  return (
+    <article className="sv-turn" aria-label="Sovran response">
+      <div className="sv-turn__label">
+        <Mark size={12} />
+        <span className="sv-wordmark">sovran</span>
+        {model ? <span>{model}</span> : null}
+      </div>
+      <TurnBody {...props} />
+      <TurnFooter user={user} messages={props.messages} isLast={isLast} running={!!props.run} />
+    </article>
+  );
+}, sameTurn);
+
+/**
+ * Whether a turn shows the same thing with `b` as with `a`. The messages are compared one by one, since the store
+ * replaces only those that change; the maps are compared on the turn's own calls. The run's activity matters only to
+ * a call still without a result (queued or running); elsewhere only whether a run is going does.
+ */
+function sameTurn(a: TurnProps, b: TurnProps): boolean {
+  if (a.isLast !== b.isLast || a.user !== b.user || a.servers !== b.servers || !!a.run !== !!b.run) return false;
+  if (a.messages.length !== b.messages.length || a.messages.some((m, i) => m !== b.messages[i])) return false;
+  let pending = false;
+  for (const m of a.messages) {
+    for (const { id } of m.toolCalls ?? []) {
+      const result = a.results.get(id);
+      if (result !== b.results.get(id) || a.approvals.get(id) !== b.approvals.get(id) || a.outputs[id] !== b.outputs[id]) {
+        return false;
+      }
+      if (!result) pending = true;
+    }
+  }
+  return !pending || a.run === b.run;
+}
+
 function CompactionDivider({ summary, count }: { summary: string; count: number }) {
   return (
     <details className="sv-compaction">
@@ -757,7 +818,8 @@ export function Transcript({ messages, run }: { messages: SessionMessage[]; run:
       new Map(messages.filter((m): m is ToolMessageView => m.role === 'tool').map((m) => [m.toolCallId, m])),
     [messages],
   );
-  const { app } = useStore();
+  const { app, state } = useStore();
+  const approvals = useMemo(() => new Map(app.approvals.map((a) => [a.callId, a])), [app.approvals]);
   // Remounted per session (keyed by the parent), so these start pinned to the bottom.
   const [pinned, setPinned] = useState(true);
 
@@ -793,7 +855,6 @@ export function Transcript({ messages, run }: { messages: SessionMessage[]; run:
     stick.current = true;
     setPinned(true);
   };
-  const modelOf = (b: Extract<Block, { kind: 'turn' }>) => b.messages.find((m) => m.model)?.model?.modelId;
   const running = !!run;
 
   return (
@@ -831,17 +892,18 @@ export function Transcript({ messages, run }: { messages: SessionMessage[]; run:
             );
           }
           const prev = blocks[i - 1];
-          const user = prev?.kind === 'user' ? prev.message : undefined;
           return (
-            <article key={b.id} className="sv-turn" aria-label="Sovran response">
-              <div className="sv-turn__label">
-                <Mark size={12} />
-                <span className="sv-wordmark">sovran</span>
-                {modelOf(b) ? <span>{modelOf(b)}</span> : null}
-              </div>
-              <TurnBody messages={b.messages} results={results} run={run} />
-              <TurnFooter user={user} messages={b.messages} isLast={i === blocks.length - 1} running={running} />
-            </article>
+            <Turn
+              key={b.id}
+              messages={b.messages}
+              user={prev?.kind === 'user' ? prev.message : undefined}
+              results={results}
+              approvals={approvals}
+              outputs={state.toolOutputs}
+              servers={app.mcp.servers}
+              run={run}
+              isLast={i === blocks.length - 1}
+            />
           );
         })}
       </div>
