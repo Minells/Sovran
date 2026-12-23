@@ -51,7 +51,7 @@ it, inside the editor you already use.
     <td width="33%" valign="top">
       <strong>You stay in charge</strong><br><br>
       Explore read-only in <strong>Plan</strong>, change things in <strong>Act</strong>. Every edit is a native VS Code
-      diff, every command is shown before it runs, and the agent's file edits can be undone with one click.
+      diff, every command that can change something is shown before it runs, and the agent's file edits can be undone with one click.
     </td>
     <td width="33%" valign="top">
       <strong>Built for real-world models</strong><br><br>
@@ -85,7 +85,7 @@ task. The code and context you attach are sent **only to the provider you choose
 and install it:
 
 ```bash
-code --install-extension sovran-1.2.0.vsix
+code --install-extension sovran-1.3.0.vsix
 ```
 
 Or use **Extensions → … → Install from VSIX…**. Each release lists the file's SHA-256 so you can check the download.
@@ -319,7 +319,7 @@ See [development](docs/DEVELOPMENT.md), [architecture](docs/ARCHITECTURE.md) and
 
 ## Roadmap and contributing
 
-What is next: Marketplace and Open VSX publication, compatibility reports from real servers, and a stable `0.2`. The
+What is next: Marketplace and Open VSX publication, and compatibility reports from real servers. The
 [roadmap](docs/ROADMAP.md) and [implementation status](docs/IMPLEMENTATION_STATUS.md) track progress. Roadmap items
 are plans, not promises.
 

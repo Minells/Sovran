@@ -21,7 +21,8 @@ disco e gli ordini ricevuti dalla pagina di prova, e ciò che si vede a occhio.
    ```
 
 3. Aprire `~/sovran-model-test` in VS Code e rispondere **Yes, I trust the authors**.
-4. In **Settings → Tools** collegare Playwright e le integrazioni da verificare. Kubernetes solo se c'è un cluster di
+4. In **Settings → Tools** collegare Playwright e le integrazioni da verificare. Se una scheda mostra **Update**, premerlo
+   prima di collegare. Kubernetes solo se c'è un cluster di
    prova.
 5. Se il timeout del provider era rimasto sotto i 300 secondi, ora si può alzare: in **Settings → Models**, per esempio
    a 900.
@@ -159,6 +160,7 @@ chiamata che lo ha prodotto. Poi mostrami la tabella in chat, con quante prove s
 | C1, C2, C3 | — | Nessuna conferma |
 | C4 | Scegliere **Always allow…** | Propone `npm test`; la seconda volta non chiede |
 | C5, C6 | Premere **Reject** | Chiede entrambe le volte, anche se C6 legge soltanto |
+| Prima di E | In **Settings → Tools → Tool permissions** di Playwright premere **Allow all read-only tools** | Le letture della pagina non chiedono più; i clic sì |
 | D1 | Rispondere con il tasto `1` | La scheda si chiude e il lavoro prosegue |
 | Durante E | Scrivere: `Aggiungi in fondo al rapporto la riga: messaggio ricevuto durante il lavoro` | Il testo resta in attesa sopra la riga di stato, parte al passo successivo e le prove continuano |
 | Alla fine | Guardare sotto la risposta, poi aprire l'indicatore del contesto | Tempo, passi e token; quanto occupa ogni parte e quanto è stato riusato dalla cache |

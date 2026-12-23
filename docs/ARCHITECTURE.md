@@ -545,6 +545,13 @@ types, manual apply and no workspace auto-apply. OAuth and other datasource grou
 See the [implementation and validation plan](plans/2026-11-18-mcp-observability-terraform.md).
 Write contracts and validation are recorded in the [write profile plan](plans/2026-11-18-mcp-write-profiles.md).
 
+For the managed browsers the hub also shortens what reaches the model (ADR-046). `browserTools.ts` rewrites the
+definitions and leaves out parameters Sovran refuses. `pageView.ts` keeps the page of each Playwright connection: after
+an action the hub takes a snapshot itself and adds only the changes, a small page, or an outline. `outdatedIntegration`
+tells a saved connection from a catalog entry that moved to another version, which the card's **Update** resolves.
+`integrationToolReads` is Sovran's own list of reads, used by **Allow all read-only tools**; server annotations never
+count.
+
 Tool discovery and transport stay behind the hub. A future tool lookup or Code Mode can use the existing registry and
 controlled dispatch boundary, including live workspace trust, approvals, group exclusions and cancellation. The
 [catalog assessment](plans/2026-11-12-mcp-catalog-expansion.md) records the upstream review and follow-up criteria.

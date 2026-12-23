@@ -13,6 +13,12 @@
 | M5 Hardening | 🟡 Manual compatibility matrix still to run on real servers |
 | M6 Release readiness | 🟡 Blocked on D1 (name check) and D2 (publisher). License decided: MIT |
 
+## v1.3 — Speed and flow (branch `feat/speed-and-flow`)
+
+Faster, more predictable work with large models behind a gateway: see the [plan](plans/2026-12-23-speed-and-flow.md) and
+its [status](plans/2026-12-23-speed-and-flow-status.md). Left out on purpose: commands and MCP tools in Plan mode,
+background commands, sub-agents, a semantic index.
+
 ## Release path
 
 | Step | Owner | Gate |

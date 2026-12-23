@@ -5,6 +5,55 @@ pre-releases and even minor versions are stable releases.
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-23
+
+Pre-release. Faster and more predictable with large models behind a gateway; models with small windows build their
+context as before.
+
+### Added
+
+- **Write while the agent works.** A message waits above the status line and is sent at the next step, with its own
+  **Undo changes**. If the run is stopped, text and attachments return to the input.
+- **Questions with ready answers.** The model can ask when a choice is yours: press <kbd>1</kbd> to <kbd>5</kbd>, type
+  another answer, or skip with <kbd>Esc</kbd>.
+- **Task list.** For longer requests a strip shows the step in progress and how many are done (from 32K tokens).
+- **Context panel.** The context meter opens what fills the window, what the cache reused and the last summary, before
+  you summarize.
+- **Check features**, in **Settings → Models**, tries what the server supports: tools, token counts, cache, reasoning.
+- `reasoning` for each model: its effort or a switch, and whether its reasoning goes back to it. `sessionHeader` in
+  `config.yaml` helps gateways that keep a chat on one server.
+- `sovran.context.compactAtPercent`: how full the window gets before a summary, from 128K tokens.
+- `sovran.approvals.allowReadOnlyCommands` (on by default) runs commands that only read, such as `git status && ls`,
+  without asking. Commands Sovran does not fully understand ask as before.
+- **Allow all read-only tools** for managed MCP integrations, and **Update** when Sovran uses a newer version of one:
+  profile, browser settings and permissions stay.
+- `search_files` can return the lines around each match, and does so by default from 128K tokens. Notebooks are read as cells, without the images inside.
+
+### Changed
+
+- The status line says what a run is waiting for and for how long, and an answer shows its time and steps.
+- The input bar keeps the model name and **Send** visible at every sidebar width.
+- A model may take longer than five minutes to answer: the provider timeout is now the only limit.
+- From 128K tokens the conversation is summarized at 80% of the window, also inside one long request, before any
+  result is left out. What was already sent stays as it was, so the server's cache is reused.
+- Edits apply when the model copied spaces, tabs, quotes or dashes slightly wrong and only one place matches. A failed
+  one shows the closest lines; a successful one returns the new line numbers and the problems it caused.
+- **Playwright:** the model receives what an action changed on the page instead of whole snapshots. A test purchase on
+  a page with 120 products went from about 54,000 tokens to 1,600. Definitions of the browser tools are shorter.
+- Up to 16,000 characters of `AGENTS.md` are sent from 32K tokens and 32,000 from 128K, and Sovran says when it is cut.
+- Text that is not UTF-8 is read as Windows-1252, with its accents. Editing it is still refused.
+- Existing notebooks (`.ipynb`) can no longer be edited by the agent.
+
+### Fixed
+
+- Search uses VS Code's ripgrep again in versions that moved it.
+
+### Security
+
+- Managed Chrome DevTools calls that would save a request or response body to a path are refused, like the other file
+  parameters.
+- GitLab connections with the read-only profile also ask the server for a read-only session.
+
 ## [1.2.0] — 2026-12-18
 
 ### Added

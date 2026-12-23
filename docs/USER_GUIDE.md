@@ -15,7 +15,7 @@ local, self-hosted, or behind your company's AI gateway.</p>
   <img src="../media/screenshots/conversation-light.png" width="380" alt="Sovran in a light theme">
 </p>
 
-> **Status: preview (0.1).** The core engine, tools, UI and security controls are implemented and covered by automated
+> **Status: pre-release (1.3).** The core engine, tools, UI and security controls are implemented and covered by automated
 > tests. Real-world compatibility testing against every server type is ongoing. See [Known limitations](#known-limitations).
 
 ---
@@ -27,7 +27,7 @@ Most AI coding tools assume a specific vendor, a cloud account or a separate edi
 - **Your models.** Sovran works with any OpenAI-compatible Chat Completions endpoint, including Ollama, LM Studio, vLLM, LiteLLM, llama.cpp, LocalAI and internal gateways.
 - **Your infrastructure.** The extension talks directly to your endpoint. There is no Sovran server, no account and no telemetry.
 - **Your code.** Nothing leaves your machine except the requests you send to endpoints you configured.
-- **Your control.** By default every file change is previewed in VS Code's diff editor and every command needs your approval. When you trust the task, Auto-edit and Auto hand over more, while guardrails in code still stop risky actions. Plan mode is read-only by construction, not by prompt.
+- **Your control.** By default every file change is previewed in VS Code's diff editor and every command that does more than read needs your approval. When you trust the task, Auto-edit and Auto hand over more, while guardrails in code still stop risky actions. Plan mode is read-only by construction, not by prompt.
 
 ## Features
 
@@ -292,7 +292,7 @@ models that always reason (such as GLM or DeepSeek-R1) get room to think before 
 Download `sovran-<version>.vsix` from the latest [GitHub Release](https://github.com/Minells/sovran/releases), then:
 
 ```bash
-code --install-extension sovran-0.1.0.vsix
+code --install-extension sovran-1.3.0.vsix
 ```
 
 or choose **Extensions → … → Install from VSIX…**. Each release lists the file's SHA-256 so you can check the download.
@@ -838,7 +838,7 @@ section to see its additional options. **All settings** opens the Sovran setting
 Sovran executes actions on your behalf, so its safety controls are enforced in code rather than in the prompt:
 
 - **Credentials:** API keys stay in Secret Storage and in the extension host. They are never sent to the UI and are redacted from logs and errors.
-- **Approvals:** in Ask mode every file write is reviewed in a diff and checked for changes made while it waited, and every command is previewed with warnings about risky patterns and invisible characters. Auto-edit and Auto skip those questions, but protected files and risky commands still ask, and the transcript marks what ran unattended.
+- **Approvals:** in Ask mode every file write is reviewed in a diff and checked for changes made while it waited, and every command that does more than read is previewed with warnings about risky patterns and invisible characters. Auto-edit and Auto skip those questions, but protected files and risky commands still ask, and the transcript marks what ran unattended.
 - **Endpoints:** requests never follow redirects, so your key and code only go to the address you configured. A key sent over plain `http` to another machine is flagged in the UI.
 - **Workspace boundary:** paths are confined to the workspace, including through symlinks. Commands run inside the workspace with a timeout and can be cancelled.
 - **Untrusted repositories:** a cloned repository cannot change your providers, approval policy or allow-list, because those settings are read from user scope only. In Restricted Mode, Sovran stays in Plan mode.
