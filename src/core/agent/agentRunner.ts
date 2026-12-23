@@ -31,6 +31,7 @@ import {
 } from '../providers/capabilities';
 import { effectiveLimits } from '../providers/limits';
 import { ProviderError, errorFromException } from '../providers/errors';
+import { leastReasoning, type ReasoningOptions } from '../providers/reasoning';
 import type { ChatProvider, ChatRequest, ModelConfig, ProviderEvent, ResolvedToolMode } from '../providers/types';
 import { PathError } from '../security/paths';
 import { redact, redactKnown } from '../security/redact';
@@ -178,8 +179,11 @@ interface RunState {
 }
 
 /** Request fields only some servers accept. They are sent until one is refused, and the refusal is remembered. */
-type RequestOption = 'tokenCounts';
-const OPTION_NAMES: Record<RequestOption, RegExp> = { tokenCounts: /stream_options|include_usage/i };
+type RequestOption = 'tokenCounts' | 'reasoning';
+const OPTION_NAMES: Record<RequestOption, RegExp> = {
+  tokenCounts: /stream_options|include_usage/i,
+  reasoning: /chat_template_kwargs|reasoning|thinking/i,
+};
 
 /** The step a provider error ended. */
 interface FailedStep {
@@ -437,7 +441,7 @@ export class AgentRunner {
 
       state.retries = 0;
       if (state.suspect) {
-        this.learnRefusal(key, state.suspect);
+        this.learnRefusal(key, state.suspect, o.model);
         state.suspect = undefined;
       }
       // Images are estimated apart from text, so a request that carries any cannot calibrate the ratio.
@@ -539,9 +543,11 @@ export class AgentRunner {
     if (refused) {
       state.withheld.add(refused.option);
       state.suspect = refused.named ? undefined : refused.option;
-      if (refused.named) this.learnRefusal(key, refused.option);
+      if (refused.named) this.learnRefusal(key, refused.option, o.model);
       this.deps.logger.info(`${name} answered HTTP ${err.status}: retrying without ${refused.option}.`);
-      return {};
+      return refused.option === 'reasoning'
+        ? { notice: `${name} refused the reasoning setting. Sovran retried without it. Check "reasoning" for this model.` }
+        : {};
     }
     // Like tools: an unconfigured model that refuses images is remembered as text-only, and the step is retried with
     // each image's name in its place. A model configured with `vision: true` reports the error instead.
@@ -609,8 +615,16 @@ export class AgentRunner {
     return err.kind === 'bad_request' && sent[0] ? { option: sent[0], named: false } : undefined;
   }
 
-  private learnRefusal(key: string, option: RequestOption) {
-    this.deps.capabilities.set(key, { ...this.deps.capabilities.get(key), [option]: false, updatedAt: this.now() });
+  private learnRefusal(key: string, option: RequestOption, model: ModelConfig) {
+    const learned =
+      option === 'reasoning' ? { reasoningRefused: model.reasoning?.control } : { tokenCounts: false as const };
+    this.deps.capabilities.set(key, { ...this.deps.capabilities.get(key), ...learned, updatedAt: this.now() });
+  }
+
+  /** The model's reasoning option, unless its server refused it. */
+  private reasoningFor(key: string, model: ModelConfig, state?: RunState): ReasoningOptions | undefined {
+    if (state?.withheld.has('reasoning')) return undefined;
+    return this.deps.capabilities.get(key)?.reasoningRefused === model.reasoning?.control ? undefined : model.reasoning;
   }
 
   /** Ends the run on a provider error it does not recover from, keeping what arrived of the reply with the error. */
@@ -699,7 +713,9 @@ export class AgentRunner {
     o: RunOptions, state: RunState, toolMode: ResolvedToolMode, vision: boolean,
     targeted: TargetedContext,
   ) {
-    const learned = this.deps.capabilities.get(capabilityKey(o.providerId, o.model.id));
+    const key = capabilityKey(o.providerId, o.model.id);
+    const learned = this.deps.capabilities.get(key);
+    const reasoning = this.reasoningFor(key, o.model, state);
     const available = toolMode === 'none' ? [] : this.availableTools(o);
     const offer =
       o.settings.toolLoading === 'auto'
@@ -762,6 +778,7 @@ export class AgentRunner {
       vision,
       targeted: targeted.message && continueId ? { ...targeted.message, messageId: continueId } : targeted.message,
       excerpts: targeted.excerpts,
+      reasoningOf: reasoning?.preserve ? { providerId: o.providerId, modelId: o.model.id } : undefined,
       secrets: o.secrets,
       charsPerToken: this.charsPerToken,
       contextWindow: knownWindow,
@@ -776,6 +793,7 @@ export class AgentRunner {
         temperature: o.model.temperature,
         maxTokens: o.model.maxOutputTokens,
         ...(learned?.tokenCounts !== false && !state.withheld.has('tokenCounts') ? { tokenCounts: true } : {}),
+        ...(reasoning ? { reasoning } : {}),
       },
       droppedTurns: ctx.droppedTurns,
       rawTokens: ctx.rawTokens,
@@ -932,6 +950,7 @@ export class AgentRunner {
       keepChars: budgetTokens * COMPACT_KEEP_SHARE * this.charsPerToken,
       minChars: budgetTokens * COMPACT_MIN_SHARE * this.charsPerToken,
       maxResultChars: this.toolSettings(o).maxToolResultChars,
+      withReasoning: o.model.reasoning?.preserve,
     });
   }
 
@@ -953,7 +972,10 @@ export class AgentRunner {
     const recounted = previous && visible[0]?.id !== previous.firstKeptId ? 1 : 0;
     try {
       const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), previous?.summary, maxChars, summary.strict);
-      const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary);
+      // A large window's summary needs its tokens for the text: the model reasons as little as its control allows.
+      const reasoning = summary.strict && this.reasoningFor(capabilityKey(this.deps.provider.id, o.model.id), o.model);
+      const extra = reasoning ? { reasoning: leastReasoning(reasoning.control) } : {};
+      const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary, extra);
       const compaction = {
         summary: redact(text, o.secrets ?? []),
         firstKeptId: firstKept.id,

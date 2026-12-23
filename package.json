@@ -423,6 +423,39 @@
                         "type": "boolean",
                         "markdownDescription": "Whether the model accepts images. `true` always sends attached images, `false` sends only their names. Leave it unset and Sovran sends them, and stops if the server refuses."
                       },
+                      "reasoning": {
+                        "type": "object",
+                        "required": [
+                          "control"
+                        ],
+                        "additionalProperties": false,
+                        "markdownDescription": "For models that reason. Unset, nothing about reasoning is sent.",
+                        "properties": {
+                          "control": {
+                            "type": "string",
+                            "enum": [
+                              "chat-template",
+                              "openai"
+                            ],
+                            "markdownDescription": "`chat-template` sends `chat_template_kwargs` (vLLM, SGLang), `openai` sends `reasoning_effort`."
+                          },
+                          "effort": {
+                            "type": "string",
+                            "enum": [
+                              "off",
+                              "low",
+                              "medium",
+                              "high",
+                              "max"
+                            ],
+                            "markdownDescription": "`off`, `high` or `max` with `chat-template`; `low`, `medium` or `high` with `openai`."
+                          },
+                          "preserve": {
+                            "type": "boolean",
+                            "markdownDescription": "Sends the model its own earlier reasoning back while it works with tools."
+                          }
+                        }
+                      },
                       "fim": {
                         "type": "string",
                         "enum": ["llama.cpp-infill"],

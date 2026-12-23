@@ -1,6 +1,7 @@
 import { parseSSE } from './sse';
 import { ProviderError, errorFromException, errorFromResponse, isRedirect, redirectError, withRetryAfter, type AuthSent } from './errors';
 import { limitsFromLiteLlmInfo, limitsFromModelEntry, type ModelInfo, type ServerLimits } from './limits';
+import { reasoningFields } from './reasoning';
 import { carriesImages, type ChatProvider, type ChatRequest, type ProviderConfig, type ProviderEvent } from './types';
 
 export interface OpenAICompatibleOptions {
@@ -159,6 +160,7 @@ export class OpenAICompatibleProvider implements ChatProvider {
       if (request.temperature !== undefined) body.temperature = request.temperature;
       if (request.maxTokens) body.max_tokens = request.maxTokens;
       if (request.tokenCounts) body.stream_options = { include_usage: true };
+      if (request.reasoning) Object.assign(body, reasoningFields(request.reasoning));
 
       const res = await this.fetchImpl(url, {
         method: 'POST',

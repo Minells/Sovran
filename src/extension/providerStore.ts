@@ -12,6 +12,7 @@ import { capabilityKey, type CapabilityStore } from '../core/providers/capabilit
 import { normalizeApiKey, probeConnection } from '../core/providers/connection';
 import type { ModelInfo, ServerLimits } from '../core/providers/limits';
 import { parseModelReference, selectActModel } from '../core/providers/modelSelection';
+import { REASONING_EFFORTS, type ReasoningEffort } from '../core/providers/reasoning';
 import { OpenAICompatibleProvider } from '../core/providers/openaiCompatible';
 import type { ProviderConfig } from '../core/providers/types';
 import type {
@@ -168,6 +169,16 @@ export class ProviderStore {
       this.useProviders();
     }
     return provider;
+  }
+
+  /** Changes how much a model reasons, for a model whose reasoning control is set. */
+  async setReasoningEffort(sel: SelectedModel, effort: ReasoningEffort) {
+    const model = this.settingsProviders.find((p) => p.id === sel.providerId)?.models?.find((m) => m.id === sel.modelId);
+    if (!model?.reasoning || !REASONING_EFFORTS[model.reasoning.control].includes(effort)) return;
+    model.reasoning = { ...model.reasoning, effort };
+    await writeProviders(this.settingsProviders);
+    this.useProviders();
+    this.host.patch({ providers: this.views() });
   }
 
   /** Reads the providers from Settings again, with which of them have a key. */
@@ -560,6 +571,7 @@ export class ProviderStore {
           maxOutputTokens: _o,
           toolMode: _t,
           fim: _f,
+          reasoning: _r,
           ...kept
         } = existing?.models?.find((x) => x.id === m.id) ?? { id: m.id };
         return {
@@ -568,6 +580,7 @@ export class ProviderStore {
           ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
           ...(m.maxOutputTokens ? { maxOutputTokens: m.maxOutputTokens } : {}),
           ...(m.toolMode && m.toolMode !== 'auto' ? { toolMode: m.toolMode } : {}),
+          ...(m.reasoning ? { reasoning: m.reasoning } : {}),
           ...(m.fim ? { fim: m.fim } : {}),
         };
       }),
@@ -722,6 +735,10 @@ export class ProviderStore {
       timeoutSeconds: p.timeoutSeconds,
       hasKey: this.keyStatus.get(p.id) ?? false,
       models: (p.models ?? []).map((m) => ({
+        reasoning: m.reasoning,
+        reasoningRefused:
+          !!m.reasoning &&
+          this.deps.capabilities.get(capabilityKey(p.id, m.id))?.reasoningRefused === m.reasoning.control,
         id: m.id,
         name: m.name,
         contextWindow: m.contextWindow,

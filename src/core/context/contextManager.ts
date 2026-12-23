@@ -70,6 +70,8 @@ export function wireTokens(m: WireMessage, charsPerToken = CHARS_PER_TOKEN): num
   if (m.role === 'assistant' && m.tool_calls) {
     for (const c of m.tool_calls) n += 8 + estimateTokens(c.function.name + c.function.arguments, charsPerToken);
   }
+  // Sent under two names, read under one.
+  if (m.role === 'assistant' && m.reasoning_content) n += estimateTokens(m.reasoning_content, charsPerToken);
   return n;
 }
 
@@ -146,6 +148,8 @@ export interface BuildContextOptions {
   targeted?: { messageId: string; attachments: readonly ContextAttachment[] };
   /** The excerpts of failed commands that may still be sent, by the id of their call (see ToolMessage.excerpts). */
   excerpts?: ReadonlyMap<string, readonly ContextAttachment[]>;
+  /** Sends the reasoning of the messages this model wrote back to it (native tools only). */
+  reasoningOf?: { providerId: string; modelId: string };
   secrets?: readonly (string | undefined)[];
   /** Characters per token for the estimates, when calibrated from what the server counted (default CHARS_PER_TOKEN). */
   charsPerToken?: number;
@@ -231,7 +235,7 @@ function toWire(
   messages: readonly SessionMessage[],
   toolMode: ResolvedToolMode,
   maxToolResultChars: number,
-  media: Pick<BuildContextOptions, 'images' | 'vision' | 'excerpts' | 'secrets'>,
+  media: Pick<BuildContextOptions, 'images' | 'vision' | 'excerpts' | 'secrets' | 'reasoningOf'>,
   attachments: ReadonlyMap<string, ContextAttachment[]>,
   sources: Map<WireMessage, ContextSource[]>,
   toolWires: Set<WireMessage>,
@@ -284,14 +288,18 @@ function toWire(
       if (!m.content.trim() && calls.length === 0) continue;
       if (toolMode === 'native') {
         const previous = turn.at(-1);
-        const content = previous?.role === 'assistant' && !previous.tool_calls?.length
-          ? [turn.pop()?.content, m.content].filter(Boolean).join('\n\n') : m.content;
+        const merged = previous?.role === 'assistant' && !previous.tool_calls?.length ? previous : undefined;
+        if (merged) turn.pop();
+        const content = merged ? [merged.content, m.content].filter(Boolean).join('\n\n') : m.content;
+        const own = media.reasoningOf && m.model?.modelId === media.reasoningOf.modelId && m.model.providerId === media.reasoningOf.providerId;
+        const reasoning = [merged?.reasoning_content, own && redactKnown(m.reasoning ?? '', media.secrets)].filter(Boolean).join('\n\n');
         turn.push({
           role: 'assistant',
           content: content || null,
           ...(calls.length
             ? { tool_calls: calls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments || '{}' } })) }
             : {}),
+          ...(reasoning ? { reasoning_content: reasoning, reasoning } : {}),
         });
         // Every native tool call must be answered, even if the result was lost (e.g. interrupted run).
         for (const c of calls) {

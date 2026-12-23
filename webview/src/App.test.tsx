@@ -1992,6 +1992,22 @@ describe('providers and the configuration file', () => {
     ).toBeInTheDocument();
   });
 
+  it('sets how a model reasons and says when the server refused it', async () => {
+    const [local, gateway] = twoProviders;
+    const refused = { ...gateway!, models: [{ ...gateway!.models[0]!, reasoning: { control: 'openai' as const }, reasoningRefused: true }] };
+    mount(baseState({ view: 'providers', providers: [local!, refused] }));
+    expect(screen.getByText('reasoning setting refused ×1')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Local' }));
+    await userEvent.selectOptions(screen.getByLabelText('Reasoning control for coder'), 'chat-template');
+    await userEvent.selectOptions(screen.getByLabelText('Reasoning effort for coder'), 'max');
+    expect(screen.getByRole('checkbox', { name: 'Send its reasoning back' })).toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
+    const saved = sent.find((m) => m.type === 'saveProvider');
+    expect(saved?.type === 'saveProvider' && saved.provider.models[0]).toMatchObject({
+      reasoning: { control: 'chat-template', effort: 'max', preserve: true },
+    });
+  });
+
   it('has no sync note without the file', () => {
     mount(baseState({ view: 'providers', providers: twoProviders }));
     expect(screen.queryByText(/In sync with/)).not.toBeInTheDocument();

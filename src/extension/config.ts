@@ -5,6 +5,7 @@ import { mergeMcpEntries, parseMcpServers, type McpServerConfig } from '../core/
 import { ALWAYS_ASK_LIMITS, type AlwaysAskCommand } from '../core/permissions/commands';
 import type { ApprovalMode } from '../core/permissions/policy';
 import type { Logger } from '../core/ports';
+import { reasoningSchema } from '../core/config/reasoningSchema';
 import { DEFAULT_COMPACT_AT, DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../core/providers/limits';
 import type { ProviderConfig } from '../core/providers/types';
@@ -45,6 +46,7 @@ const modelSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   toolMode: z.enum(['auto', 'native', 'prompted', 'none']).optional(),
   vision: z.boolean().optional(),
+  reasoning: reasoningSchema.optional(),
   fim: z.literal('llama.cpp-infill').optional(),
 });
 

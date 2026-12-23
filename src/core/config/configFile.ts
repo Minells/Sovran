@@ -4,6 +4,7 @@
  * Parsing is pure (no VS Code API) so it can be unit tested and reused. Every problem carries a source range, so the
  * host can show it in the editor exactly where it is, the way a compiler would.
  */
+import { reasoningSchema } from './reasoningSchema';
 import {
   LineCounter,
   isMap,
@@ -76,6 +77,7 @@ const modelSchema = z.strictObject({
   temperature: z.number().min(0).max(2).optional(),
   toolMode: z.enum(['auto', 'native', 'prompted', 'none']).optional(),
   vision: z.boolean().optional(),
+  reasoning: reasoningSchema.optional(),
   fim: z.literal('llama.cpp-infill').optional(),
 });
 
@@ -191,7 +193,8 @@ const KNOWN_FIELDS = {
   file: ['providers', 'defaultModel', 'planModel', 'titleModel'],
   provider: ['id', 'name', 'baseUrl', 'auth', 'headers', 'timeoutSeconds', 'models'],
   auth: ['type', 'headerName'],
-  model: ['id', 'name', 'contextWindow', 'maxOutputTokens', 'temperature', 'toolMode', 'vision', 'fim'],
+  model: ['id', 'name', 'contextWindow', 'maxOutputTokens', 'temperature', 'toolMode', 'vision', 'reasoning', 'fim'],
+  reasoning: ['control', 'effort', 'preserve'],
 };
 
 function knownFieldsAt(path: readonly PropertyKey[]): string[] {
@@ -200,6 +203,7 @@ function knownFieldsAt(path: readonly PropertyKey[]): string[] {
   if (path.length === 2) return KNOWN_FIELDS.provider;
   if (path.length === 3 && path[2] === 'auth') return KNOWN_FIELDS.auth;
   if (path.length === 4 && path[2] === 'models') return KNOWN_FIELDS.model;
+  if (path.length === 5 && path[4] === 'reasoning') return KNOWN_FIELDS.reasoning;
   return [];
 }
 
@@ -403,6 +407,15 @@ export function canonicalProvider(p: ProviderConfig): ProviderConfig {
       ...(m.temperature !== undefined ? { temperature: m.temperature } : {}),
       ...(m.toolMode && m.toolMode !== 'auto' ? { toolMode: m.toolMode } : {}),
       ...(m.vision !== undefined ? { vision: m.vision } : {}),
+      ...(m.reasoning
+        ? {
+            reasoning: {
+              control: m.reasoning.control,
+              ...(m.reasoning.effort ? { effort: m.reasoning.effort } : {}),
+              ...(m.reasoning.preserve === undefined ? {} : { preserve: m.reasoning.preserve }),
+            },
+          }
+        : {}),
       ...(m.fim ? { fim: m.fim } : {}),
     })),
   };
@@ -563,6 +576,12 @@ const CONFIG_FILE_EXAMPLES = `  # Examples (uncomment and adapt):
   #       maxOutputTokens: 8192
   #       temperature: 0.4
   #       toolMode: native
+  #       # For models that reason. control: chat-template (vLLM, SGLang; effort off, high, max)
+  #       # or openai (effort low, medium, high). preserve sends the model its own reasoning back.
+  #       reasoning:
+  #         control: chat-template
+  #         effort: high
+  #         preserve: true
   #     # vision: true always sends attached images, false sends only their names;
   #     # without it Sovran sends them and stops if the server refuses.
   #     - id: qwen2.5-vl-72b

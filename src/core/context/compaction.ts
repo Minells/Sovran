@@ -1,5 +1,5 @@
 import { TaggedStreamParser } from '../agent/taggedStream';
-import type { ChatProvider, ModelConfig } from '../providers/types';
+import type { ChatProvider, ChatRequest, ModelConfig } from '../providers/types';
 import type { SessionMessage } from '../sessions/model';
 import { taskFacts } from '../sessions/task';
 import { truncateMiddle } from '../tools/edits';
@@ -43,10 +43,11 @@ The commands that matter, whether they passed, and exact error messages still op
 Rules: keep exact file paths, identifiers, commands, values and error messages that matter; keep every item of a list the user asked to collect; carry over what a previous summary says unless it is outdated; drop pleasantries and repeated tool output; never invent facts; write "None" in an empty section; at most 800 words, more only for items the user asked to collect.`;
 
 /** Characters a message takes in a request (tool results as cut by the result limit). */
-export function messageChars(m: SessionMessage, maxResultChars = Infinity): number {
+export function messageChars(m: SessionMessage, maxResultChars = Infinity, withReasoning = false): number {
   if (m.role === 'tool') return Math.min(m.content.length, maxResultChars);
   if (m.role === 'assistant') {
-    return m.content.length + (m.toolCalls ?? []).reduce((n, c) => n + c.name.length + c.arguments.length + 30, 0);
+    const reasoning = withReasoning ? (m.reasoning?.length ?? 0) : 0;
+    return reasoning + m.content.length + (m.toolCalls ?? []).reduce((n, c) => n + c.name.length + c.arguments.length + 30, 0);
   }
   return m.content.length + (m.attachments ?? []).reduce((n, a) => n + a.content.length, 0);
 }
@@ -58,14 +59,16 @@ export function messageChars(m: SessionMessage, maxResultChars = Infinity): numb
  */
 export function planRecentCompaction(
   messages: readonly SessionMessage[],
-  { keepChars, minChars, maxResultChars }: { keepChars: number; minChars: number; maxResultChars: number },
+  o: { keepChars: number; minChars: number; maxResultChars: number; withReasoning?: boolean },
 ): { firstKeptIndex: number } | null {
+  const { keepChars, minChars } = o;
+  const chars = (m: SessionMessage) => messageChars(m, o.maxResultChars, o.withReasoning);
   let size = 0;
   let cut = -1;
   let userCut = -1;
   for (let i = messages.length - 1; i > 0; i--) {
     const m = messages[i]!;
-    size += messageChars(m, maxResultChars);
+    size += chars(m);
     if (m.role === 'tool') continue;
     if (cut !== -1 && size > keepChars) break;
     cut = i;
@@ -74,7 +77,7 @@ export function planRecentCompaction(
   if (cut <= 0) return null;
   const firstKeptIndex = userCut > 0 ? userCut : cut;
   const removed = messages.slice(0, firstKeptIndex).filter((m, i) => i > 0 || m.role !== 'user');
-  if (!removed.length || removed.reduce((n, m) => n + messageChars(m, maxResultChars), 0) < minChars) return null;
+  if (!removed.length || removed.reduce((n, m) => n + chars(m), 0) < minChars) return null;
   return { firstKeptIndex };
 }
 
@@ -146,9 +149,10 @@ export async function summarize(
   transcript: string,
   signal: AbortSignal,
   limits: SummaryLimits = { words: 400, maxTokens: 1200 },
+  extra: Pick<ChatRequest, 'reasoning'> = {},
 ): Promise<string> {
   for (let attempt = 1; ; attempt++) {
-    const { text, cut } = await requestSummary(provider, model, transcript, signal, limits);
+    const { text, cut } = await requestSummary(provider, model, transcript, signal, limits, extra);
     // A cut summary misses its last sections, and nothing would tell the agent.
     if (limits.strict && cut) throw new Error('the summary was cut at the output limit');
     if (text) return text;
@@ -162,6 +166,7 @@ async function requestSummary(
   transcript: string,
   signal: AbortSignal,
   limits: SummaryLimits,
+  extra: Pick<ChatRequest, 'reasoning'>,
 ): Promise<{ text: string; cut: boolean }> {
   const parser = new TaggedStreamParser({ think: 'stream' });
   let text = '';
@@ -177,6 +182,7 @@ async function requestSummary(
         { role: 'user', content: `Summarize this conversation:\n\n${transcript}` },
       ],
       maxTokens: limits.maxTokens,
+      ...extra,
     },
     signal,
   )) {

@@ -23,6 +23,7 @@ import { estimateTokens } from '../core/context/contextManager';
 import { isProtectedPath } from '../core/permissions/policy';
 import type { ApprovalPort, DocumentConverterPort, ImageStorePort, WorkspacePort } from '../core/ports';
 import type { CapabilityStore } from '../core/providers/capabilities';
+import { REASONING_EFFORTS } from '../core/providers/reasoning';
 import { ProviderError, errorFromException } from '../core/providers/errors';
 import { resolveInfillModel } from '../core/providers/modelSelection';
 import { effectiveLimits, type ModelInfo } from '../core/providers/limits';
@@ -1188,7 +1189,7 @@ export class SovranController implements vscode.Disposable {
       await this.deps.reveal();
       return;
     }
-    type Item = vscode.QuickPickItem & { sel?: SelectedModel; action?: 'discover' | 'manage' | 'same' };
+    type Item = vscode.QuickPickItem & { sel?: SelectedModel; action?: 'discover' | 'manage' | 'same' | 'effort' };
     const items: Item[] = [];
     const effective = this.effectiveModel();
     if (this.mode === 'plan') {
@@ -1220,6 +1221,14 @@ export class SovranController implements vscode.Disposable {
         });
     }
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
+    const reasoning = this.nextRunModel()?.model.reasoning;
+    if (effective && reasoning) {
+      items.push({
+        label: '$(lightbulb) Reasoning effort…',
+        description: `${reasoning.effort ?? 'server default'} · ${this.modelLabel(effective)}`,
+        action: 'effort',
+      });
+    }
     items.push({ label: '$(refresh) Discover models from servers…', action: 'discover' });
     items.push({ label: '$(server-environment) Manage providers…', action: 'manage' });
     const pick = await vscode.window.showQuickPick(items, {
@@ -1231,6 +1240,17 @@ export class SovranController implements vscode.Disposable {
     });
     if (!pick) return;
     if (pick.sel) return this.selectModel(pick.sel);
+    if (pick.action === 'effort' && effective && reasoning) {
+      const effort = await vscode.window.showQuickPick(
+        REASONING_EFFORTS[reasoning.control].map((value) => ({
+          label: `${value === reasoning.effort ? '$(check) ' : ''}${value}`,
+          value,
+        })),
+        { title: `Sovran: Reasoning Effort for ${this.modelLabel(effective)}`, placeHolder: 'More reasoning takes longer' },
+      );
+      if (effort) await this.providerStore.setReasoningEffort(effective, effort.value);
+      return;
+    }
     if (pick.action === 'same') {
       await this.providerStore.choose('plan', null);
       this.updateStatusBar();

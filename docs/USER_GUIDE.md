@@ -348,6 +348,22 @@ curl -sS https://your-gateway.example/v1/chat/completions -H "Authorization: Bea
 | `toolMode` | `auto` (detect, the default), `native`, `prompted` or `none` |
 | `vision` | `true` sends attached images, `false` sends only their names. Unset (the default), Sovran sends them and stops if the server refuses |
 | `temperature` | Sent only when set |
+| `reasoning` | For models that reason. Unset, nothing about it is sent. See below |
+
+**Reasoning.** `control` says how the server is told: `chat-template` sends `chat_template_kwargs` (vLLM, SGLang) with an
+`effort` of `off`, `high` or `max`; `openai` sends `reasoning_effort` with `low`, `medium` or `high`. With
+`preserve: true` the model gets its own earlier reasoning back, which recent GLM models need while they work with tools;
+it takes room in the context window. Set it in **Manage providers** or in the file:
+
+```yaml
+reasoning:
+  control: chat-template
+  effort: high
+  preserve: true
+```
+
+Click the model's name in the composer to change the effort without opening the settings. If the server refuses the
+setting, Sovran goes on without it, says so and marks the provider's card.
 
 Both limits can be set per model in **Manage providers** (the *Context* and *Max output* fields), in `config.yaml` or in
 `sovran.providers`; a value you set always wins. An empty field shows what Sovran will use and where it comes from

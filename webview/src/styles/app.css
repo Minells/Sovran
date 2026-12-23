@@ -1685,7 +1685,9 @@ kbd {
   grid-template-areas:
     'id id id remove'
     'context output tools tools'
-    'fim fim fim fim';
+    'fim fim fim fim'
+    'reasoning reasoning effort effort'
+    'preserve preserve preserve preserve';
   gap: 2px var(--sv-s1);
   /* Labels may wrap at narrow widths; the inputs stay on one line. */
   align-items: end;
@@ -1722,6 +1724,23 @@ kbd {
 
 .sv-model-row__field:nth-of-type(4) {
   grid-area: fim;
+}
+
+.sv-model-row__reasoning {
+  grid-area: reasoning;
+}
+
+.sv-model-row__effort {
+  grid-area: effort;
+}
+
+.sv-field .sv-model-row__check {
+  grid-area: preserve;
+  display: flex;
+  align-items: center;
+  gap: var(--sv-s1);
+  font-size: var(--sv-text-xs);
+  font-weight: 400;
 }
 
 .sv-field .sv-model-row__field > span {

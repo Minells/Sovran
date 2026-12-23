@@ -116,3 +116,62 @@ describe('token counts', () => {
     expect(again).toBeLessThan(small! * 1.01);
   });
 });
+
+describe('the reasoning option', () => {
+  const reasoning = { control: 'chat-template', effort: 'high', preserve: true } as const;
+  const thinking = (res: http.ServerResponse) =>
+    sse(res, [
+      delta({ reasoning_content: 'I should read a.ts.' }),
+      delta({ tool_calls: [{ index: 0, id: 'c1', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } }] }, 'tool_calls'),
+    ]);
+
+  it('sends nothing about reasoning unless it is set', async () => {
+    server.handler = (_req, res) => (server.requests.length === 1 ? thinking(res) : answer(res));
+    await setup().ask();
+    expect(JSON.stringify(bodies())).not.toMatch(/chat_template_kwargs|reasoning/);
+  });
+
+  it('controls the template and gives the model its own reasoning back', async () => {
+    server.handler = (_req, res) => (server.requests.length === 1 ? thinking(res) : answer(res));
+    const t = setup({ id: 'm', reasoning });
+    await t.ask();
+    const [first, second] = bodies();
+    expect(first!.chat_template_kwargs).toEqual({ enable_thinking: true, reasoning_effort: 'high', clear_thinking: false });
+    const sent = (second!.messages as Record<string, unknown>[]).find((m) => m.role === 'assistant');
+    expect(sent).toMatchObject({ reasoning_content: 'I should read a.ts.', reasoning: 'I should read a.ts.' });
+
+    // Another model wrote it: it is not sent.
+    for (const m of t.session.messages) if (m.role === 'assistant') m.model = { providerId: 'p', modelId: 'other' };
+    await t.ask();
+    expect(JSON.stringify(bodies().at(-1)!.messages)).not.toContain('I should read');
+  });
+
+  it.each([
+    [{ control: 'chat-template', effort: 'off' } as const, { chat_template_kwargs: { enable_thinking: false } }],
+    [{ control: 'openai', effort: 'low', preserve: true } as const, { reasoning_effort: 'low' }],
+  ])('maps %j', async (option, fields) => {
+    server.handler = (_req, res) => answer(res);
+    await setup({ id: 'm', reasoning: option }).ask();
+    expect(bodies()[0]).toMatchObject(fields);
+  });
+
+  it('is left out after a refusal, which is said once, and tried again with the other control', async () => {
+    server.handler = (req, res) => (req.body?.chat_template_kwargs ? refuse(res, 'Unrecognized request argument supplied: chat_template_kwargs') : answer(res));
+    const t = setup({ id: 'm', reasoning });
+    expect((await t.ask()).reason).toBe('completed');
+    await t.ask();
+    expect(bodies().map((b) => !!b.chat_template_kwargs)).toEqual([true, false, false]);
+    expect(notices(t.events)).toHaveLength(1);
+    expect(t.capabilities.get('p/m')).toMatchObject({ reasoningRefused: 'chat-template' });
+    expect(t.capabilities.get('p/m')).not.toHaveProperty('tokenCounts');
+  });
+
+  it('is found by elimination when the server does not name the field', async () => {
+    server.handler = (req, res) => (req.body?.chat_template_kwargs ? refuse(res, 'Bad request') : answer(res));
+    const t = setup({ id: 'm', reasoning });
+    expect((await t.ask()).reason).toBe('completed');
+    expect(bodies()).toHaveLength(3);
+    expect(t.capabilities.get('p/m')).toMatchObject({ reasoningRefused: 'chat-template' });
+    expect(t.capabilities.get('p/m')).not.toHaveProperty('tokenCounts');
+  });
+});

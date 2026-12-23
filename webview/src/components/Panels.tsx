@@ -8,6 +8,7 @@ import {
   type LimitSource,
   type ServerLimits,
 } from '../../../src/core/providers/limits';
+import { REASONING_EFFORTS, type ReasoningControl, type ReasoningEffort, type ReasoningOptions } from '../../../src/core/providers/reasoning';
 import { dayGroup, relativeTime } from '../lib/format';
 import { useStore } from '../state/store';
 import { post } from '../vscode';
@@ -29,6 +30,7 @@ interface ModelDraft {
   contextWindow?: number;
   maxOutputTokens?: number;
   toolMode?: ToolMode;
+  reasoning?: ReasoningOptions;
   fim?: 'llama.cpp-infill';
 }
 
@@ -45,6 +47,64 @@ function limitHints(m: ModelDraft, server: ServerLimits | undefined) {
     context: { value: String(server?.contextWindow ?? DEFAULT_CONTEXT_WINDOW), source: server?.contextWindow ? 'server' : 'default' },
     output: { value: String(e.reserveTokens), source: from(e.reserveSource) },
   };
+}
+
+/** How the model's reasoning is controlled, how much it reasons, and whether it gets its own reasoning back. */
+function ReasoningFields({
+  modelId,
+  value,
+  onChange,
+}: {
+  modelId: string;
+  value: ReasoningOptions | undefined;
+  onChange: (value: ReasoningOptions | undefined) => void;
+}) {
+  return (
+    <>
+      <label className="sv-model-row__field sv-model-row__reasoning">
+        <span>Reasoning</span>
+        <select
+          aria-label={`Reasoning control for ${modelId}`}
+          value={value?.control ?? ''}
+          onChange={(e) => {
+            const control = e.target.value as ReasoningControl | '';
+            onChange(control ? { control, effort: 'high', ...(control === 'chat-template' ? { preserve: true } : {}) } : undefined);
+          }}
+        >
+          <option value="">Not controlled</option>
+          <option value="chat-template">Chat template (vLLM, SGLang)</option>
+          <option value="openai">OpenAI</option>
+        </select>
+      </label>
+      {value ? (
+        <>
+          <label className="sv-model-row__field sv-model-row__effort">
+            <span>Effort</span>
+            <select
+              aria-label={`Reasoning effort for ${modelId}`}
+              value={value.effort ?? ''}
+              onChange={(e) => onChange({ ...value, effort: (e.target.value || undefined) as ReasoningEffort | undefined })}
+            >
+              <option value="">server default</option>
+              {REASONING_EFFORTS[value.control].map((effort) => (
+                <option key={effort} value={effort}>
+                  {effort}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="sv-model-row__check" title="Some models need their earlier reasoning while they work with tools">
+            <input
+              type="checkbox"
+              checked={value.preserve ?? false}
+              onChange={(e) => onChange({ ...value, preserve: e.target.checked })}
+            />
+            Send its reasoning back
+          </label>
+        </>
+      ) : null}
+    </>
+  );
 }
 
 export function ProviderForm({ initial, onDone }: { initial: Partial<ProviderInput> & { id?: string }; onDone: () => void }) {
@@ -171,6 +231,7 @@ export function ProviderForm({ initial, onDone }: { initial: Partial<ProviderInp
                   <option value="llama.cpp-infill">llama.cpp /infill</option>
                 </select>
               </label>
+              <ReasoningFields modelId={m.id} value={m.reasoning} onChange={(reasoning) => update({ reasoning })} />
             </div>
           );
         })}
@@ -231,6 +292,7 @@ function ProviderCard({ p, onEdit }: { p: ProviderView; onEdit: () => void }) {
   const [pendingRequest, setPendingRequest] = useState<string | null>(null);
   // Derived, not synchronized: the test is running until a result for our request id arrives.
   const testing = pendingRequest !== null && test?.requestId !== pendingRequest;
+  const reasoningRefused = p.models.filter((m) => m.reasoningRefused).length;
   const learnedPrompted = p.models.filter((m) => m.learnedToolMode === 'prompted' && m.toolMode === 'auto').length;
   return (
     <section className="sv-card" aria-label={p.name}>
@@ -261,6 +323,11 @@ function ProviderCard({ p, onEdit }: { p: ProviderView; onEdit: () => void }) {
           {p.models.length} model{p.models.length === 1 ? '' : 's'}
         </span>
         {learnedPrompted ? <span className="sv-badge" title="These models rejected native tool calling; Sovran uses prompted tools">prompted tools ×{learnedPrompted}</span> : null}
+        {reasoningRefused ? (
+          <span className="sv-badge" title="The server refused the reasoning setting of these models, so Sovran does not send it. Try the other control.">
+            reasoning setting refused ×{reasoningRefused}
+          </span>
+        ) : null}
         {sendsKeyInsecurely(p.baseUrl, p.authType) ? (
           <span className="sv-badge sv-badge--warn" title="The API key is sent over plain http to another machine. Use an https URL.">
             <Icon name="unlock" /> Key sent over http
@@ -333,7 +400,7 @@ export function ProvidersView() {
                   authType: current.authType,
                   headerName: current.headerName,
                   timeoutSeconds: current.timeoutSeconds,
-                  models: current.models.map(({ id, contextWindow, maxOutputTokens, toolMode, fim }) => ({ id, contextWindow, maxOutputTokens, toolMode, fim })),
+                  models: current.models.map(({ id, contextWindow, maxOutputTokens, toolMode, fim, reasoning }) => ({ id, contextWindow, maxOutputTokens, toolMode, fim, reasoning })),
                 }
               : { authType: 'bearer', models: [] }
           }

@@ -1,4 +1,5 @@
 import type { ModelInfo, ServerLimits } from './limits';
+import type { ReasoningOptions } from './reasoning';
 
 export type ToolMode = 'auto' | 'native' | 'prompted' | 'none';
 export type ResolvedToolMode = Exclude<ToolMode, 'auto'>;
@@ -14,6 +15,8 @@ export interface ModelConfig {
   toolMode?: ToolMode;
   /** Whether the model receives images. Unset: Sovran sends them and stops if the server refuses (see capabilities). */
   vision?: boolean;
+  /** How the model's reasoning is controlled. Unset: nothing about it is sent. */
+  reasoning?: ReasoningOptions;
   /** Explicit support for a native fill-in-the-middle transport. */
   fim?: 'llama.cpp-infill';
   /** What the server reports for this model. Attached at run time only, never written to settings or the file. */
@@ -48,7 +51,14 @@ export type WireContentPart = { type: 'text'; text: string } | { type: 'image_ur
 export type WireMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string | WireContentPart[] }
-  | { role: 'assistant'; content: string | null; tool_calls?: WireToolCall[] }
+  | {
+      role: 'assistant';
+      content: string | null;
+      tool_calls?: WireToolCall[];
+      /** The model's own reasoning, under both names servers read (see ReasoningOptions.preserve). */
+      reasoning_content?: string;
+      reasoning?: string;
+    }
   | { role: 'tool'; tool_call_id: string; content: string };
 
 export interface ToolSchema {
@@ -64,6 +74,7 @@ export interface ChatRequest {
   maxTokens?: number;
   /** Asks for the token counts of the reply (`stream_options`), which some servers refuse. */
   tokenCounts?: boolean;
+  reasoning?: ReasoningOptions;
 }
 
 export type ProviderEvent =

@@ -2,6 +2,8 @@
  * Host ⇄ webview contract. The host is authoritative; the webview renders `AppState` and sends intents.
  * Every webview → host message is validated with `webviewMessageSchema` before it is handled.
  */
+import { reasoningSchema } from '../core/config/reasoningSchema';
+import type { ReasoningOptions } from '../core/providers/reasoning';
 import { z } from 'zod';
 import { TOOL_GROUP_PATTERN } from '../core/tools/groups';
 import { hasShellMetacharacters } from '../core/permissions/shell';
@@ -62,6 +64,9 @@ export interface ModelView {
   fim?: 'llama.cpp-infill';
   /** What Sovran learned at runtime (e.g. downgraded to prompted tools). */
   learnedToolMode?: 'native' | 'prompted';
+  reasoning?: ReasoningOptions;
+  /** The server refused this reasoning setting, so it is not sent. */
+  reasoningRefused?: boolean;
 }
 
 export interface ProviderView {
@@ -474,6 +479,7 @@ export const providerInputSchema = z.object({
         contextWindow: z.number().int().min(1024).max(10_000_000).optional(),
         maxOutputTokens: z.number().int().min(64).max(1_000_000).optional(),
         toolMode: z.enum(['auto', 'native', 'prompted', 'none']).optional(),
+        reasoning: reasoningSchema.optional(),
         fim: z.literal('llama.cpp-infill').optional(),
       }),
     )

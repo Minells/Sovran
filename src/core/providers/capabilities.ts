@@ -1,3 +1,4 @@
+import type { ReasoningControl } from './reasoning';
 import type { ResolvedToolMode, ToolMode } from './types';
 
 export interface LearnedCapabilities {
@@ -6,6 +7,8 @@ export interface LearnedCapabilities {
   vision?: boolean;
   /** False once the server refused `stream_options`, which asks for the real token counts. */
   tokenCounts?: false;
+  /** The reasoning control the server refused; another one is tried again. */
+  reasoningRefused?: ReasoningControl;
   /** Limits the server reported for the model (see limits.ts). */
   contextWindow?: number;
   maxOutputTokens?: number;
