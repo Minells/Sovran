@@ -21,9 +21,9 @@ Item by item, with measures and what is not verified, in the
 | Summaries before anything is left out | ✅ Implemented | Simulated chats at 131K and 530K tokens: no result left out. Quality of the summaries not measured |
 | Tolerant edits, edit results, search context | ✅ Implemented | 2 million random edits, none applied to the wrong lines. Problems after an edit tried in VS Code 1.145 |
 | Commands that only read | ✅ Implemented | 80,000 random accepted commands run for real: none wrote a file or showed a secret |
-| Messages while it works, questions, task list | ✅ Implemented · ⚠️ simulated model only | Host, agent-loop and component tests, looked at in the dev harness |
+| Messages while it works, questions, task list | ✅ Implemented | Also used by a real model. Host, agent-loop and component tests, looked at in the dev harness |
 | Managed browsers | ✅ Implemented | A purchase through Playwright MCP 0.0.84 and Chrome (opt-in integration test) |
-| [Test with a real model](plans/2026-12-23-speed-and-flow-model-test.md) | ⬜ Not run | Its files, edits and shop page were rehearsed with Sovran's own tools |
+| [Test with a real model](plans/2026-12-23-speed-and-flow-model-test.md) | ✅ Run, two defects fixed | Edits, reads, commands, question, purchase, message while it worked and a long chat (40 of 40 facts kept). The last fix, to summaries, is covered by an automated test only |
 
 ## Milestones
 
