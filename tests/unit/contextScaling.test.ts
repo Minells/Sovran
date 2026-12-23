@@ -97,7 +97,7 @@ describe('limits that scale with the context window', () => {
   it('asks for longer summaries on extra large windows only', () => {
     expect(summaryLimits(undefined)).toEqual({ words: 400, maxTokens: 1200 });
     expect(summaryLimits(65_536)).toEqual({ words: 400, maxTokens: 1200 });
-    expect(summaryLimits(128_000)).toEqual({ words: 800, maxTokens: 2400 });
+    expect(summaryLimits(128_000)).toEqual({ words: 800, maxTokens: 8000, strict: true });
   });
 
   it('lets the targeted context read more on extra large windows only', () => {

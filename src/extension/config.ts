@@ -5,7 +5,7 @@ import { mergeMcpEntries, parseMcpServers, type McpServerConfig } from '../core/
 import { ALWAYS_ASK_LIMITS, type AlwaysAskCommand } from '../core/permissions/commands';
 import type { ApprovalMode } from '../core/permissions/policy';
 import type { Logger } from '../core/ports';
-import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
+import { DEFAULT_COMPACT_AT, DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../core/providers/limits';
 import type { ProviderConfig } from '../core/providers/types';
 import type { NativeToolSetting, SettingKey, SettingUpdate, SettingsView } from '../shared/protocol';
@@ -236,6 +236,7 @@ export function readSettings(): HostSettings {
       },
       defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
       defaultMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+      compactAt: Math.min(95, Math.max(50, setting('context.compactAtPercent', DEFAULT_COMPACT_AT * 100))) / 100,
       toolLoading: userSetting<string>('tools.loading', 'auto') === 'all' ? 'all' : 'auto',
       adaptive: {
         maxIterations: !isSet('agent.maxIterations'),
@@ -266,6 +267,7 @@ const WORKSPACE_OVERRIDABLE: readonly SettingKey[] = [
   'diff.openOnProposal',
   'context.includeActiveEditor',
   'context.autoCompact',
+  'context.compactAtPercent',
   'context.projectInstructions',
   'context.maxToolResultChars',
   'sessions.persist',
@@ -293,6 +295,7 @@ export function readSettingsView(s: HostSettings = readSettings()): SettingsView
     openDiffOnProposal: s.openDiffOnProposal,
     includeActiveEditor: s.includeActiveEditor,
     autoCompact: s.autoCompact,
+    compactAtPercent: Math.round((s.agent.compactAt ?? DEFAULT_COMPACT_AT) * 100),
     projectInstructions: s.projectInstructions,
     maxToolResultChars: s.agent.tools.maxToolResultChars,
     persistSessions: s.persistSessions,

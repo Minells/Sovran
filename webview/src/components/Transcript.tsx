@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { ApprovalView, AssistantMessageView, RunViewT, ToolCallView, ToolMessageView } from './types';
-import type { McpServerView, SessionMessage } from '../../../src/shared/protocol';
+import type { CompactionView, McpServerView, SessionMessage } from '../../../src/shared/protocol';
 import { renderMarkdown } from '../lib/markdown';
 import { documentInfo, elapsed, fmtTokens, imageDescription, isMcpTool, mcpToolLabel, toolInfo, toolTarget, unitsLabel } from '../lib/format';
 import { post } from '../vscode';
@@ -230,16 +230,22 @@ type Part =
   | ToolPart
   | { kind: 'text'; key: string; message: AssistantMessageView }
   | { kind: 'error'; key: string; message: AssistantMessageView }
-  | { kind: 'explore'; key: string; items: Array<ToolPart | ReasoningPart> };
+  | { kind: 'explore'; key: string; items: Array<ToolPart | ReasoningPart> }
+  | { kind: 'compaction'; key: string };
 
 /**
  * Flattens a turn into display parts and folds runs of finished, successful read-only tool calls
  * ("exploration") into one collapsible row, so the transcript shows decisions rather than noise. Calls that only
- * loaded tools fold in with them.
+ * loaded tools fold in with them. `keptFrom`: the first message the model still receives, marked with a divider.
  */
-function buildParts(messages: AssistantMessageView[], results: ReadonlyMap<string, ToolMessageView>): Part[] {
+function buildParts(
+  messages: AssistantMessageView[],
+  results: ReadonlyMap<string, ToolMessageView>,
+  keptFrom: string | undefined,
+): Part[] {
   const raw: Part[] = [];
   for (const m of messages) {
+    if (m.id === keptFrom) raw.push({ kind: 'compaction', key: `${m.id}:c` });
     if (m.reasoning) raw.push({ kind: 'reasoning', key: `${m.id}:r`, message: m });
     if (m.content) raw.push({ kind: 'text', key: `${m.id}:t`, message: m });
     if (m.error) raw.push({ kind: 'error', key: `${m.id}:e`, message: m });
@@ -382,8 +388,9 @@ function TurnBody({
   outputs,
   servers,
   run,
-}: Pick<TurnProps, 'messages' | 'results' | 'approvals' | 'outputs' | 'servers' | 'run'>) {
-  const parts = buildParts(messages, results);
+  compaction,
+}: Pick<TurnProps, 'messages' | 'results' | 'approvals' | 'outputs' | 'servers' | 'run' | 'compaction'>) {
+  const parts = buildParts(messages, results, compaction?.firstKeptId);
   const renderTool = (p: ToolPart | ReasoningPart) =>
     p.kind === 'reasoning' ? (
       <Reasoning key={p.key} message={p.message} />
@@ -425,6 +432,9 @@ function TurnBody({
               )}
             </div>
           );
+        }
+        if (s.kind === 'compaction' && compaction) {
+          return <CompactionDivider key={s.key} summary={compaction.summary} count={compaction.summarizedCount} />;
         }
         if (s.kind === 'reasoning') return <Reasoning key={s.key} message={s.message} />;
         if (s.kind === 'error') return <ErrorBlock key={s.key} message={s.message} running={!!run} />;
@@ -768,6 +778,8 @@ interface TurnProps {
   servers: Servers;
   run: RunViewT | null;
   isLast: boolean;
+  /** The summary whose boundary falls inside this turn. */
+  compaction: CompactionView | undefined;
 }
 
 /**
@@ -797,6 +809,7 @@ const Turn = memo(function Turn({ user, isLast, ...props }: TurnProps) {
  * a call still without a result (queued or running); elsewhere only whether a run is going does.
  */
 function sameTurn(a: TurnProps, b: TurnProps): boolean {
+  if (a.compaction !== b.compaction) return false;
   if (a.isLast !== b.isLast || a.user !== b.user || a.servers !== b.servers || !!a.run !== !!b.run) return false;
   if (a.messages.length !== b.messages.length || a.messages.some((m, i) => m !== b.messages[i])) return false;
   let pending = false;
@@ -921,6 +934,7 @@ export function Transcript({ messages, run }: { messages: SessionMessage[]; run:
               servers={app.mcp.servers}
               run={run}
               isLast={i === blocks.length - 1}
+              compaction={b.messages.some((m) => m.id === app.compaction?.firstKeptId) ? app.compaction! : undefined}
             />
           );
         })}

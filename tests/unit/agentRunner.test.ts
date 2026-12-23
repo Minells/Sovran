@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AgentRunner, type AgentSettings, type RunOptions } from '../../src/core/agent/agentRunner';
 import type { AgentEvent } from '../../src/core/agent/events';
-import { SUMMARY_SYSTEM_PROMPT } from '../../src/core/context/compaction';
+import { DETAILED_SUMMARY_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from '../../src/core/context/compaction';
 import { MemoryCapabilityStore } from '../../src/core/providers/capabilities';
 import { ProviderError } from '../../src/core/providers/errors';
 import { repairInterruptedSession, type Session, type ToolMessage } from '../../src/core/sessions/model';
@@ -555,9 +555,8 @@ describe('AgentRunner context overflow', () => {
     expect(small.maxTokens).toBe(1200);
     expect(small.system).toBe(SUMMARY_SYSTEM_PROMPT);
     const large = await summaryRequest(131_072);
-    expect(large.maxTokens).toBe(2400);
-    expect(large.system).toContain('at most 800 words.');
-    expect(large.system).not.toContain('400 words');
+    expect(large.maxTokens).toBe(8000);
+    expect(large.system).toBe(DETAILED_SUMMARY_SYSTEM_PROMPT);
   });
 
   it('reports a second refusal in the same run', async () => {

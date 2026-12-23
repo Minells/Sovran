@@ -259,6 +259,7 @@ export interface SettingsView {
   openDiffOnProposal: boolean;
   includeActiveEditor: boolean;
   autoCompact: boolean;
+  compactAtPercent: number;
   projectInstructions: boolean;
   maxToolResultChars: number;
   persistSessions: boolean;
@@ -527,6 +528,7 @@ export const settingUpdateSchema = z.discriminatedUnion('key', [
   z.object({ key: z.literal('diff.openOnProposal'), value: z.boolean() }),
   z.object({ key: z.literal('context.includeActiveEditor'), value: z.boolean() }),
   z.object({ key: z.literal('context.autoCompact'), value: z.boolean() }),
+  z.object({ key: z.literal('context.compactAtPercent'), value: z.number().int().min(50).max(95) }),
   z.object({ key: z.literal('context.projectInstructions'), value: z.boolean() }),
   z.object({ key: z.literal('context.maxToolResultChars'), value: z.number().int().min(2000).max(200_000) }),
   z.object({ key: z.literal('sessions.persist'), value: z.boolean() }),

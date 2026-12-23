@@ -897,11 +897,17 @@ export function SettingsView() {
           <SettingsDisclosure
             title="Context limits"
             status={
-              note('context.autoCompact') || note('context.maxToolResultChars')
+              note('context.autoCompact') || note('context.compactAtPercent') || note('context.maxToolResultChars')
                 ? 'Workspace override'
                 : undefined
             }
-            warning={!!(note('context.autoCompact') || note('context.maxToolResultChars'))}
+            warning={
+              !!(
+                note('context.autoCompact') ||
+                note('context.compactAtPercent') ||
+                note('context.maxToolResultChars')
+              )
+            }
           >
             <CheckRow
               checked={s.autoCompact}
@@ -909,6 +915,17 @@ export function SettingsView() {
               label="Summarize older messages when the context is full"
               note={note('context.autoCompact')}
             />
+            {s.autoCompact ? (
+              <NumberSetting
+                label="Summarize when the context is this full (%)"
+                help="For models with a context window of 128K tokens or more. A lower value keeps answers faster and summarizes more often. Smaller models are summarized when older messages no longer fit."
+                value={s.compactAtPercent}
+                min={50}
+                max={95}
+                note={note('context.compactAtPercent')}
+                onCommit={(value) => update({ key: 'context.compactAtPercent', value })}
+              />
+            ) : null}
             <NumberSetting
               label="Maximum characters per tool result"
               help="Longer file contents and command output are shortened in the middle. Unless you set it, models with a 128K-token context window or more get 60,000."

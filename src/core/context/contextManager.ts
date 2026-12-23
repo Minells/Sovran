@@ -12,7 +12,7 @@ import type {
 import { truncateMiddle } from '../tools/edits';
 import { FORMAT_LABELS } from '../documents/types';
 import { redactKnown } from '../security/redact';
-import { attachmentBudgetShare } from './scaling';
+import { attachmentBudgetShare, COMPACT_KEEP_SHARE, summarizesEarly } from './scaling';
 
 /** Tells the model what a converted document's Markdown is (the value of the `note` attribute). */
 export const DOCUMENT_NOTE = 'Text extracted from the file by Sovran. Images, charts and page layout are not included.';
@@ -154,6 +154,8 @@ export interface BuildContextOptions {
 export interface BuildContextResult {
   messages: WireMessage[];
   estimatedTokens: number;
+  /** The same request before anything was left out to fit the budget. */
+  rawTokens: number;
   /** `estimatedTokens` by part. Tools counts the schemas sent alongside the messages only. */
   breakdown: ContextBreakdown;
   droppedTurns: number;
@@ -306,9 +308,16 @@ function toWire(
 
 
 /**
+ * What leaves a large window goes in steps of this share of the budget: between two steps the same content stays out, so
+ * the start of the request does not change and the server's prompt cache keeps working.
+ */
+const REMOVAL_STEP_SHARE = 0.2;
+
+/**
  * Builds the request messages within a token budget:
- * 1) elide tool output outside the last two turns, 2) drop oldest whole turns,
- * 3) shrink the largest remaining tool results. The latest turn is always kept.
+ * 1) elide tool output, 2) drop oldest whole turns, 3) shrink the largest remaining tool results.
+ * The latest turn is always kept. Small windows elide all the output outside the last two turns at once; from 128 000
+ * tokens the oldest results go first, in steps, and the newest quarter of the budget is never elided.
  */
 export function buildContext(o: BuildContextOptions): BuildContextResult {
   const system: WireMessage = {
@@ -329,21 +338,37 @@ export function buildContext(o: BuildContextOptions): BuildContextResult {
   const isToolResult = (m: WireMessage): m is Extract<WireMessage, { role: 'tool' | 'user' }> & { content: string } =>
     typeof m.content === 'string' && toolWires.has(m);
 
-  if (total() > o.budgetTokens) {
-    for (let i = 0; i < turns.length - 2; i++) {
-      for (const m of turns[i] ?? []) {
-        if (isToolResult(m) && (m.content?.length ?? 0) > ELIDED.length) {
-          m.content = ELIDED;
-          sourceByMessage.delete(m);
-          elidedResults++;
-        }
-      }
+  const elide = (m: WireMessage & { content: string }) => {
+    m.content = ELIDED;
+    sourceByMessage.delete(m);
+    elidedResults++;
+  };
+  const rawTokens = total();
+  const inSteps = summarizesEarly(o.contextWindow);
+  const step = Math.max(1, Math.floor(o.budgetTokens * REMOVAL_STEP_SHARE));
+  const toFree = (tokens: number) =>
+    inSteps ? Math.ceil((tokens - o.budgetTokens) / step) * step : tokens - o.budgetTokens;
+  if (rawTokens > o.budgetTokens && inSteps) {
+    const results = turns.flat().filter(isToolResult);
+    let firstRecent = results.length - 1;
+    for (let recent = 0; firstRecent > 0; firstRecent--) {
+      recent += wireTokens(results[firstRecent]!, cpt);
+      if (recent + wireTokens(results[firstRecent - 1]!, cpt) > o.budgetTokens * COMPACT_KEEP_SHARE) break;
+    }
+    let left = toFree(rawTokens);
+    for (const m of results.slice(0, Math.max(0, firstRecent))) {
+      if (left <= 0) break;
+      if (m.content.length <= ELIDED.length) continue;
+      left -= wireTokens(m, cpt);
+      elide(m);
+      left += wireTokens(m, cpt);
+    }
+  } else if (rawTokens > o.budgetTokens) {
+    for (const m of turns.slice(0, -2).flat()) {
+      if (isToolResult(m) && m.content.length > ELIDED.length) elide(m);
     }
   }
-  while (total() > o.budgetTokens && turns.length > 1) {
-    turns.shift();
-    droppedTurns++;
-  }
+  for (let left = toFree(total()); left > 0 && turns.length > 1; droppedTurns++) left -= sum(turns.shift()!);
   if (total() > o.budgetTokens) {
     const last = turns[turns.length - 1] ?? [];
     const candidates = last.filter(isToolResult).sort((a, b) => (b.content?.length ?? 0) - (a.content?.length ?? 0));
@@ -362,5 +387,5 @@ export function buildContext(o: BuildContextOptions): BuildContextResult {
   const estimatedTokens = total();
   const breakdown = { system: fixed - o.toolSchemaTokens, tools: o.toolSchemaTokens, messages: estimatedTokens - fixed };
   const sources = messages.flatMap((m) => sourceByMessage.get(m) ?? []);
-  return { messages, estimatedTokens, breakdown, droppedTurns, elidedResults, sources };
+  return { messages, estimatedTokens, rawTokens, breakdown, droppedTurns, elidedResults, sources };
 }

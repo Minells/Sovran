@@ -17,10 +17,10 @@ i prototipi in `.artifacts/`, cartella esclusa da Git: ora anche ESLint la ignor
 |---|---|---|---|---|
 | Preparazione | fatta | `test:extension` scarica VS Code | usa quello installato, 11 prove superate | |
 | 1.1 Barra del composer | fatta | Invia fuori dal riquadro sotto i 400 px; nome del modello 0 px fino a 420 | Invia sempre dentro, nessuna sovrapposizione; nome del modello in px a 240, 260, 280, 300, 340, 380, 420, 480, 560: 42, 61, 81, 50, 90, 59, 99, 102, 102. Uguale con tema chiaro e scuro, chat ferma e in corso | Misurato in Chrome con `?scenario=done&window=large&width=N` e `&run=1`. Con *Auto-edit* e *Auto* l'etichetta delle approvazioni sparisce sotto i 380 px di contenitore (prima 330), altrimenti Invia usciva; il minimo è 42 px. Sotto i 270 px sparisce il punto sul modo attivo. I tool della chat si aprono in un pannello sopra il composer, da entrambi i pulsanti |
-| 1.2 Attese lunghe | da fare | | | |
-| 1.3 Riga di stato | da fare | | | |
-| 1.4 Costo di una risposta | da fare | | | |
-| 2.1 Riassumere prima di perdere | da fare | | | |
+| 1.2 Attese lunghe | fatta | Ogni risposta con più di 300 s di silenzio falliva; limite predefinito 120 s | Con limite 900 s una risposta che tace 330 s arriva intera, sia prima delle intestazioni sia dopo; con limite 10 s si ferma a 10 s. Provato nel runtime di VS Code (Node 24.22.1), le richieste passano dal suo supporto proxy | Il gateway vero non è stato provato: lo fa la prova con il modello |
+| 1.3 Riga di stato | fatta | *Thinking* senza altro | *Reading 128k tokens · 34s*, mai tagliata da 240 a 560 px; numero del passo visibile da 300 px | Nello stesso commit della 1.4, perché toccano gli stessi punti |
+| 1.4 Costo di una risposta | fatta | Nessun dato | Sotto la risposta *2m 41s · 7 steps*, con i token nel suggerimento | I token in cache si vedono solo se il server li dichiara: vedi 2.3 |
+| 2.1 Riassumere prima di perdere | fatta | 530k: crollo da 494.019 a 158.400 token, 0 riassunti. 131k: 39 scambi con risultati tolti. Richiesta con 77 letture: 64 risultati interi | 530k: massimo 406.949, 3 riassunti, nessun risultato tolto. 131k: nessuno. 77 su 77 interi, compreso il file riletto | Simulazione dei prototipi rifatta sul codice vero; a 32k il risultato è quello di prima. Il testo dato al modello per riassumere si ferma a circa 70.000 token, con i risultati più lunghi accorciati per primi. Un nuovo tentativo che torna a prima del taglio recupera il riassunto precedente. La qualità dei riassunti si vede solo con il modello vero |
 | 2.2 Estratti accanto all'errore | da fare | | | |
 | 2.3 Token veri e cache | da fare | | | |
 | 2.4 Ragionamento | da fare | | | |

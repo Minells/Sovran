@@ -53,6 +53,7 @@ const baseState = (over: Partial<AppState> = {}): AppState => ({
     openDiffOnProposal: true,
     includeActiveEditor: true,
     autoCompact: true,
+    compactAtPercent: 80,
     projectInstructions: true,
     maxToolResultChars: 20000,
     persistSessions: true,
@@ -524,6 +525,14 @@ describe('v0.2 recovery & productivity', () => {
       compaction: { summary: '## Goal\nShip it', firstKeptId: 'u1', summarizedCount: 6 },
     });
     expect(screen.getByText(/6 earlier messages summarized/)).toBeInTheDocument();
+  });
+
+  it('marks a summary that ends inside a turn', () => {
+    const state = doneTurn();
+    const replies = state.session!.messages.filter((m) => m.role === 'assistant');
+    mount({ ...state, compaction: { summary: '## Goal\nShip it', firstKeptId: replies.at(-1)!.id, summarizedCount: 2 } });
+    const turn = screen.getByRole('article', { name: 'Sovran response' });
+    expect(within(turn).getByText(/2 earlier messages summarized/)).toBeInTheDocument();
   });
 
   it('completes slash commands from the popup with the keyboard', async () => {

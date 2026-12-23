@@ -279,7 +279,12 @@ Act mode is unavailable when the workspace is untrusted (Restricted Mode).
   image a text label (`<image name=… type=… size=…/>`) and an `image_url` part with a data URL, then the text. When
   the model does not take images, or an image is gone from the store, only the label is sent, with a `note` saying
   why. Image parts count in the budget by an estimate from their size (`estimateImageTokens`, at most 1 600).
-- **Over budget:**
+- **Early summary** (windows of 128 000 tokens or more, ADR-040). When the request reaches
+  `context.compactAtPercent` of the budget (80%), everything but the newest quarter of the budget is summarized, as often
+  as a run needs. The cut falls at a user message when one is near, otherwise before an assistant message, and
+  `messagesForModel` then still sends the user message that opened the request.
+- **Over budget** (from 128 000 tokens: only when summaries are off, failed or not enough; the oldest results and turns
+  then go in steps of a fifth of the budget, and the newest quarter keeps its results):
   1. Elide old tool results outside the last two turns.
   2. Drop the oldest whole turns, never splitting an assistant tool-call message from its tool results.
   3. Middle-truncate the largest remaining tool results.

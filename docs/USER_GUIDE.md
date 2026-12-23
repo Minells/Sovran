@@ -235,7 +235,7 @@ choose **Resume**. To check the undo conflict, edit the same file yourself befor
 - **Retry** generates a response again. It sits next to **Copy** under the last response and appears when you hover it or reach it with the keyboard.
 - **Edit** (pencil on any message) rewrites a message and continues from there, and can undo the file changes of the discarded responses too.
 
-**You can see the context window.** A meter in the composer shows how full the model's context is. When it fills up, Sovran **summarizes older messages** instead of silently forgetting them. The full transcript stays visible to you. You can also summarize on demand with `/compact` or by clicking the meter.
+**You can see the context window.** A meter in the composer shows how full the model's context is. When it fills up, Sovran **summarizes older messages** instead of silently forgetting them. With a window of 128K tokens or more it does so at 80% full (`sovran.context.compactAtPercent`), also in the middle of a long request, so nothing recent is lost. The full transcript stays visible to you. You can also summarize on demand with `/compact` or by clicking the meter.
 
 **`@` files and `/` commands.**
 - **`@`:** type `@` to fuzzy-find a workspace file and attach it.
@@ -766,6 +766,7 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.context.includeActiveEditor` | `true` | Attach the active file or selection by default |
 | `sovran.context.maxToolResultChars` | `20000` | Size cap for each tool result sent to the model. Unless you set it, models with a known window of 128K tokens or more get 60000. One result never takes more than a share of the model's input budget (15%, 20% from 32K tokens, 30% from 128K), so small windows page sooner |
 | `sovran.context.autoCompact` | `true` | Summarize older messages when the context window is full |
+| `sovran.context.compactAtPercent` | `80` | How full the context may get (50 to 95) before older messages are summarized. Only for models with a known window of 128K tokens or more |
 | `sovran.context.projectInstructions` | `true` | Use `AGENTS.md` from the workspace root (trusted workspaces only) |
 | `sovran.sessions.persist` | `true` | Save chats in VS Code workspace storage |
 | `sovran.sessions.generateTitles` | `true` | Name new chats with the model (one short extra request with the first message) instead of using its first words. User scope only |

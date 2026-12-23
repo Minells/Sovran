@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { planCompaction, renderForSummary, summarize } from '../context/compaction';
+import { planCompaction, planRecentCompaction, renderForSummary, summarize } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
 import {
   buildContext,
@@ -8,7 +8,17 @@ import {
   estimateTokens,
   overflowCharsPerToken,
 } from '../context/contextManager';
-import { knownContextWindow, resultBudgetShare, summaryLimits, targetedContextLimits } from '../context/scaling';
+import {
+  COMPACT_KEEP_SHARE,
+  COMPACT_MIN_SHARE,
+  COMPACT_TRANSCRIPT_CHARS,
+  DEFAULT_COMPACT_AT,
+  knownContextWindow,
+  resultBudgetShare,
+  summarizesEarly,
+  summaryLimits,
+  targetedContextLimits,
+} from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
 import { commandPathRisks } from '../permissions/commands';
 import { decide, type AgentMode, type PolicySettings, type SessionGrants } from '../permissions/policy';
@@ -27,6 +37,7 @@ import { redact, redactKnown } from '../security/redact';
 import { finishTaskAction, type TaskAction } from '../sessions/task';
 import {
   messagesForModel,
+  setCompaction,
   type AssistantMessage,
   type ContextAttachment,
   type ContextSource,
@@ -78,6 +89,8 @@ export interface AgentSettings {
   toolLoading?: ToolLoadingMode;
   /** Limits the user left unset: they scale with the model's context window (see `scaleAgentSettings`). */
   adaptive?: { maxIterations?: boolean; maxToolResultChars?: boolean };
+  /** The share of the input budget (0 to 1) from which a large window is summarized (default DEFAULT_COMPACT_AT). */
+  compactAt?: number;
 }
 
 export interface AgentDeps {
@@ -144,7 +157,7 @@ interface RunState {
   visionRefused: boolean;
   /** A request was sent again after the server found it too long for the window. */
   overflowRetried: boolean;
-  /** Automatic compaction already ran. */
+  /** Automatic compaction is over for this run: it ran (small windows), failed, or did not free enough. */
   compacted: boolean;
   /** Retries of the current step after a busy server. */
   retries: number;
@@ -401,8 +414,9 @@ export class AgentRunner {
   }
 
   /**
-   * Builds the next request, compacting the conversation first (once per run, when automatic compaction is on) if it
-   * no longer fits, and reports the context it fills. Undefined when the run was cancelled meanwhile.
+   * Builds the next request, compacting the conversation first when automatic compaction is on and it is time, and
+   * reports the context it fills. Undefined when the run was cancelled meanwhile. A small window is compacted once per
+   * run, when whole turns no longer fit; one of 128 000 tokens or more as often as needed, before anything is left out.
    */
   private async prepareRequest(
     o: RunOptions,
@@ -412,13 +426,18 @@ export class AgentRunner {
     targeted: { messageId: string; attachments: readonly ContextAttachment[] } | undefined,
   ) {
     let built = this.buildRequest(o, toolMode, vision, targeted);
-    if (built.droppedTurns > 0 && o.autoCompact && !state.compacted) {
-      state.compacted = true;
-      if (await this.compact(o)) {
+    const early = summarizesEarly(this.inputBudget(o).knownWindow);
+    const compactAt = o.settings.compactAt ?? DEFAULT_COMPACT_AT;
+    const due = () => (early ? built.rawTokens > built.budgetTokens * compactAt : built.droppedTurns > 0);
+    const plan = o.autoCompact && !state.compacted && due() ? this.compactionPlan(o, early ? undefined : 2) : null;
+    if (plan) {
+      const done = await this.compactAt(o, plan);
+      if (done) {
         // The prompt changed from the start: a good moment to drop tools the conversation no longer uses.
         this.prepareToolUnits(o);
         built = this.buildRequest(o, toolMode, vision, targeted);
       }
+      state.compacted = !early || !done || due();
       if (o.signal.aborted) return undefined;
     }
     if (built.droppedTurns > 0) {
@@ -635,7 +654,9 @@ export class AgentRunner {
         : 0;
     const messages = messagesForModel(o.session);
     const resume = o.resume;
-    const anchor = resume ? messages.findIndex((m) => m.id === resume.afterMessageId) : -1;
+    let anchor = resume ? messages.findIndex((m) => m.id === resume.afterMessageId) : -1;
+    // The point the run resumed from is in the summary: its facts take the place of the request that opened the turn.
+    if (resume && anchor < 0 && o.session.compaction && o.session.messages.some((m) => m.id === resume.afterMessageId)) anchor = 0;
     const original = anchor >= 0 ? messages.slice(0, anchor + 1).findLast((m) => m.role === 'user') : undefined;
     const continueId = resume && anchor >= 0 ? `${resume.afterMessageId}-resume` : undefined;
     const ctx = buildContext({
@@ -674,6 +695,7 @@ export class AgentRunner {
         maxTokens: o.model.maxOutputTokens,
       },
       droppedTurns: ctx.droppedTurns,
+      rawTokens: ctx.rawTokens,
       estimatedTokens: ctx.estimatedTokens,
       breakdown: {
         system: Math.max(0, ctx.breakdown.system - promptedToolTokens),
@@ -805,26 +827,57 @@ export class AgentRunner {
    * Returns false when there is nothing to compact or summarization failed (the caller then falls back to dropping turns).
    */
   async compact(o: CompactOptions, keepTurns = 2): Promise<boolean> {
+    const plan = this.compactionPlan(o, keepTurns);
+    return !!plan && this.compactAt(o, plan);
+  }
+
+  /** Whether `compact` has something to summarize. */
+  canCompact(o: Pick<CompactOptions, 'session' | 'model' | 'settings'>, keepTurns = 2): boolean {
+    return !!this.compactionPlan(o, keepTurns);
+  }
+
+  /**
+   * What to summarize: everything before the last `keepTurns` user turns or, for a large window, without `keepTurns` or
+   * when there are not enough turns, everything but the newest quarter of the budget.
+   */
+  private compactionPlan(o: Pick<CompactOptions, 'session' | 'model' | 'settings'>, keepTurns?: number) {
     const visible = messagesForModel(o.session);
-    const plan = planCompaction(visible, keepTurns);
-    const firstKept = plan ? visible[plan.firstKeptIndex] : undefined;
-    if (!plan || !firstKept) return false;
+    const byTurns = keepTurns === undefined ? null : planCompaction(visible, keepTurns);
+    const { budgetTokens, knownWindow } = this.inputBudget(o);
+    if (byTurns || !summarizesEarly(knownWindow)) return byTurns;
+    return planRecentCompaction(visible, {
+      keepChars: budgetTokens * COMPACT_KEEP_SHARE * this.charsPerToken,
+      minChars: budgetTokens * COMPACT_MIN_SHARE * this.charsPerToken,
+      maxResultChars: this.toolSettings(o).maxToolResultChars,
+    });
+  }
+
+  private async compactAt(o: CompactOptions, plan: { firstKeptIndex: number }): Promise<boolean> {
+    const visible = messagesForModel(o.session);
+    const firstKept = visible[plan.firstKeptIndex];
+    if (!firstKept) return false;
     o.emit({ type: 'compaction_started' });
     const limits = effectiveLimits(o.model, o.model.serverLimits, defaultsOf(o.settings));
     const summary = summaryLimits(knownContextWindow(limits));
     // The transcript leaves room for the summary and the prompt around it (1 500 tokens for the default summary).
-    const maxChars = Math.floor(Math.max(2048, limits.contextWindow - summary.maxTokens - 300) * 3.5 * 0.85);
+    const room = Math.max(2048, limits.contextWindow - summary.maxTokens - 300);
+    const maxChars = summary.strict
+      ? Math.min(COMPACT_TRANSCRIPT_CHARS, Math.floor(room * this.charsPerToken * 0.85))
+      : Math.floor(room * 3.5 * 0.85);
     const previous = o.session.compaction;
+    // The request that opens the visible messages may be there only for the ones after it (see messagesForModel), and
+    // then the previous summary has counted it.
+    const recounted = previous && visible[0]?.id !== previous.firstKeptId ? 1 : 0;
     try {
-      const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), previous?.summary, maxChars);
+      const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), previous?.summary, maxChars, summary.strict);
       const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary);
       const compaction = {
         summary: redact(text, o.secrets ?? []),
         firstKeptId: firstKept.id,
-        summarizedCount: (previous?.summarizedCount ?? 0) + plan.firstKeptIndex,
+        summarizedCount: (previous?.summarizedCount ?? 0) + plan.firstKeptIndex - recounted,
         createdAt: this.now(),
       };
-      o.session.compaction = compaction;
+      setCompaction(o.session, compaction);
       o.emit({ type: 'compacted', compaction: { ...compaction } });
       return true;
     } catch (e) {
@@ -834,7 +887,7 @@ export class AgentRunner {
       o.emit({
         type: 'notice',
         level: 'warning',
-        message: `Could not summarize earlier messages (${message}). Older messages will be dropped instead.`,
+        message: `Could not summarize earlier messages (${message}). ${summary.strict ? 'The oldest tool output is left out instead when the window is full.' : 'Older messages will be dropped instead.'}`,
       });
       return false;
     }

@@ -900,7 +900,15 @@
           "sovran.context.autoCompact": {
             "type": "boolean",
             "default": true,
-            "description": "When the context window is full, summarize older messages instead of dropping them.",
+            "description": "When the context window is full, summarize older messages instead of dropping them. Models with a window of 128K tokens or more are summarized earlier: see Compact At Percent.",
+            "order": 2
+          },
+          "sovran.context.compactAtPercent": {
+            "type": "integer",
+            "default": 80,
+            "minimum": 50,
+            "maximum": 95,
+            "description": "How full the context may get, in percent, before older messages are summarized. Only for models whose context window Sovran knows to be 128K tokens or more; smaller ones are summarized when older messages no longer fit.",
             "order": 2
           },
           "sovran.context.projectInstructions": {

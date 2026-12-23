@@ -14,7 +14,6 @@ import {
 } from '../core/checkpoints/checkpoints';
 import { TaskChanges } from '../core/checkpoints/taskChanges';
 import { expandCommand, mergeCommands, parseSlash, type SlashCommand } from '../core/commands/slashCommands';
-import { planCompaction } from '../core/context/compaction';
 import type { AgentEvent } from '../core/agent/events';
 import type { AgentMode, ApprovalMode, SessionGrants } from '../core/permissions/policy';
 import { TOOL_GROUP_LABELS, normalizeExcludedGroups } from '../core/tools/groups';
@@ -33,7 +32,7 @@ import { policyPaths, resolveAndVerify, resolveWorkspacePath } from '../core/sec
 import {
   DEFAULT_TITLE,
   deriveTitle,
-  messagesForModel,
+  dropLostCompaction,
   repairInterruptedSession,
   type Session,
   type SessionRepository,
@@ -1745,10 +1744,9 @@ export class SovranController implements vscode.Disposable {
       );
   }
 
-  /** Drops the compaction boundary when the message it points to no longer exists. */
+  /** Goes back to an earlier summary, or to none, when the message the boundary points to no longer exists. */
   private fixCompaction(session: Session) {
-    if (session.compaction && !session.messages.some((m) => m.id === session.compaction!.firstKeptId))
-      delete session.compaction;
+    dropLostCompaction(session);
   }
 
   private async retry(surface: Surface) {
@@ -1847,15 +1845,16 @@ export class SovranController implements vscode.Disposable {
     const session = surface.session;
     if (this.runs.has(session.id))
       return this.surfaces.notice('warning', 'Stop the current run before compacting.', surface);
-    if (!planCompaction(messagesForModel(session), 1)) {
-      return this.surfaces.notice('info', 'There is not enough conversation to summarize yet.', surface);
-    }
     const resolved = this.resolveModel(session);
     if (!resolved) return;
+    const runner = this.createRunner(resolved.provider, this.deps.workspace, session.id);
+    if (!runner.canCompact({ session, model: resolved.model, settings: this.settings.agent }, 1)) {
+      return this.surfaces.notice('info', 'There is not enough conversation to summarize yet.', surface);
+    }
     const run = this.beginRun(session, { phase: 'compacting', label: 'Summarizing earlier messages' });
     const secret = await this.deps.secrets.get(resolved.provider.id);
     try {
-      await this.createRunner(resolved.provider, this.deps.workspace, session.id).compact(
+      await runner.compact(
         {
           session,
           model: resolved.model,

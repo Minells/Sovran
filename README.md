@@ -260,6 +260,7 @@ Never put API keys in YAML or settings. Use **Sovran: Set Provider API Key…** 
 | `sovran.terminal.timeoutSeconds` | `120` | Command timeout |
 | `sovran.terminal.hideSecretVariables` | `false` | Hide credential-like environment variables from agent commands |
 | `sovran.context.autoCompact` | `true` | Summarize older turns when the context is full |
+| `sovran.context.compactAtPercent` | `80` | For windows of 128K tokens or more: how full the context may get before older messages are summarized |
 | `sovran.sessions.persist` | `true` | Save chats across restarts |
 | `sovran.mcp.servers` | `[]` | Your MCP servers |
 
