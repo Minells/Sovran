@@ -31,7 +31,7 @@ import {
 } from '../providers/capabilities';
 import { effectiveLimits } from '../providers/limits';
 import { ProviderError, errorFromException } from '../providers/errors';
-import type { ChatProvider, ModelConfig, ProviderEvent, ResolvedToolMode } from '../providers/types';
+import type { ChatProvider, ChatRequest, ModelConfig, ProviderEvent, ResolvedToolMode } from '../providers/types';
 import { PathError } from '../security/paths';
 import { redact, redactKnown } from '../security/redact';
 import { finishTaskAction, type TaskAction } from '../sessions/task';
@@ -165,6 +165,10 @@ interface RunState {
   overflowRetried: boolean;
   /** Automatic compaction is over for this run: it ran (small windows), failed, or did not free enough. */
   compacted: boolean;
+  /** Optional request fields left out for the rest of the run, because the server may have refused them. */
+  withheld: Set<RequestOption>;
+  /** The field left out last without the server naming it: the next answer shows that it was the one refused. */
+  suspect?: RequestOption;
   /** Retries of the current step after a busy server. */
   retries: number;
   /** Failed calls by name and canonical arguments. */
@@ -173,18 +177,23 @@ interface RunState {
   refusals: Map<string, number>;
 }
 
+/** Request fields only some servers accept. They are sent until one is refused, and the refusal is remembered. */
+type RequestOption = 'tokenCounts';
+const OPTION_NAMES: Record<RequestOption, RegExp> = { tokenCounts: /stream_options|include_usage/i };
+
 /** The step a provider error ended. */
 interface FailedStep {
   assistant: AssistantMessage;
   toolMode: ResolvedToolMode;
   vision: boolean;
   /** The request sent, as estimated, and the budget it was fitted to; undefined when none was built. */
-  sent?: { estimatedTokens: number; budgetTokens: number };
+  sent?: { estimatedTokens: number; budgetTokens: number; request: ChatRequest };
 }
 
 /** A provider error the run recovers from: the step is sent again after the notice (and the wait, when there is one). */
 interface Recovery {
-  notice: string;
+  /** Undefined for a retry the user has nothing to learn from: it is only logged. */
+  notice?: string;
   waitMs?: number;
 }
 
@@ -250,6 +259,9 @@ async function settleLimited<T, R>(
   return settled;
 }
 
+/** The characters-per-token ratio last measured in each chat, for the model it was measured with. Never saved. */
+const measuredRatios = new WeakMap<Session, { model: string; ratio: number }>();
+
 /**
  * The agent loop: context → model → tool calls → validation → policy → approval → execution → repeat.
  * Pure orchestration over ports; owns no I/O of its own.
@@ -259,8 +271,8 @@ export class AgentRunner {
   private readonly now: () => number;
   /**
    * Characters per token for the context estimates of the current run. It starts at CHARS_PER_TOKEN and moves towards
-   * what the server counts, when it reports usage; it is never kept between runs. Tool loading decisions keep the
-   * fixed ratio, so the units offered do not change in the middle of a run.
+   * what the server counts, when it reports usage; between runs it is kept in memory only (see measuredRatios). Tool
+   * loading decisions keep the fixed ratio, so the units offered do not change in the middle of a run.
    */
   private charsPerToken = CHARS_PER_TOKEN;
   /** Results of calls that never ran: malformed, unknown, or refused before dispatch (see REFUSAL_GUARD_LIMIT). */
@@ -272,13 +284,17 @@ export class AgentRunner {
   }
 
   async run(o: RunOptions): Promise<RunOutcome> {
-    this.charsPerToken = CHARS_PER_TOKEN;
+    // A large window starts from the ratio measured last in this chat with this model; smaller ones from the fixed one.
+    const measured = measuredRatios.get(o.session);
+    const remembers = summarizesEarly(this.inputBudget(o).knownWindow);
+    this.charsPerToken = remembers && measured?.model === `${o.providerId}/${o.model.id}` ? measured.ratio : CHARS_PER_TOKEN;
     const key = capabilityKey(o.providerId, o.model.id);
     const state: RunState = {
       downgraded: false,
       visionRefused: false,
       overflowRetried: false,
       compacted: false,
+      withheld: new Set(),
       retries: 0,
       failures: new Map(),
       refusals: new Map(),
@@ -413,16 +429,21 @@ export class AgentRunner {
         if (!recovery) return this.failTurn(o, assistant, err);
         // The step is sent again: what was started of it goes, and the iteration keeps its number.
         this.removeMessage(o, assistant.id);
-        o.emit({ type: 'notice', level: 'info', message: recovery.notice });
+        if (recovery.notice) o.emit({ type: 'notice', level: 'info', message: recovery.notice });
         if (recovery.waitMs !== undefined) await (this.deps.sleep ?? sleep)(recovery.waitMs, o.signal);
         iteration--;
         continue;
       }
 
       state.retries = 0;
+      if (state.suspect) {
+        this.learnRefusal(key, state.suspect);
+        state.suspect = undefined;
+      }
       // Images are estimated apart from text, so a request that carries any cannot calibrate the ratio.
       if (!built.request.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))) {
         this.charsPerToken = calibrateCharsPerToken(this.charsPerToken, built.estimatedTokens, turn.promptTokens);
+        measuredRatios.set(o.session, { model: key, ratio: this.charsPerToken });
       }
       assistant.streaming = undefined;
       assistant.content = turn.text;
@@ -460,7 +481,7 @@ export class AgentRunner {
     vision: boolean,
     targeted: TargetedContext,
   ) {
-    let built = this.buildRequest(o, toolMode, vision, targeted);
+    let built = this.buildRequest(o, state, toolMode, vision, targeted);
     const early = summarizesEarly(this.inputBudget(o).knownWindow);
     const compactAt = o.settings.compactAt ?? DEFAULT_COMPACT_AT;
     const due = () => (early ? built.rawTokens > built.budgetTokens * compactAt : built.droppedTurns > 0);
@@ -470,7 +491,7 @@ export class AgentRunner {
       if (done) {
         // The prompt changed from the start: a good moment to drop tools the conversation no longer uses.
         this.prepareToolUnits(o);
-        built = this.buildRequest(o, toolMode, vision, targeted);
+        built = this.buildRequest(o, state, toolMode, vision, targeted);
       }
       state.compacted = !early || !done || due();
       if (o.signal.aborted) return undefined;
@@ -514,6 +535,14 @@ export class AgentRunner {
     const name = o.model.name ?? o.model.id;
     // Nothing of the reply arrived: sending the step again does not repeat text the user already saw.
     const unseen = !step.assistant.content && !step.assistant.reasoning && !o.signal.aborted;
+    const refused = unseen && step.sent ? this.refusedOption(err, step.sent.request) : undefined;
+    if (refused) {
+      state.withheld.add(refused.option);
+      state.suspect = refused.named ? undefined : refused.option;
+      if (refused.named) this.learnRefusal(key, refused.option);
+      this.deps.logger.info(`${name} answered HTTP ${err.status}: retrying without ${refused.option}.`);
+      return {};
+    }
     // Like tools: an unconfigured model that refuses images is remembered as text-only, and the step is retried with
     // each image's name in its place. A model configured with `vision: true` reports the error instead.
     if (err.kind === 'vision_unsupported' && step.vision && o.model.vision === undefined && !state.visionRefused) {
@@ -566,6 +595,22 @@ export class AgentRunner {
       };
     }
     return undefined;
+  }
+
+  /**
+   * The optional field to leave out after a refused request: the one the server names or, when it only says that the
+   * request is wrong, the first one sent.
+   */
+  private refusedOption(err: ProviderError, request: ChatRequest): { option: RequestOption; named: boolean } | undefined {
+    if (err.status !== 400 && err.status !== 422) return undefined;
+    const sent = (Object.keys(OPTION_NAMES) as RequestOption[]).filter((option) => request[option]);
+    const named = sent.find((option) => OPTION_NAMES[option].test(err.message));
+    if (named) return { option: named, named: true };
+    return err.kind === 'bad_request' && sent[0] ? { option: sent[0], named: false } : undefined;
+  }
+
+  private learnRefusal(key: string, option: RequestOption) {
+    this.deps.capabilities.set(key, { ...this.deps.capabilities.get(key), [option]: false, updatedAt: this.now() });
   }
 
   /** Ends the run on a provider error it does not recover from, keeping what arrived of the reply with the error. */
@@ -651,9 +696,10 @@ export class AgentRunner {
   }
 
   private buildRequest(
-    o: RunOptions, toolMode: ResolvedToolMode, vision: boolean,
+    o: RunOptions, state: RunState, toolMode: ResolvedToolMode, vision: boolean,
     targeted: TargetedContext,
   ) {
+    const learned = this.deps.capabilities.get(capabilityKey(o.providerId, o.model.id));
     const available = toolMode === 'none' ? [] : this.availableTools(o);
     const offer =
       o.settings.toolLoading === 'auto'
@@ -729,6 +775,7 @@ export class AgentRunner {
         tools: toolMode === 'native' && schemas.length ? schemas : undefined,
         temperature: o.model.temperature,
         maxTokens: o.model.maxOutputTokens,
+        ...(learned?.tokenCounts !== false && !state.withheld.has('tokenCounts') ? { tokenCounts: true } : {}),
       },
       droppedTurns: ctx.droppedTurns,
       rawTokens: ctx.rawTokens,

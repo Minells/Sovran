@@ -62,6 +62,8 @@ export interface ChatRequest {
   tools?: ToolSchema[];
   temperature?: number;
   maxTokens?: number;
+  /** Asks for the token counts of the reply (`stream_options`), which some servers refuse. */
+  tokenCounts?: boolean;
 }
 
 export type ProviderEvent =
@@ -69,7 +71,8 @@ export type ProviderEvent =
   | { type: 'reasoning'; text: string }
   | { type: 'tool_call_delta'; index: number; id?: string; name?: string; argumentsDelta?: string }
   | { type: 'finish'; reason: string | null }
-  | { type: 'usage'; promptTokens?: number; completionTokens?: number };
+  /** `cachedTokens`: the part of the prompt the server reused from its cache instead of reading it again. */
+  | { type: 'usage'; promptTokens?: number; completionTokens?: number; cachedTokens?: number };
 
 export interface ChatProvider {
   readonly id: string;

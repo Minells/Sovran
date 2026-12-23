@@ -206,6 +206,8 @@ export interface ContextUsageView {
   tokens: number;
   contextWindow: number;
   source: 'estimate' | 'server';
+  /** Prompt tokens the server reused from its cache, when it says so. */
+  cachedTokens?: number;
   /** Estimated split of the last request into instructions, tool definitions and conversation. */
   breakdown?: ContextBreakdown;
 }

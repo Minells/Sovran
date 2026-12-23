@@ -761,6 +761,7 @@ export class SovranController implements vscode.Disposable {
           tokens: s.usage.tokens,
           contextWindow: s.usage.contextWindow,
           source: s.usage.source,
+          ...(s.usage.cachedTokens === undefined ? {} : { cachedTokens: s.usage.cachedTokens }),
           ...(s.usage.breakdown ? { breakdown: s.usage.breakdown } : {}),
         }
       : null;
@@ -2009,6 +2010,7 @@ export class SovranController implements vscode.Disposable {
             ...session.usage,
             tokens: e.promptTokens,
             source: 'server',
+            ...(e.cachedTokens === undefined ? {} : { cachedTokens: e.cachedTokens }),
             updatedAt: Date.now(),
           };
           this.surfaces.patchSession(session.id, { usage: this.usageView(session) });

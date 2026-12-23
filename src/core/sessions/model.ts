@@ -136,6 +136,8 @@ export interface ContextUsage {
   tokens: number;
   contextWindow: number;
   source: 'estimate' | 'server';
+  /** Prompt tokens of the last request the server reused from its cache, when it says so. */
+  cachedTokens?: number;
   updatedAt: number;
   /** Estimated split of the last request, whatever `source` says about `tokens`. */
   breakdown?: ContextBreakdown;

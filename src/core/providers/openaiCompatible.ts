@@ -151,12 +151,14 @@ export class OpenAICompatibleProvider implements ChatProvider {
     try {
       const h = await this.headers(true);
       secret = h.secret;
-      // Only fields that virtually every compatible server accepts. tool_choice, parallel_tool_calls
-      // and stream_options are omitted on purpose: several servers reject unknown parameters.
+      // Only fields that virtually every compatible server accepts: several reject unknown parameters, so tool_choice
+      // and parallel_tool_calls are omitted on purpose. Options a server may refuse are sent when the caller asks for
+      // them; the agent then learns from a refusal (see AgentRunner.refusedOption).
       const body: Json = { model: request.model, messages: request.messages, stream: true };
       if (toolsSent) body.tools = request.tools;
       if (request.temperature !== undefined) body.temperature = request.temperature;
       if (request.maxTokens) body.max_tokens = request.maxTokens;
+      if (request.tokenCounts) body.stream_options = { include_usage: true };
 
       const res = await this.fetchImpl(url, {
         method: 'POST',
@@ -263,10 +265,15 @@ function* mapChunk(chunk: unknown, ctx: { url: string; toolsSent: boolean; secre
   }
   if (isObj(chunk.usage)) {
     const u = chunk.usage;
+    const count = (v: unknown) => (typeof v === 'number' ? v : undefined);
+    const cachedTokens =
+      count(isObj(u.prompt_tokens_details) ? u.prompt_tokens_details.cached_tokens : undefined) ??
+      count(u.prompt_cache_hit_tokens);
     yield {
       type: 'usage',
-      promptTokens: typeof u.prompt_tokens === 'number' ? u.prompt_tokens : undefined,
-      completionTokens: typeof u.completion_tokens === 'number' ? u.completion_tokens : undefined,
+      promptTokens: count(u.prompt_tokens),
+      completionTokens: count(u.completion_tokens),
+      ...(cachedTokens === undefined ? {} : { cachedTokens }),
     };
   }
 }

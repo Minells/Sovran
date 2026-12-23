@@ -28,7 +28,7 @@ export type AgentEvent =
       sources?: ContextSource[];
     }
   /** What the server counted for one request, once per reply. */
-  | { type: 'usage'; promptTokens?: number; completionTokens?: number }
+  | { type: 'usage'; promptTokens?: number; completionTokens?: number; cachedTokens?: number }
   /** `detail` explains individual units, e.g. `git.changes: "committa"`. */
   | { type: 'tools_loaded'; units: string[]; reason: ToolLoadReason; detail?: string[] }
   /** Units dropped when the chat's units were chosen afresh (another model, or after a compaction). */
