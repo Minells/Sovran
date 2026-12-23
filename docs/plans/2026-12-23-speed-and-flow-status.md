@@ -15,7 +15,7 @@ i prototipi in `.artifacts/`, cartella esclusa da Git: ora anche ESLint la ignor
 
 | Voce | Stato | Prima | Dopo | Scostamenti e cose non verificate |
 |---|---|---|---|---|
-| Preparazione | in corso | | | |
+| Preparazione | fatta | `test:extension` scarica VS Code | usa quello installato, 11 prove superate | |
 | 1.1 Barra del composer | da fare | | | |
 | 1.2 Attese lunghe | da fare | | | |
 | 1.3 Riga di stato | da fare | | | |

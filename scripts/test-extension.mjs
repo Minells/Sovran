@@ -1,4 +1,6 @@
 // Runs smoke tests inside a real VS Code instance (downloads VS Code; use xvfb-run on Linux CI).
+// SOVRAN_TEST_VSCODE_PATH uses an installed VS Code instead, with a throwaway profile. It is the path of the executable:
+//   macOS: "/Applications/Visual Studio Code.app/Contents/MacOS/Code"
 import {
   downloadAndUnzipVSCode,
   resolveCliArgsFromVSCodeExecutablePath,
@@ -41,10 +43,12 @@ try {
     target: 'node20',
     external: ['vscode'],
   });
-  const vscodeExecutablePath = await downloadAndUnzipVSCode({
-    version: process.env.SOVRAN_TEST_VSCODE_VERSION ?? 'stable',
-    timeout: 60_000,
-  });
+  const vscodeExecutablePath =
+    process.env.SOVRAN_TEST_VSCODE_PATH ??
+    (await downloadAndUnzipVSCode({
+      version: process.env.SOVRAN_TEST_VSCODE_VERSION ?? 'stable',
+      timeout: 60_000,
+    }));
   let extensionDevelopmentPath = root;
   const profileArgs = [`--user-data-dir=${userData}`, `--extensions-dir=${extensions}`];
   if (process.env.SOVRAN_TEST_VSIX) {

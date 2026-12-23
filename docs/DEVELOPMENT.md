@@ -125,7 +125,8 @@ The two tests are deliberately skipped in ordinary CI where those optional depen
 `npm run test:extension` always uses fresh temporary user-data/extension directories and config.yaml, then removes them.
 Use `SOVRAN_TEST_VSCODE_VERSION=1.95.0` for the declared minimum; the default is stable. Explicit versions must actually
 be available: never count a failed download or another cached version as a minimum-host pass. TLS/checksum checks stay
-on. `npm run verify:vsix -- /path/to/sovran.vsix` checks the actual ZIP assets, workers, notices and exact managed locks.
+on. To test without a download, set `SOVRAN_TEST_VSCODE_PATH` to the executable of an installed VS Code (on macOS
+`/Applications/Visual Studio Code.app/Contents/MacOS/Code`); the profile is still temporary. `npm run verify:vsix -- /path/to/sovran.vsix` checks the actual ZIP assets, workers, notices and exact managed locks.
 
 For an installed-artifact smoke, set `SOVRAN_TEST_VSIX=/absolute/path/to/current.vsix`. For a replacement/upgrade test,
 also set `SOVRAN_TEST_UPGRADE_VSIX=/absolute/path/to/previous.vsix`: the previous artifact activates and saves disconnected
