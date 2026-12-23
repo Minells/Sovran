@@ -9,6 +9,7 @@ import {
   type ServerLimits,
 } from '../../../src/core/providers/limits';
 import { REASONING_EFFORTS, type ReasoningControl, type ReasoningEffort, type ReasoningOptions } from '../../../src/core/providers/reasoning';
+import { CACHE_PROMPT_TOKENS, FEATURE_REQUESTS, type FeatureId, type FeatureResult } from '../../../src/shared/features';
 import { dayGroup, relativeTime } from '../lib/format';
 import { useStore } from '../state/store';
 import { post } from '../vscode';
@@ -72,7 +73,7 @@ function ReasoningFields({
           }}
         >
           <option value="">Not controlled</option>
-          <option value="chat-template">Chat template (vLLM, SGLang)</option>
+          <option value="chat-template">Chat template</option>
           <option value="openai">OpenAI</option>
         </select>
       </label>
@@ -286,9 +287,93 @@ export function ProviderForm({ initial, onDone }: { initial: Partial<ProviderInp
 
 // ------------------------------------------------------------------------------------- providers view
 
+const FEATURE_NAMES: Record<FeatureId, string> = {
+  tools: 'Tool calls',
+  tokenCounts: 'Token counts',
+  cache: 'Cache reuse',
+  reasoning: 'Reasoning control',
+  images: 'Images',
+};
+const FEATURE_STATES: Record<FeatureResult['state'], { icon: string; label: string }> = {
+  yes: { icon: 'pass', label: 'Works' },
+  no: { icon: 'circle-slash', label: 'Not available' },
+  unknown: { icon: 'question', label: 'Not clear' },
+};
+
+/** What a check costs, before it starts; then one line for each feature as its answer arrives. */
+function FeatureCheck({ p, onClose }: { p: ProviderView; onClose: () => void }) {
+  const { app, state } = useStore();
+  const check = state.providerFeatures[p.id];
+  const [modelId, setModelId] = useState(
+    app.selected?.providerId === p.id ? app.selected.modelId : (p.models[0]?.id ?? ''),
+  );
+  const running = check?.running ?? false;
+  return (
+    <div className="sv-features" role="group" aria-label={`Features of ${p.name}`}>
+      {running ? (
+        <div role="status">
+          <Icon name="loading" spin /> Checking {check!.modelId}: {check!.results.length} of {Object.keys(FEATURE_NAMES).length}
+        </div>
+      ) : (
+        <>
+          <p className="sv-field__help">
+            Sends {FEATURE_REQUESTS} short requests to the model. Two of them carry about {CACHE_PROMPT_TOKENS.toLocaleString('en-US')}{' '}
+            tokens of filler text; none carries your files.
+          </p>
+          {p.models.length > 1 ? (
+            <div className="sv-field">
+              <select aria-label="Model to check" value={modelId} onChange={(e) => setModelId(e.target.value)}>
+                {p.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name ?? m.id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+        </>
+      )}
+      {check?.results.length ? (
+        <ul className="sv-features__list">
+          {check.results.map((r) => (
+            <li key={r.id} data-state={r.state}>
+              <Icon name={FEATURE_STATES[r.state].icon} />
+              <div>
+                <strong>{FEATURE_NAMES[r.id]}</strong> · {FEATURE_STATES[r.state].label}
+                <div className="sv-test__hint">{r.detail}</div>
+                {r.advice ? <div className="sv-test__hint">{r.advice}</div> : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {check?.error ? (
+        <div className="sv-field__error" role="alert">
+          {check.error}
+        </div>
+      ) : null}
+      <div className="sv-approval__actions">
+        {running ? (
+          <Button onClick={() => post({ type: 'stopProviderFeatures', providerId: p.id })}>Stop</Button>
+        ) : (
+          <>
+            <Button variant="primary" onClick={() => post({ type: 'checkProviderFeatures', providerId: p.id, modelId })}>
+              {check?.results.length ? 'Check again' : 'Start check'}
+            </Button>
+            <Button variant="ghost" onClick={onClose}>
+              Close
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ProviderCard({ p, onEdit }: { p: ProviderView; onEdit: () => void }) {
   const { state } = useStore();
   const test = state.providerTests[p.id];
+  const [checking, setChecking] = useState(false);
   const [pendingRequest, setPendingRequest] = useState<string | null>(null);
   // Derived, not synchronized: the test is running until a result for our request id arrives.
   const testing = pendingRequest !== null && test?.requestId !== pendingRequest;
@@ -358,6 +443,11 @@ function ProviderCard({ p, onEdit }: { p: ProviderView; onEdit: () => void }) {
         >
           {testing ? 'Testing…' : 'Test connection'}
         </Button>
+        {p.models.length && !checking ? (
+          <Button variant="ghost" icon="beaker" onClick={() => setChecking(true)}>
+            Check features
+          </Button>
+        ) : null}
         {p.authType !== 'none' ? (
           <Button variant="ghost" icon="key" onClick={() => post({ type: 'setApiKey', providerId: p.id })}>
             {p.hasKey ? 'Replace key' : 'Set key'}
@@ -369,6 +459,7 @@ function ProviderCard({ p, onEdit }: { p: ProviderView; onEdit: () => void }) {
           </Button>
         ) : null}
       </div>
+      {checking ? <FeatureCheck p={p} onClose={() => setChecking(false)} /> : null}
     </section>
   );
 }

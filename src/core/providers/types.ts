@@ -36,6 +36,8 @@ export interface ProviderConfig {
   /** Non-secret extra headers. */
   headers?: Record<string, string>;
   timeoutSeconds?: number;
+  /** Header that carries a random identifier of the chat, so a gateway can send it to the server with its cache. */
+  sessionHeader?: string;
   models?: ModelConfig[];
 }
 
@@ -75,6 +77,8 @@ export interface ChatRequest {
   /** Asks for the token counts of the reply (`stream_options`), which some servers refuse. */
   tokenCounts?: boolean;
   reasoning?: ReasoningOptions;
+  /** Identifies the chat, only for `ProviderConfig.sessionHeader`. */
+  sessionId?: string;
 }
 
 export type ProviderEvent =

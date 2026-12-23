@@ -339,6 +339,17 @@ says so. To see what your gateway accepts, try from the same machine:
 curl -sS https://your-gateway.example/v1/chat/completions -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"model":"your-model","messages":[{"role":"user","content":"ping"}],"max_tokens":16}'
 ```
 
+### What this server supports
+
+**Check features**, next to *Test connection*, tries what Sovran would like to use and shows one line for each: tool calls,
+token counts, reuse of the prompt cache, reasoning control and images. It starts only when you click, says first what it
+sends (6 short requests, two of them with about 6,000 tokens of filler text) and remembers the results for that model.
+Where something is missing, it says what to ask whoever runs the server.
+
+A gateway with several replicas reuses the cache only when a chat always reaches the same one. If yours routes by a
+header, name it in `config.yaml` with `sessionHeader: X-Session-Id` on the provider: Sovran sends a random identifier of
+the chat in it. Nothing is sent unless you set it.
+
 ### Model options
 
 | Field | Meaning |

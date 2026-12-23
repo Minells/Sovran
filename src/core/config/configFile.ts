@@ -4,7 +4,7 @@
  * Parsing is pure (no VS Code API) so it can be unit tested and reused. Every problem carries a source range, so the
  * host can show it in the editor exactly where it is, the way a compiler would.
  */
-import { reasoningSchema } from './reasoningSchema';
+import { reasoningSchema, sessionHeaderSchema } from './providerSchemas';
 import {
   LineCounter,
   isMap,
@@ -151,6 +151,7 @@ const providerSchema = z.strictObject({
   auth: z.preprocess((v) => (typeof v === 'string' ? { type: v } : v), authSchema).optional(),
   headers: headersSchema.optional(),
   timeoutSeconds: z.number().int().min(5).max(1800).optional(),
+  sessionHeader: sessionHeaderSchema.optional(),
   // Shorthand: a plain string is a model id.
   models: z
     .preprocess(
@@ -191,7 +192,7 @@ const fileSchema = z.strictObject({
 /** Known fields at each level, to suggest the right spelling of an unknown one (`base_url` → `baseUrl`). */
 const KNOWN_FIELDS = {
   file: ['providers', 'defaultModel', 'planModel', 'titleModel'],
-  provider: ['id', 'name', 'baseUrl', 'auth', 'headers', 'timeoutSeconds', 'models'],
+  provider: ['id', 'name', 'baseUrl', 'auth', 'headers', 'timeoutSeconds', 'sessionHeader', 'models'],
   auth: ['type', 'headerName'],
   model: ['id', 'name', 'contextWindow', 'maxOutputTokens', 'temperature', 'toolMode', 'vision', 'reasoning', 'fim'],
   reasoning: ['control', 'effort', 'preserve'],
@@ -347,6 +348,7 @@ export function parseConfigFile(text: string, options: ConfigParseOptions = {}):
           : {}),
         ...(p.headers ? { headers: p.headers } : {}),
         ...(p.timeoutSeconds ? { timeoutSeconds: p.timeoutSeconds } : {}),
+    ...(p.sessionHeader ? { sessionHeader: p.sessionHeader } : {}),
         models: p.models ?? [],
       })),
       ...(f.defaultModel ? { defaultModel: f.defaultModel } : {}),
@@ -436,6 +438,7 @@ function toYamlValue(p: ProviderConfig): Record<string, unknown> {
     auth: c.auth!.type === 'header' ? { type: 'header', headerName: c.auth!.headerName } : c.auth!.type,
     ...(c.headers ? { headers: c.headers } : {}),
     ...(c.timeoutSeconds ? { timeoutSeconds: c.timeoutSeconds } : {}),
+    ...(c.sessionHeader ? { sessionHeader: c.sessionHeader } : {}),
     models: c.models!.map((m) => (Object.keys(m).length === 1 ? m.id : m)),
   };
 }
@@ -596,6 +599,8 @@ const CONFIG_FILE_EXAMPLES = `  # Examples (uncomment and adapt):
   #     headerName: api-key
   #   headers:
   #     X-Team: platform
+  #   # A random identifier of the chat in this header, for gateways that keep a chat on one replica.
+  #   sessionHeader: X-Session-Id
   #   models: [coder-large]
 `;
 

@@ -5,7 +5,7 @@ import { mergeMcpEntries, parseMcpServers, type McpServerConfig } from '../core/
 import { ALWAYS_ASK_LIMITS, type AlwaysAskCommand } from '../core/permissions/commands';
 import type { ApprovalMode } from '../core/permissions/policy';
 import type { Logger } from '../core/ports';
-import { reasoningSchema } from '../core/config/reasoningSchema';
+import { reasoningSchema, sessionHeaderSchema } from '../core/config/providerSchemas';
 import { DEFAULT_COMPACT_AT, DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../core/providers/limits';
 import type { ProviderConfig } from '../core/providers/types';
@@ -57,6 +57,7 @@ const providerSchema = z.object({
   auth: z.object({ type: z.enum(['none', 'bearer', 'header']), headerName: z.string().optional() }).optional(),
   headers: z.record(z.string(), z.string()).optional(),
   timeoutSeconds: z.number().min(5).max(1800).optional(),
+  sessionHeader: sessionHeaderSchema.optional(),
   models: z.array(modelSchema).optional(),
 });
 

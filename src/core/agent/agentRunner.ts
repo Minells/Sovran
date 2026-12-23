@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { planCompaction, planRecentCompaction, renderForSummary, summarize } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
 import {
@@ -262,6 +262,9 @@ async function settleLimited<T, R>(
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return settled;
 }
+
+/** The chat's identifier for `sessionHeader`: random, the same for the whole chat, and not the id of its file. */
+const chatIdentifier = (session: Session) => createHash('sha256').update(`sovran:${session.id}`).digest('hex').slice(0, 32);
 
 /** The characters-per-token ratio last measured in each chat, for the model it was measured with. Never saved. */
 const measuredRatios = new WeakMap<Session, { model: string; ratio: number }>();
@@ -794,6 +797,7 @@ export class AgentRunner {
         maxTokens: o.model.maxOutputTokens,
         ...(learned?.tokenCounts !== false && !state.withheld.has('tokenCounts') ? { tokenCounts: true } : {}),
         ...(reasoning ? { reasoning } : {}),
+        sessionId: chatIdentifier(o.session),
       },
       droppedTurns: ctx.droppedTurns,
       rawTokens: ctx.rawTokens,
@@ -974,7 +978,10 @@ export class AgentRunner {
       const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), previous?.summary, maxChars, summary.strict);
       // A large window's summary needs its tokens for the text: the model reasons as little as its control allows.
       const reasoning = summary.strict && this.reasoningFor(capabilityKey(this.deps.provider.id, o.model.id), o.model);
-      const extra = reasoning ? { reasoning: leastReasoning(reasoning.control) } : {};
+      const extra = {
+        sessionId: chatIdentifier(o.session),
+        ...(reasoning ? { reasoning: leastReasoning(reasoning.control) } : {}),
+      };
       const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary, extra);
       const compaction = {
         summary: redact(text, o.secrets ?? []),

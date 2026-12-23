@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { FeatureResult } from '../../../src/shared/features';
 import type { AppState, DirectoryListingView, FileSuggestionView, HostMessage, ProviderTestResult, SessionMessage } from '../../../src/shared/protocol';
 
 export interface Notice {
@@ -12,6 +13,8 @@ export interface UiState {
   notices: Notice[];
   toolOutputs: Record<string, string>;
   providerTests: Record<string, ProviderTestResult & { requestId: string }>;
+  /** The last "Check features" of each provider. */
+  providerFeatures: Record<string, { modelId: string; results: FeatureResult[]; running: boolean; error?: string }>;
   focusToken: number;
   focusText?: string;
   fileSuggestions: { requestId: string; items: FileSuggestionView[] } | null;
@@ -30,6 +33,7 @@ export const initialUiState: UiState = {
   notices: [],
   toolOutputs: {},
   providerTests: {},
+  providerFeatures: {},
   focusToken: 0,
   fileSuggestions: null,
   directoryListing: null,
@@ -89,6 +93,10 @@ export function reducer(state: UiState, action: UiAction): UiState {
       return { ...state, notices: state.notices.filter((n) => n.id !== action.id) };
     case 'providerTest':
       return { ...state, providerTests: { ...state.providerTests, [action.providerId]: { ...action.result, requestId: action.requestId } } };
+    case 'providerFeatures': {
+      const { type: _type, providerId, ...check } = action;
+      return { ...state, providerFeatures: { ...state.providerFeatures, [providerId]: check } };
+    }
     case 'providerSaved':
       return { ...state, savedProviders: { ...state.savedProviders, [action.requestId]: action.providerId } };
     case 'setup':

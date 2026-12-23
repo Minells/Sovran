@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import {
   configFileTemplate,
@@ -8,8 +9,11 @@ import {
   type FileConfig,
   type ModelChoiceKey,
 } from '../core/config/configFile';
-import { capabilityKey, type CapabilityStore } from '../core/providers/capabilities';
+import { capabilityKey, type CapabilityStore, type LearnedCapabilities } from '../core/providers/capabilities';
 import { normalizeApiKey, probeConnection } from '../core/providers/connection';
+import { ProviderError } from '../core/providers/errors';
+import { checkFeatures } from '../core/providers/features';
+import type { FeatureResult } from '../shared/features';
 import type { ModelInfo, ServerLimits } from '../core/providers/limits';
 import { parseModelReference, selectActModel } from '../core/providers/modelSelection';
 import { REASONING_EFFORTS, type ReasoningEffort } from '../core/providers/reasoning';
@@ -562,6 +566,7 @@ export class ProviderStore {
         ...(input.authType === 'header' && input.headerName ? { headerName: input.headerName } : {}),
       },
       ...(existing?.headers ? { headers: existing.headers } : {}),
+      ...(existing?.sessionHeader ? { sessionHeader: existing.sessionHeader } : {}),
       ...(input.timeoutSeconds ? { timeoutSeconds: input.timeoutSeconds } : {}),
       models: input.models.map((m) => {
         // Keep what the form does not edit (name, temperature); the form's fields replace the old values, and an
@@ -649,7 +654,6 @@ export class ProviderStore {
     this.host.patch({ providers: this.views() });
   }
 
-  /** Lists the server's models, or (for gateways without /models) sends a one-token completion. */
   /** Lists the server's models, or (for gateways without /models, or that refuse it to the key) pings the chat. */
   async checkConnection(config: ProviderConfig): Promise<ProviderTestResult> {
     const { info, ...result } = await probeConnection(
@@ -659,6 +663,50 @@ export class ProviderStore {
     );
     if (info && this.storeServerLimits(config, info)) this.host.patch({ providers: this.views() });
     return result;
+  }
+
+  /** Checks in progress, by provider. */
+  private readonly featureChecks = new Map<string, AbortController>();
+
+  /** Tries what the server supports with a few requests, reports each result and remembers what it learned. */
+  async checkFeatures(
+    providerId: string,
+    modelId: string,
+    report: (update: { results: FeatureResult[]; running: boolean; error?: string }) => void,
+  ) {
+    const config = this.providers.find((p) => p.id === providerId);
+    const model = config?.models?.find((m) => m.id === modelId);
+    if (!config || !model || this.featureChecks.has(providerId)) return;
+    const abort = new AbortController();
+    this.featureChecks.set(providerId, abort);
+    const results: FeatureResult[] = [];
+    report({ results: [], running: true });
+    let error: string | undefined;
+    try {
+      const lesson = await checkFeatures(this.createProvider(config), model, {
+        signal: abort.signal,
+        nonce: randomUUID(),
+        now: () => performance.now(),
+        onResult: (result) => {
+          results.push(result);
+          report({ results: [...results], running: true });
+        },
+      });
+      const key = capabilityKey(providerId, modelId);
+      this.deps.capabilities.set(key, { ...this.deps.capabilities.get(key), ...lesson, updatedAt: Date.now() } as LearnedCapabilities);
+      this.host.patch({ providers: this.views() });
+    } catch (e) {
+      if (!abort.signal.aborted) {
+        error = e instanceof ProviderError ? [e.message, e.hint].filter(Boolean).join(' ') : String(e);
+      }
+    } finally {
+      this.featureChecks.delete(providerId);
+    }
+    report({ results: [...results], running: false, ...(error ? { error } : {}) });
+  }
+
+  stopFeatureCheck(providerId: string) {
+    this.featureChecks.get(providerId)?.abort();
   }
 
   // ------------------------------------------------------------------ model limits reported by servers

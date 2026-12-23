@@ -3,6 +3,7 @@
  * Simulates the extension host and a VS Code theme so the UI can be built, reviewed and
  * screenshotted in a browser:  npm run dev:webview → http://localhost:5173/?scenario=conversation&theme=dark
  */
+import type { FeatureResult } from '../../../src/shared/features';
 import '../../../media/sovran.css';
 import type { AppState, HostMessage, McpServerView, SessionMessage } from '../../../src/shared/protocol';
 import { onPost, setUiState } from '../vscode';
@@ -1176,6 +1177,29 @@ onPost((m) => {
     case 'setIncludeEditor':
       state = { ...state, context: { ...state.context, includeEditor: m.value } };
       return send({ type: 'patch', patch: { context: state.context } });
+    case 'checkProviderFeatures': {
+      const results: FeatureResult[] = [
+        { id: 'tools', state: 'yes', detail: 'The model called the test tool.' },
+        { id: 'tokenCounts', state: 'yes', detail: 'The server reports the tokens of each answer.' },
+        {
+          id: 'cache',
+          state: 'yes',
+          detail: 'Judging by the time. First words after 0.3 s, 1.9 s the first time.',
+          advice: 'To see the reused tokens in Sovran, ask for them on the server: with vLLM, --enable-prompt-tokens-details.',
+        },
+        { id: 'reasoning', state: 'unknown', detail: 'Accepted, but this model shows no reasoning to begin with.' },
+        {
+          id: 'images',
+          state: 'no',
+          detail: 'Refused: HTTP 400: this-model is not a multimodal model',
+          advice: 'Sovran sends the names of attached images only.',
+        },
+      ];
+      const report = (n: number) =>
+        send({ type: 'providerFeatures', providerId: m.providerId, modelId: m.modelId, results: results.slice(0, n), running: n < results.length });
+      report(0);
+      return results.forEach((_, i) => setTimeout(() => report(i + 1), 250 * (i + 1)));
+    }
     case 'testProvider':
       return setTimeout(
         () =>

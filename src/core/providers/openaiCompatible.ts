@@ -152,6 +152,8 @@ export class OpenAICompatibleProvider implements ChatProvider {
     try {
       const h = await this.headers(true);
       secret = h.secret;
+      const { sessionHeader } = this.options.config;
+      if (sessionHeader && request.sessionId) h.headers[sessionHeader] = request.sessionId;
       // Only fields that virtually every compatible server accepts: several reject unknown parameters, so tool_choice
       // and parallel_tool_calls are omitted on purpose. Options a server may refuse are sent when the caller asks for
       // them; the agent then learns from a refusal (see AgentRunner.refusedOption).

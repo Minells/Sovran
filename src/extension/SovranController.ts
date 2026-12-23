@@ -558,6 +558,17 @@ export class SovranController implements vscode.Disposable {
           return await this.saveProvider(msg.provider, msg.requestId, surface);
         case 'deleteProvider':
           return await this.providerStore.delete(msg.id);
+        case 'checkProviderFeatures':
+          return await this.providerStore.checkFeatures(msg.providerId, msg.modelId, (update) =>
+            this.surfaces.sendTo(surface, {
+              type: 'providerFeatures',
+              providerId: msg.providerId,
+              modelId: msg.modelId,
+              ...update,
+            }),
+          );
+        case 'stopProviderFeatures':
+          return this.providerStore.stopFeatureCheck(msg.providerId);
         case 'testProvider':
           return await this.testProvider(msg.requestId, msg.providerId, surface);
         case 'setApiKey':

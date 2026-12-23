@@ -382,6 +382,11 @@
                   "maximum": 1800,
                   "default": 120
                 },
+                "sessionHeader": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9-]+$",
+                  "description": "Header that carries a random identifier of the chat, for gateways that use it to keep a chat on one replica and its cache. Not sent unless set."
+                },
                 "models": {
                   "type": "array",
                   "items": {

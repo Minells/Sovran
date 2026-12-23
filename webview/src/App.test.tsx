@@ -2008,6 +2008,24 @@ describe('providers and the configuration file', () => {
     });
   });
 
+  it('checks what a server supports only after saying what it sends', async () => {
+    mount(baseState({ view: 'providers', providers: twoProviders }));
+    const card = screen.getByRole('region', { name: 'Local' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Check features' }));
+    expect(within(card).getByText(/Sends 6 short requests/)).toBeInTheDocument();
+    expect(sent.some((m) => m.type === 'checkProviderFeatures')).toBe(false);
+    await userEvent.click(within(card).getByRole('button', { name: 'Start check' }));
+    expect(sent).toContainEqual({ type: 'checkProviderFeatures', providerId: 'local', modelId: 'coder' });
+    const results = [{ id: 'cache' as const, state: 'no' as const, detail: 'No tokens reused.', advice: 'Ask for prefix caching.' }];
+    host({ type: 'providerFeatures', providerId: 'local', modelId: 'coder', results, running: true });
+    expect(within(card).getByRole('status')).toHaveTextContent('Checking coder: 1 of 5');
+    await userEvent.click(within(card).getByRole('button', { name: 'Stop' }));
+    expect(sent).toContainEqual({ type: 'stopProviderFeatures', providerId: 'local' });
+    host({ type: 'providerFeatures', providerId: 'local', modelId: 'coder', results, running: false, error: 'HTTP 401: bad key' });
+    expect(within(card).getByRole('listitem')).toHaveTextContent('Cache reuse · Not availableNo tokens reused.Ask for prefix caching.');
+    expect(within(card).getByRole('alert')).toHaveTextContent('HTTP 401');
+  });
+
   it('has no sync note without the file', () => {
     mount(baseState({ view: 'providers', providers: twoProviders }));
     expect(screen.queryByText(/In sync with/)).not.toBeInTheDocument();

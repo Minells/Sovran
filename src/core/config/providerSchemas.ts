@@ -18,3 +18,14 @@ export const reasoningSchema = z
       });
     }
   });
+
+/** Headers that belong to the request itself, or that carry credentials, never the chat's identifier. */
+const TAKEN_HEADER = /^(?:accept|content-.*|host|connection|transfer-encoding|cookie|(?:proxy-)?authorization|api-?key|x-api-key)$/i;
+
+/** The provider's `sessionHeader`: the name of a header, never a credential's. */
+export const sessionHeaderSchema = z
+  .string()
+  .trim()
+  .max(100)
+  .regex(/^[A-Za-z0-9-]+$/, 'Use letters, digits and - only.')
+  .refine((name) => !TAKEN_HEADER.test(name), 'Choose a header that nothing else uses, for example X-Session-Id.');

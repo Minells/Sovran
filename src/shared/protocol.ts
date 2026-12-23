@@ -2,7 +2,8 @@
  * Host ⇄ webview contract. The host is authoritative; the webview renders `AppState` and sends intents.
  * Every webview → host message is validated with `webviewMessageSchema` before it is handled.
  */
-import { reasoningSchema } from '../core/config/reasoningSchema';
+import { reasoningSchema } from '../core/config/providerSchemas';
+import type { FeatureResult } from './features';
 import type { ReasoningOptions } from '../core/providers/reasoning';
 import { z } from 'zod';
 import { TOOL_GROUP_PATTERN } from '../core/tools/groups';
@@ -401,6 +402,8 @@ export type HostMessage =
     }
   | { type: 'toolOutput'; sessionId: string; callId: string; chunk: string }
   | { type: 'notice'; id: string; level: 'info' | 'warning' | 'error'; message: string }
+  /** "Check features": the results so far, and whether more follow. `error`: the server could not be used. */
+  | { type: 'providerFeatures'; providerId: string; modelId: string; results: FeatureResult[]; running: boolean; error?: string }
   | { type: 'providerTest'; requestId: string; providerId: string; result: ProviderTestResult }
   /** Answers a `saveProvider` that carried a requestId; a `providerTest` for the same request follows. */
   | { type: 'providerSaved'; requestId: string; providerId: string }
@@ -622,6 +625,9 @@ export const webviewMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('saveProvider'), provider: providerInputSchema, requestId: id.optional() }),
   z.object({ type: z.literal('deleteProvider'), id: providerId }),
   z.object({ type: z.literal('testProvider'), requestId: id, providerId }),
+  /** Tries what the server supports with a few requests to a model; `stopProviderFeatures` ends it. */
+  z.object({ type: z.literal('checkProviderFeatures'), providerId, modelId: z.string().min(1).max(200) }),
+  z.object({ type: z.literal('stopProviderFeatures'), providerId }),
   z.object({ type: z.literal('setApiKey'), providerId }),
   z.object({ type: z.literal('openSettings') }),
   /** Opens `~/.sovran/config.yaml` in an editor, creating it from a commented template when it does not exist. */

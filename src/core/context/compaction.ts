@@ -149,7 +149,7 @@ export async function summarize(
   transcript: string,
   signal: AbortSignal,
   limits: SummaryLimits = { words: 400, maxTokens: 1200 },
-  extra: Pick<ChatRequest, 'reasoning'> = {},
+  extra: Pick<ChatRequest, 'reasoning' | 'sessionId'> = {},
 ): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     const { text, cut } = await requestSummary(provider, model, transcript, signal, limits, extra);
@@ -166,7 +166,7 @@ async function requestSummary(
   transcript: string,
   signal: AbortSignal,
   limits: SummaryLimits,
-  extra: Pick<ChatRequest, 'reasoning'>,
+  extra: Pick<ChatRequest, 'reasoning' | 'sessionId'>,
 ): Promise<{ text: string; cut: boolean }> {
   const parser = new TaggedStreamParser({ think: 'stream' });
   let text = '';
