@@ -149,6 +149,12 @@ export type CompactOptions = Pick<
 
 type ToolResultFactory = (status: ToolStatus, content: string, extra?: Partial<ToolMessage>) => ToolMessage;
 
+/** The automatic context of one request: for the user's message, and for the results of failed commands by call id. */
+interface TargetedContext {
+  message?: { messageId: string; attachments: readonly ContextAttachment[] };
+  excerpts: ReadonlyMap<string, readonly ContextAttachment[]>;
+}
+
 /** What a run keeps across its steps: the recoveries already used and the failures the loop guard counts. */
 interface RunState {
   /** Native tool calling was refused, and the model switched to prompted tools. */
@@ -326,24 +332,53 @@ export class AgentRunner {
       },
     }).catch(() => []) : Promise.resolve([]);
     let selected = await collect(failed?.error);
+    // In a large window the excerpts for a failed command follow its result, so what was sent before stays as it is.
+    const besideResult = summarizesEarly(this.inputBudget(o).knownWindow);
+    const answered = new Set(o.session.messages.flatMap((m) => (m.role === 'tool' ? [m.id] : [])));
+    const storeExcerpts = async () => {
+      const failure = o.session.messages.findLast(
+        (m): m is ToolMessage =>
+          m.role === 'tool' && m.toolName === 'execute_terminal' && m.status === 'error' && !answered.has(m.id),
+      );
+      if (!failure) return;
+      answered.add(failure.id);
+      const key = (a: ContextAttachment) => `${a.path}:${a.startLine}-${a.endLine}\n${a.content}`;
+      const sent = new Set(
+        [...selected, ...messagesForModel(o.session).flatMap((m) => (m.role === 'tool' ? (m.excerpts ?? []) : []))].map(key),
+      );
+      const excerpts = (await collect(failure.content))
+        .map((a) => ({ ...a, content: redactKnown(a.content, o.secrets) }))
+        .filter((a) => !sent.has(key(a)));
+      if (excerpts.length) failure.excerpts = excerpts;
+    };
     /** The targeted context of the next request: selected again after a newer command failed, each file checked again. */
-    const targetedFor = async () => {
+    const targetedFor = async (): Promise<TargetedContext> => {
       const failure = lastFailure();
-      if (failure !== failed) {
+      if (besideResult) await storeExcerpts();
+      else if (failure !== failed) {
         failed = failure;
         selected = await collect(failed?.error);
       }
-      const checked: ContextAttachment[] = [];
-      if (target && allowed('read_file') && this.deps.workspace.isTrusted()) {
+      const check = async (attachments: readonly ContextAttachment[]) => {
+        const checked: ContextAttachment[] = [];
+        if (!target || !this.deps.workspace.isTrusted()) return checked;
         const policy = o.policy?.() ?? o.settings.policy;
-        for (const attachment of selected) {
+        for (const attachment of attachments) {
           if (o.signal.aborted || !allowed('read_file')) break;
           if (await automaticFile(attachment.path, this.deps.workspace, policy.protectedPaths, target.excluded)) {
             checked.push(attachment);
           }
         }
+        return checked;
+      };
+      const excerpts = new Map<string, ContextAttachment[]>();
+      if (besideResult) {
+        for (const m of messagesForModel(o.session)) {
+          if (m.role === 'tool' && m.excerpts?.length) excerpts.set(m.toolCallId, await check(m.excerpts));
+        }
       }
-      return latest && checked.length ? { messageId: latest.id, attachments: checked } : undefined;
+      const checked = await check(selected);
+      return { excerpts, ...(latest && checked.length ? { message: { messageId: latest.id, attachments: checked } } : {}) };
     };
 
     while (iteration < o.settings.maxIterations) {
@@ -423,7 +458,7 @@ export class AgentRunner {
     state: RunState,
     toolMode: ResolvedToolMode,
     vision: boolean,
-    targeted: { messageId: string; attachments: readonly ContextAttachment[] } | undefined,
+    targeted: TargetedContext,
   ) {
     let built = this.buildRequest(o, toolMode, vision, targeted);
     const early = summarizesEarly(this.inputBudget(o).knownWindow);
@@ -617,7 +652,7 @@ export class AgentRunner {
 
   private buildRequest(
     o: RunOptions, toolMode: ResolvedToolMode, vision: boolean,
-    targeted?: { messageId: string; attachments: readonly ContextAttachment[] },
+    targeted: TargetedContext,
   ) {
     const available = toolMode === 'none' ? [] : this.availableTools(o);
     const offer =
@@ -679,7 +714,8 @@ export class AgentRunner {
       summary: o.session.compaction?.summary,
       images: o.images,
       vision,
-      targeted: targeted && continueId ? { ...targeted, messageId: continueId } : targeted,
+      targeted: targeted.message && continueId ? { ...targeted.message, messageId: continueId } : targeted.message,
+      excerpts: targeted.excerpts,
       secrets: o.secrets,
       charsPerToken: this.charsPerToken,
       contextWindow: knownWindow,

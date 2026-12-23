@@ -113,6 +113,8 @@ export interface ToolMessage {
   summary?: string;
   display?: ToolDisplay;
   contextSources?: ContextSource[];
+  /** File excerpts chosen after this command failed. They follow the result in every later request (ADR-041). */
+  excerpts?: ContextAttachment[];
   durationMs?: number;
   /** Set when a file change or command ran without asking the user, with the policy's reason (Auto mode, allow-list…). */
   autoApproved?: string;

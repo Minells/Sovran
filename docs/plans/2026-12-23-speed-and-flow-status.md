@@ -21,7 +21,7 @@ i prototipi in `.artifacts/`, cartella esclusa da Git: ora anche ESLint la ignor
 | 1.3 Riga di stato | fatta | *Thinking* senza altro | *Reading 128k tokens · 34s*, mai tagliata da 240 a 560 px; numero del passo visibile da 300 px | Nello stesso commit della 1.4, perché toccano gli stessi punti |
 | 1.4 Costo di una risposta | fatta | Nessun dato | Sotto la risposta *2m 41s · 7 steps*, con i token nel suggerimento | I token in cache si vedono solo se il server li dichiara: vedi 2.3 |
 | 2.1 Riassumere prima di perdere | fatta | 530k: crollo da 494.019 a 158.400 token, 0 riassunti. 131k: 39 scambi con risultati tolti. Richiesta con 77 letture: 64 risultati interi | 530k: massimo 406.949, 3 riassunti, nessun risultato tolto. 131k: nessuno. 77 su 77 interi, compreso il file riletto | Simulazione dei prototipi rifatta sul codice vero; a 32k il risultato è quello di prima. Il testo dato al modello per riassumere si ferma a circa 70.000 token, con i risultati più lunghi accorciati per primi. Un nuovo tentativo che torna a prima del taglio recupera il riassunto precedente. La qualità dei riassunti si vede solo con il modello vero |
-| 2.2 Estratti accanto all'errore | da fare | | | |
+| 2.2 Estratti accanto all'errore | fatta | Dopo un comando fallito si riusava il 2% della richiesta | Si riusa tutto quello che era già stato inviato | Vale da 128.000 token in su: sotto, il contesto resta costruito come prima, come chiedono le regole. Un estratto identico a uno già inviato non si ripete |
 | 2.3 Token veri e cache | da fare | | | |
 | 2.4 Ragionamento | da fare | | | |
 | 2.5 Check features | da fare | | | |

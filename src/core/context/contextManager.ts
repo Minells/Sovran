@@ -144,6 +144,8 @@ export interface BuildContextOptions {
   /** Whether the model receives images. When false, each image is sent as its label only. */
   vision?: boolean;
   targeted?: { messageId: string; attachments: readonly ContextAttachment[] };
+  /** The excerpts of failed commands that may still be sent, by the id of their call (see ToolMessage.excerpts). */
+  excerpts?: ReadonlyMap<string, readonly ContextAttachment[]>;
   secrets?: readonly (string | undefined)[];
   /** Characters per token for the estimates, when calibrated from what the server counted (default CHARS_PER_TOKEN). */
   charsPerToken?: number;
@@ -220,12 +222,16 @@ function fitAttachments(o: BuildContextOptions, fixed: number): Map<string, Cont
   return output;
 }
 
+const sourceOf = ({ path, startLine, endLine, origin, detail, truncated, external }: ContextAttachment): ContextSource => ({
+  path, startLine, endLine, origin, detail, truncated, external,
+});
+
 /** Converts canonical session messages to the wire format for a tool mode, keeping the protocol valid. */
 function toWire(
   messages: readonly SessionMessage[],
   toolMode: ResolvedToolMode,
   maxToolResultChars: number,
-  media: Pick<BuildContextOptions, 'images' | 'vision'>,
+  media: Pick<BuildContextOptions, 'images' | 'vision' | 'excerpts' | 'secrets'>,
   attachments: ReadonlyMap<string, ContextAttachment[]>,
   sources: Map<WireMessage, ContextSource[]>,
   toolWires: Set<WireMessage>,
@@ -249,14 +255,27 @@ function toWire(
     }
   };
 
+  /** What a call sends back: its result, then the excerpts chosen for it when it failed. */
+  const resultOf = (call: string) => {
+    const r = results.get(call);
+    const content = truncateMiddle(r?.content ?? 'No result: the action did not run.', maxToolResultChars);
+    const excerpts = (media.excerpts?.get(call) ?? []).map((a) => ({ ...a, content: redactKnown(a.content, media.secrets) }));
+    return {
+      status: r?.status ?? ('cancelled' as const),
+      content: excerpts.length ? `${content}\n\n${renderAttachments(excerpts).trimEnd()}` : content,
+      sources: [
+        ...(r?.contextSources && r.content.length <= maxToolResultChars ? r.contextSources : []),
+        ...excerpts.map(sourceOf),
+      ],
+    };
+  };
+
   for (const m of messages) {
     if (m.role === 'user') {
       if (turn.length) turns.push(turn);
       const selected = attachments.get(m.id) ?? [];
       const wire: WireMessage = { role: 'user', content: userContent(renderAttachments(selected) + m.content, m.images, media) };
-      sources.set(wire, selected.map(({ path, startLine, endLine, origin, detail, truncated, external }) => ({
-        path, startLine, endLine, origin, detail, truncated, external,
-      })));
+      sources.set(wire, selected.map(sourceOf));
       turn = [wire];
       continue;
     }
@@ -276,13 +295,9 @@ function toWire(
         });
         // Every native tool call must be answered, even if the result was lost (e.g. interrupted run).
         for (const c of calls) {
-          const r = results.get(c.id);
-          const wire: WireMessage = {
-            role: 'tool',
-            tool_call_id: c.id,
-            content: truncateMiddle(r?.content ?? 'No result: the action did not run.', maxToolResultChars),
-          };
-          if (r?.contextSources && r.content.length <= maxToolResultChars) sources.set(wire, r.contextSources);
+          const r = resultOf(c.id);
+          const wire: WireMessage = { role: 'tool', tool_call_id: c.id, content: r.content };
+          if (r.sources.length) sources.set(wire, r.sources);
           toolWires.add(wire);
           turn.push(wire);
         }
@@ -292,11 +307,8 @@ function toWire(
         if (previous?.role === 'assistant') previous.content = [previous.content, text].filter(Boolean).join('\n\n');
         else turn.push({ role: 'assistant', content: text });
         for (const c of calls) {
-          const r = results.get(c.id);
-          pushUserText(
-            formatToolResult(c.name, c.id, truncateMiddle(r?.content ?? 'No result: the action did not run.', maxToolResultChars), r?.status ?? 'cancelled'),
-            r && r.content.length <= maxToolResultChars ? r.contextSources ?? [] : [],
-          );
+          const r = resultOf(c.id);
+          pushUserText(formatToolResult(c.name, c.id, r.content, r.status), r.sources);
         }
       }
     }

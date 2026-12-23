@@ -47,14 +47,14 @@ class Model implements ChatProvider {
   }
 }
 
-function setup(provider: Model, messages: SessionMessage[], opts: { window?: number; files?: Record<string, string>; compactAt?: number } = {}) {
+function setup(provider: Model, messages: SessionMessage[], opts: { window?: number; files?: Record<string, string>; compactAt?: number; process?: FakeProcess } = {}) {
   const window = opts.window ?? LARGE;
   let n = 0;
   const runner = new AgentRunner({
     provider,
     registry: createBuiltinRegistry(),
     workspace: new MemoryWorkspace(opts.files ?? {}),
-    process: new FakeProcess(),
+    process: opts.process ?? new FakeProcess(),
     approvals: new ScriptedApprovals(),
     capabilities: new MemoryCapabilityStore(),
     logger: nullLogger,
@@ -258,5 +258,53 @@ describe('the summary boundary of a chat', () => {
     session.messages = messages.slice(0, 1);
     dropLostCompaction(session);
     expect(session.compaction).toBeUndefined();
+  });
+});
+
+describe('excerpts after a failed command', () => {
+  const failing = () => {
+    const files: Record<string, string> = {
+      'src/pay.ts': Array.from({ length: 300 }, (_, i) => `export const l${i} = ${i};`).join('\n'),
+    };
+    for (let i = 0; i < 6; i++) files[`src/f${i}.ts`] = 'q'.repeat(50_000);
+    const provider = new Model((n) =>
+      n < 6
+        ? [call(0, 'read_file', { path: `src/f${n}.ts` }, `c${n}`)]
+        : n === 6
+          ? [call(0, 'execute_terminal', { command: 'npm test' }, 'x1')]
+          : [text('I see')],
+    );
+    return { files, provider };
+  };
+  const flat = (r: ChatRequest) => JSON.stringify(r.tools ?? []) + JSON.stringify(r.messages).slice(0, -1);
+  const output = 'AssertionError: expected 1 to be 2\n    at pay (src/pay.ts:120:5)';
+
+  it('follow the result, stay there in later runs and leave everything sent before untouched', async () => {
+    const { files, provider } = failing();
+    const t = setup(provider, [user('u1', 'Refactor the payment module')], { files, process: new FakeProcess({ exitCode: 1, output }) });
+    const targetedContext = { excluded: () => false };
+    await t.run({ targetedContext });
+    const [before, after] = t.provider.main.slice(-2);
+    expect(flat(after!).startsWith(flat(before!))).toBe(true);
+    const result = (r: ChatRequest) => String(r.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'x1')!.content);
+    expect(result(after!)).toContain('<file path="src/pay.ts"');
+    expect(result(after!)).toContain('export const l119 = 119;');
+
+    t.session.messages.push(user('u2', 'go on'));
+    await t.run({ targetedContext });
+    expect(result(t.provider.main.at(-1)!)).toBe(result(after!));
+
+    // The file became off limits: its excerpt is no longer sent.
+    t.session.messages.push(user('u3', 'go on'));
+    await t.run({ targetedContext, policy: () => ({ approvalMode: 'auto', allowedCommands: [], protectedPaths: ['src/pay.ts'] }) });
+    expect(result(t.provider.main.at(-1)!)).not.toContain('export const l119');
+  });
+
+  it('go to the message of the user below 128 000 tokens, as before', async () => {
+    const provider = new Model((n) => (n === 0 ? [call(0, 'execute_terminal', { command: 'npm test' }, 'x1')] : [text('I see')]));
+    const { files } = failing();
+    const t = setup(provider, [user('u1', 'Refactor the payment module')], { files, window: 65_536, process: new FakeProcess({ exitCode: 1, output }) });
+    await t.run({ targetedContext: { excluded: () => false } });
+    expect(t.session.messages.some((m) => m.role === 'tool' && m.excerpts)).toBe(false);
   });
 });
