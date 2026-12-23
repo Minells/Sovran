@@ -482,7 +482,18 @@ const autoConversation: SessionMessage[] = [
 
 const doneConversation: SessionMessage[] = [
   ...conversation.slice(0, 2),
-  { role: 'user', id: 'u9', createdAt: now - 20_000, content: 'Is the health check covered by tests?' },
+  {
+    role: 'user',
+    id: 'u9',
+    createdAt: now - 20_000,
+    content: 'Is the health check covered by tests?',
+    task: {
+      status: 'completed',
+      actions: [],
+      changes: [],
+      stats: { durationMs: 161_000, steps: 7, promptTokens: 612_000, cachedTokens: 538_000, completionTokens: 3_100 },
+    },
+  },
   {
     role: 'assistant',
     id: 'a9',
@@ -677,6 +688,7 @@ function baseState(): AppState {
           maxIterations: 25,
           startedAt: now - 58_000,
           activity: {
+            since: now - 20_000,
             phase: 'awaiting_approval',
             label: 'src/auth/session.ts',
             toolName: 'edit_file',
@@ -690,6 +702,7 @@ function baseState(): AppState {
             maxIterations: 25,
             startedAt: now - 41_000,
             activity: {
+              since: now - 20_000,
               phase: 'awaiting_approval',
               label: 'git push origin main',
               toolName: 'execute_terminal',
@@ -703,6 +716,7 @@ function baseState(): AppState {
               maxIterations: 25,
               startedAt: now - 40_000,
               activity: {
+                since: now - 20_000,
                 phase: 'awaiting_approval',
                 label: 'Create issue · GitHub',
                 toolName: 'mcp__github__create_issue',
@@ -715,7 +729,7 @@ function baseState(): AppState {
                 iteration: 7,
                 maxIterations: 80,
                 startedAt: now - 161_000,
-                activity: { phase: 'thinking', label: 'Thinking' },
+                activity: { phase: 'thinking', label: 'Thinking', since: now - 34_000, tokens: 128_400 },
               }
             : null,
     approvals: awaitingEdit

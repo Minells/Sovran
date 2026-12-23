@@ -28,6 +28,34 @@ export interface TaskState {
   actions: TaskAction[];
   changes: TaskChange[];
   context?: ContextSource[];
+  stats?: TaskStats;
+}
+
+/** What a request cost, over all its steps. A resumed task adds to what it had. Tokens only as the server counted them. */
+export interface TaskStats {
+  durationMs: number;
+  steps: number;
+  promptTokens?: number;
+  /** The part of `promptTokens` the server reused from its cache. */
+  cachedTokens?: number;
+  completionTokens?: number;
+}
+
+const added = (a: number | undefined, b: number | undefined) =>
+  a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
+
+export function addTaskStats(a: TaskStats | undefined, b: TaskStats): TaskStats {
+  if (!a) return b;
+  const promptTokens = added(a.promptTokens, b.promptTokens);
+  const cachedTokens = added(a.cachedTokens, b.cachedTokens);
+  const completionTokens = added(a.completionTokens, b.completionTokens);
+  return {
+    durationMs: a.durationMs + b.durationMs,
+    steps: a.steps + b.steps,
+    ...(promptTokens === undefined ? {} : { promptTokens }),
+    ...(cachedTokens === undefined ? {} : { cachedTokens }),
+    ...(completionTokens === undefined ? {} : { completionTokens }),
+  };
 }
 
 export function canResume(task: TaskState | undefined): task is TaskState {

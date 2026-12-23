@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppState, HostMessage, McpServerView, WebviewMessage } from '../../src/shared/protocol';
+import type { AppState, HostMessage, McpServerView, SessionMessage, WebviewMessage } from '../../src/shared/protocol';
 import { App } from './App';
 import { renderMarkdown } from './lib/markdown';
 import { reducer, initialUiState } from './state/store';
@@ -148,6 +148,48 @@ describe('App', () => {
     expect(attach).toHaveFocus();
   });
 
+  it('says why a run waits and for how long', () => {
+    const now = Date.now();
+    const run = (activity: Partial<NonNullable<AppState['run']>['activity']>): AppState['run'] => ({
+      sessionId: 's',
+      iteration: 7,
+      maxIterations: 80,
+      startedAt: now - 161_000,
+      activity: { phase: 'thinking', label: 'Thinking', since: now - 34_000, ...activity },
+    });
+    const { container } = mount(baseState({ run: run({ tokens: 128_400 }) }));
+    const line = () => container.querySelector('.sv-run')!.textContent;
+    expect(line()).toMatch(/^Reading 128k tokens · 34sstep 7\/80 · 2m 41s$/);
+    expect(container.querySelector('.sv-run__label')).not.toHaveAttribute('title');
+    // Small requests are read at once.
+    host({ type: 'patch', patch: { run: run({ tokens: 7_999 }) } });
+    expect(line()).toMatch(/^Thinking · 34s/);
+    host({ type: 'patch', patch: { run: run({ tokens: 8_000, since: now }) } });
+    expect(line()).toMatch(/^Reading 8.0k tokensstep/);
+    host({ type: 'patch', patch: { run: run({ phase: 'streaming', label: 'Writing' }) } });
+    expect(line()).toMatch(/^Writingstep/);
+    host({ type: 'patch', patch: { run: run({ phase: 'running', label: 'npm test', toolName: 'execute_terminal' }) } });
+    expect(line()).toMatch(/^Running npm test · 34s/);
+    host({ type: 'patch', patch: { run: run({ tokens: 128_400, since: now - 61_000 }) } });
+    expect(container.querySelector('.sv-run__label')).toHaveAttribute('title', expect.stringContaining('cannot reuse its cache'));
+  });
+
+  it('shows what an answer cost once it is finished', () => {
+    const task = { status: 'completed' as const, actions: [], changes: [] };
+    const stats = { durationMs: 161_000, steps: 7, promptTokens: 128_000, cachedTokens: 112_640, completionTokens: 3_100 };
+    const messages = (t: object): SessionMessage[] => [
+      { role: 'user', id: 'u', content: 'hi', createdAt: 0, task: { ...task, ...t } },
+      { role: 'assistant', id: 'a', content: 'Hello', createdAt: 0 },
+    ];
+    mount(baseState({ session: { id: 's', title: 't', messages: messages({}) } }));
+    expect(screen.queryByText(/7 steps/)).not.toBeInTheDocument();
+    host({ type: 'messageUpsert', sessionId: 's', message: messages({ stats })[0]! });
+    const cost = screen.getByText('2m 41s · 7 steps');
+    expect(cost).toHaveAttribute('title', "128k tokens read\n113k of them (88%) reused from the server's cache\n3.1k tokens written");
+    host({ type: 'messageUpsert', sessionId: 's', message: messages({ stats: { durationMs: 4_000, steps: 1 } })[0]! });
+    expect(screen.getByText('4s · 1 step')).not.toHaveAttribute('title');
+  });
+
   it('streams assistant deltas into the transcript', () => {
     mount(
       baseState({
@@ -190,7 +232,7 @@ describe('App', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'src/a.ts', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'src/a.ts', callId: 'c1' },
         },
         approvals: [
           {
@@ -256,7 +298,7 @@ describe('App', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'rm', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'rm', callId: 'c1' },
         },
         approvals: [
           {
@@ -313,7 +355,7 @@ describe('App', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'make', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'make', callId: 'c1' },
         },
         approvals: [
           {
@@ -366,7 +408,7 @@ describe('App', () => {
           iteration: 2,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'thinking', label: 'Thinking' },
+          activity: { since: Date.now(), phase: 'thinking', label: 'Thinking' },
         },
       }),
     );
@@ -1096,7 +1138,7 @@ describe('response actions', () => {
         iteration: 1,
         maxIterations: 25,
         startedAt: Date.now(),
-        activity: { phase: 'streaming', label: 'Writing' },
+        activity: { since: Date.now(), phase: 'streaming', label: 'Writing' },
       },
     });
     expect(screen.getAllByRole('toolbar', { name: 'Response actions' })).toHaveLength(1);
@@ -1166,7 +1208,7 @@ describe('approval modes', () => {
         iteration: 1,
         maxIterations: 25,
         startedAt: Date.now(),
-        activity: { phase: 'awaiting_approval', label: 'npm', callId: 'c1' },
+        activity: { since: Date.now(), phase: 'awaiting_approval', label: 'npm', callId: 'c1' },
       },
       approvals: [
         {
@@ -2077,7 +2119,7 @@ describe('approval shortcuts', () => {
         iteration: 1,
         maxIterations: 25,
         startedAt: Date.now(),
-        activity: { phase: 'awaiting_approval', label: 'src/a.ts', callId: 'c1' },
+        activity: { since: Date.now(), phase: 'awaiting_approval', label: 'src/a.ts', callId: 'c1' },
       },
       approvals: [
         {
@@ -2228,7 +2270,7 @@ describe('native Web approval', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: url, callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: url, callId: 'c1' },
         },
         approvals: [
           {
@@ -2278,7 +2320,7 @@ describe('native Git approvals', () => {
             iteration: 1,
             maxIterations: 25,
             startedAt: Date.now(),
-            activity: { phase: 'awaiting_approval', label: 'Git', callId: 'c1' },
+            activity: { since: Date.now(), phase: 'awaiting_approval', label: 'Git', callId: 'c1' },
           },
           approvals: [
             {
@@ -2368,7 +2410,7 @@ describe('diff view', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'big.ts', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'big.ts', callId: 'c1' },
         },
         approvals: [
           {
@@ -3107,7 +3149,7 @@ describe('MCP servers', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'Create issue · GitHub', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'Create issue · GitHub', callId: 'c1' },
         },
         approvals: [
           {
@@ -3191,12 +3233,12 @@ describe('MCP servers', () => {
 
 describe('transcript updates of unchanged turns', () => {
   // Turns are memoized: these change what an earlier turn shows without replacing its messages.
-  const run = (activity: NonNullable<AppState['run']>['activity']): AppState['run'] => ({
+  const run = (activity: Omit<NonNullable<AppState['run']>['activity'], 'since'>): AppState['run'] => ({
     sessionId: 's',
     iteration: 2,
     maxIterations: 25,
     startedAt: Date.now(),
-    activity,
+    activity: { since: Date.now(), ...activity },
   });
   const session = (): AppState['session'] => ({
     id: 's',

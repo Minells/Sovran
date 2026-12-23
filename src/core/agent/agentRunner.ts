@@ -21,7 +21,7 @@ import {
 } from '../providers/capabilities';
 import { effectiveLimits } from '../providers/limits';
 import { ProviderError, errorFromException } from '../providers/errors';
-import type { ChatProvider, ModelConfig, ResolvedToolMode } from '../providers/types';
+import type { ChatProvider, ModelConfig, ProviderEvent, ResolvedToolMode } from '../providers/types';
 import { PathError } from '../security/paths';
 import { redact, redactKnown } from '../security/redact';
 import { finishTaskAction, type TaskAction } from '../sessions/task';
@@ -852,7 +852,7 @@ export class AgentRunner {
     let text = '';
     let reasoning = '';
     let finishReason: string | null = null;
-    let promptTokens: number | undefined;
+    let usage: Extract<ProviderEvent, { type: 'usage' }> | undefined;
 
     const onSegments = (segments: { kind: string; text: string }[]) => {
       for (const s of segments) {
@@ -895,8 +895,8 @@ export class AgentRunner {
           break;
         }
         case 'usage':
-          if (ev.promptTokens) promptTokens = ev.promptTokens;
-          o.emit({ type: 'usage', promptTokens: ev.promptTokens, completionTokens: ev.completionTokens });
+          // Some servers report running totals with every chunk: the last report counts.
+          usage = { ...usage, ...ev };
           break;
         case 'finish':
           finishReason = ev.reason ?? finishReason;
@@ -906,6 +906,8 @@ export class AgentRunner {
       }
     }
     onSegments(parser.flush());
+    if (usage) o.emit(usage);
+    const promptTokens = usage?.promptTokens;
     // A reply cut at the output limit looks complete, and a tool call cut there fails as invalid JSON: say why.
     if (finishReason === 'length') {
       o.emit({

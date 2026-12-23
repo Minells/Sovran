@@ -42,7 +42,7 @@ import {
 } from '../core/sessions/model';
 import { commandToType } from '../core/sessions/commandToType';
 import { generateTitle } from '../core/sessions/titles';
-import { canResume, taskFacts, type TaskAction } from '../core/sessions/task';
+import { addTaskStats, canResume, taskFacts, type TaskAction, type TaskStats } from '../core/sessions/task';
 import { redact } from '../core/security/redact';
 import { createBuiltinRegistry } from '../core/tools/builtin';
 import type { WebFetchPort } from '../core/web/types';
@@ -119,6 +119,8 @@ interface ActiveRun {
   sessionId: string;
   abort: AbortController;
   view: RunView;
+  /** The tokens the server counted so far; time and steps are read when the run ends. */
+  stats: TaskStats;
 }
 
 /** Editor tab titles longer than this are shortened; the full title is in the chat header. */
@@ -1423,7 +1425,7 @@ export class SovranController implements vscode.Disposable {
 
   private beginRun(
     session: Session,
-    activity: RunView['activity'],
+    activity: Omit<RunView['activity'], 'since'>,
     maxIterations = this.settings.agent.maxIterations,
   ): ActiveRun {
     const abort = new AbortController();
@@ -1432,9 +1434,9 @@ export class SovranController implements vscode.Disposable {
       iteration: 0,
       maxIterations,
       startedAt: Date.now(),
-      activity,
+      activity: { ...activity, since: Date.now() },
     };
-    const run: ActiveRun = { sessionId: session.id, abort, view };
+    const run: ActiveRun = { sessionId: session.id, abort, view, stats: { durationMs: 0, steps: 0 } };
     this.runs.set(session.id, run);
     this.surfaces.patchSession(session.id, { run: view });
     this.updateStatusBar();
@@ -1576,6 +1578,11 @@ export class SovranController implements vscode.Disposable {
       this.deps.logger.error(`Run crashed: ${message}`);
       this.surfaces.notice('error', `The run stopped unexpectedly: ${message}`, this.surfaces.surfaceFor(session.id));
     } finally {
+      task.stats = addTaskStats(previous?.stats, {
+        ...run.stats,
+        durationMs: Date.now() - run.view.startedAt,
+        steps: run.view.iteration,
+      });
       this.surfaces.flush();
       this.approvals.drop(session.id);
       await checkpointSaves;
@@ -1883,7 +1890,7 @@ export class SovranController implements vscode.Disposable {
       const run = this.runs.get(id);
       if (!run) continue;
       run.abort.abort();
-      run.view = { ...run.view, activity: { phase: 'thinking', label: 'Stopping' } };
+      run.view = { ...run.view, activity: { phase: 'thinking', label: 'Stopping', since: Date.now() } };
       this.surfaces.patchSession(id, { run: run.view });
     }
   }
@@ -1922,9 +1929,9 @@ export class SovranController implements vscode.Disposable {
   private onAgentEvent(session: Session, e: AgentEvent) {
     const visible = !!this.surfaces.surfaceFor(session.id);
     const run = this.runs.get(session.id);
-    const setActivity = (activity: RunView['activity'], extra: Partial<RunView> = {}) => {
+    const setActivity = (activity: Omit<RunView['activity'], 'since'>, extra: Partial<RunView> = {}) => {
       if (!run) return;
-      run.view = { ...run.view, ...extra, activity };
+      run.view = { ...run.view, ...extra, activity: { ...activity, since: Date.now() } };
       this.surfaces.patchSession(session.id, { run: run.view });
     };
     switch (e.type) {
@@ -1941,6 +1948,7 @@ export class SovranController implements vscode.Disposable {
         const field = e.type === 'text_delta' ? 'content' : 'reasoning';
         if (run && run.view.activity.phase === 'thinking' && field === 'content')
           setActivity({ phase: 'streaming', label: 'Writing' });
+        else if (run?.view.activity.tokens !== undefined) setActivity({ phase: 'thinking', label: 'Thinking' });
         if (!visible) return;
         return this.surfaces.queueDelta(session.id, e.messageId, field, e.text);
       }
@@ -1988,8 +1996,15 @@ export class SovranController implements vscode.Disposable {
           ...(e.breakdown ? { breakdown: e.breakdown } : {}),
         };
         this.surfaces.patchSession(session.id, { usage: this.usageView(session) });
+        // The request goes out now: until the reply starts, the status says how much the model has to read.
+        if (run?.view.activity.phase === 'thinking' && !run.abort.signal.aborted)
+          setActivity({ phase: 'thinking', label: 'Thinking', tokens: e.estimatedTokens });
         return;
       case 'usage':
+        if (run) {
+          const { type: _type, ...tokens } = e;
+          run.stats = addTaskStats(run.stats, { durationMs: 0, steps: 0, ...tokens });
+        }
         if (e.promptTokens && session.usage) {
           session.usage = {
             ...session.usage,

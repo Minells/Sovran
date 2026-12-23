@@ -27,6 +27,7 @@ export type AgentEvent =
       breakdown?: ContextBreakdown;
       sources?: ContextSource[];
     }
+  /** What the server counted for one request, once per reply. */
   | { type: 'usage'; promptTokens?: number; completionTokens?: number }
   /** `detail` explains individual units, e.g. `git.changes: "committa"`. */
   | { type: 'tools_loaded'; units: string[]; reason: ToolLoadReason; detail?: string[] }

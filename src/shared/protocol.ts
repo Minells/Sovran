@@ -103,7 +103,16 @@ export interface RunView {
   iteration: number;
   maxIterations: number;
   startedAt: number;
-  activity: { phase: ActivityPhase; label: string; toolName?: string; callId?: string };
+  activity: {
+    phase: ActivityPhase;
+    label: string;
+    toolName?: string;
+    callId?: string;
+    /** When this activity began. */
+    since: number;
+    /** The size of the request the model is reading, only until the first part of its reply arrives. */
+    tokens?: number;
+  };
 }
 
 export type ApprovalDetailView =

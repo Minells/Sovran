@@ -1083,12 +1083,35 @@ a {
   border-top: 1px solid var(--sv-border);
 }
 
-.sv-run__label {
+/* One line: what does not fit beside the label wraps below it, out of sight. */
+.sv-run__fit {
+  display: flex;
   flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: var(--sv-s3);
+  min-width: 0;
+  height: 1.5em;
+  line-height: 1.5;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.sv-run__label {
+  display: flex;
+  max-width: 100%;
+}
+
+/* A long label is cut, never its seconds. */
+.sv-run__label strong {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.sv-run__label .sv-tabular {
+  flex: none;
+  white-space: pre;
 }
 
 .sv-run__label strong {
@@ -1886,6 +1909,10 @@ body.vscode-high-contrast .sv-code {
   align-items: center;
   gap: 4px;
   font-variant-numeric: tabular-nums;
+}
+
+.sv-turn__stats {
+  white-space: nowrap;
 }
 
 .sv-compaction {

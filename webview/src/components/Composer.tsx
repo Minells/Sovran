@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { EditorContextView, RunView } from '../../../src/shared/protocol';
 import { APPROVAL_OPTIONS, approvalOption, nextApprovalMode } from '../lib/approvals';
-import { documentInfo, elapsed, imageDescription, toolInfo } from '../lib/format';
+import { documentInfo, elapsed, fmtTokens, imageDescription, toolInfo } from '../lib/format';
 import { pastedImages, toBase64 } from '../lib/paste';
 import { IMAGE_LIMITS } from '../../../src/core/images/images';
 import { altLabel, shortcutList } from '../lib/keys';
@@ -172,6 +172,12 @@ function EditorChip({ editor, included }: { editor: EditorContextView; included:
   );
 }
 
+/** Below this size a request is read at once, and saying so would only flicker. */
+const READING_TOKENS = 8_000;
+const SHOW_TIME_AFTER_MS = 3_000;
+const SLOW_READING_MS = 60_000;
+
+/** What Sovran is doing or waiting for, and for how long; then the step and the total time, where they fit. */
 export function RunStatus({ run }: { run: RunView }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -179,27 +185,38 @@ export function RunStatus({ run }: { run: RunView }) {
     return () => clearInterval(t);
   }, []);
   const a = run.activity;
-  const label =
-    a.phase === 'awaiting_approval'
+  const reading = a.phase === 'thinking' && (a.tokens ?? 0) >= READING_TOKENS;
+  const label = reading
+    ? `Reading ${fmtTokens(a.tokens!)} tokens`
+    : a.phase === 'awaiting_approval'
       ? 'Waiting for your approval'
       : a.phase === 'running' && a.toolName
         ? `${toolInfo(a.toolName).doing} ${a.label}`
         : a.label;
+  const waited = now - a.since;
+  const timed = a.phase !== 'streaming' && a.phase !== 'awaiting_approval' && waited >= SHOW_TIME_AFTER_MS;
   return (
-    <div className="sv-run" data-phase={a.phase} role="status">
+    <div className="sv-run" data-phase={a.phase}>
       <span className="sv-pulse" aria-hidden="true" />
-      <span className="sv-run__label">
-        <strong>{label}</strong>
-      </span>
-      <span className="sv-tabular" title="Model round-trips in this request">
-        step {Math.max(1, run.iteration)}/{run.maxIterations} · {elapsed(now - run.startedAt)}
-      </span>
+      <div className="sv-run__fit">
+        <span
+          className="sv-run__label"
+          title={
+            reading && waited >= SLOW_READING_MS
+              ? 'The server is reading the whole conversation. This is slower when it cannot reuse its cache.'
+              : undefined
+          }
+        >
+          <strong role="status">{label}</strong>
+          {timed ? <span className="sv-tabular"> · {elapsed(waited)}</span> : null}
+        </span>
+        <span className="sv-tabular" title="Model round-trips in this request">
+          step {Math.max(1, run.iteration)}/{run.maxIterations} · {elapsed(now - run.startedAt)}
+        </span>
+      </div>
     </div>
   );
 }
-
-const fmtTokens = (n: number) =>
-  n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 
 /** The same level as the bar, where there is no room for the numbers. */
 function Ring({ percent }: { percent: number }) {

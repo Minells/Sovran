@@ -2,12 +2,12 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Mouse
 import type { ApprovalView, AssistantMessageView, RunViewT, ToolCallView, ToolMessageView } from './types';
 import type { McpServerView, SessionMessage } from '../../../src/shared/protocol';
 import { renderMarkdown } from '../lib/markdown';
-import { documentInfo, imageDescription, isMcpTool, mcpToolLabel, toolInfo, toolTarget, unitsLabel } from '../lib/format';
+import { documentInfo, elapsed, fmtTokens, imageDescription, isMcpTool, mcpToolLabel, toolInfo, toolTarget, unitsLabel } from '../lib/format';
 import { post } from '../vscode';
 import { useStore } from '../state/store';
 import { ApprovalDetail, approvalAnchor } from './Approval';
 import { DiffView } from './Diff';
-import { canResume, testOutcome, type TaskAction, type TaskState } from '../../../src/core/sessions/task';
+import { canResume, testOutcome, type TaskAction, type TaskState, type TaskStats } from '../../../src/core/sessions/task';
 import type { ContextOrigin, ContextSource, ToolDisplay } from '../../../src/core/sessions/model';
 import { canTypeInTerminal } from '../../../src/core/permissions/shell';
 import { StickyPrompt } from './StickyPrompt';
@@ -678,6 +678,23 @@ function TaskSummary({ user, isLast, running }: { user: UserMessageView; isLast:
   );
 }
 
+/** What the answer cost: time and steps, with the tokens in the tooltip when the server counted them. */
+function TurnStats({ stats }: { stats: TaskStats }) {
+  const { promptTokens, cachedTokens, completionTokens } = stats;
+  const tokens = [
+    promptTokens ? `${fmtTokens(promptTokens)} tokens read` : '',
+    promptTokens && cachedTokens
+      ? `${fmtTokens(cachedTokens)} of them (${Math.round((cachedTokens / promptTokens) * 100)}%) reused from the server's cache`
+      : '',
+    completionTokens ? `${fmtTokens(completionTokens)} tokens written` : '',
+  ].filter(Boolean);
+  return (
+    <span className="sv-turn__stats sv-tabular" title={tokens.length ? tokens.join('\n') : undefined}>
+      {elapsed(stats.durationMs)} · {stats.steps} step{stats.steps === 1 ? '' : 's'}
+    </span>
+  );
+}
+
 function TurnFooter({
   user,
   messages,
@@ -726,6 +743,7 @@ function TurnFooter({
         )
       ) : null}
       <span className="sv-composer__spacer" />
+      {user?.task?.stats && !streaming ? <TurnStats stats={user.task.stats} /> : null}
       {actions ? (
         <div className="sv-turn__actions" role="toolbar" aria-label="Response actions">
           {text ? <CopyButton text={text} /> : null}
