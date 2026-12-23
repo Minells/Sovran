@@ -568,6 +568,30 @@ describe('AgentRunner context overflow', () => {
   });
 });
 
+describe('AgentRunner edits that do not match', () => {
+  const attempt = (path: string): ConstructorParameters<typeof ScriptedProvider>[0] => [
+    [call(0, 'edit_file', { path, old_string: 'token = "guess"', new_string: 'x' })],
+    [text('ok')],
+  ];
+  const files = { 'src/a.ts': 'token = "abc";\n', '.env': 'token = "secret-value"\n' };
+
+  it('shows the closest lines, so the model corrects the call without another read', async () => {
+    const t = setup(attempt('src/a.ts'), { files });
+    await t.run();
+    expect(toolMsgs(t.session)[0]).toMatchObject({ status: 'error', content: expect.stringContaining('1: token = "abc";') });
+  });
+
+  it('never shows lines the model could not read without asking', async () => {
+    const t = setup(attempt('.env'), { files });
+    await t.run();
+    expect(toolMsgs(t.session)[0]!.content).toContain('was not found');
+    expect(toolMsgs(t.session)[0]!.content).not.toContain('secret-value');
+    const review = setup(attempt('src/a.ts'), { files });
+    await review.run({ settings: { ...settings, policy: { ...settings.policy, forceAskTools: ['read_file'] } } });
+    expect(toolMsgs(review.session)[0]!.content).not.toContain('abc');
+  });
+});
+
 describe('AgentRunner refusal guard', () => {
   /** An edit whose search text is not in the file, different each time so the identical-failure guard never fires. */
   const miss = (n: number) => [call(0, 'edit_file', { path: 'src/a.ts', old_string: `missing ${n}`, new_string: 'x' })];

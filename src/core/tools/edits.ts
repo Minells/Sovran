@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createTwoFilesPatch } from 'diff';
+import { nearestLines, tolerantMatches } from './tolerantMatch';
 import { ToolError } from './types';
 
 export interface SearchReplace {
@@ -10,11 +11,20 @@ export interface SearchReplace {
 
 export const contentHash = (text: string) => createHash('sha256').update(text).digest('hex');
 
-function countOccurrences(haystack: string, needle: string): number {
-  let count = 0;
-  for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) count++;
-  return count;
+/** The line of each occurrence, without overlaps. */
+function occurrences(haystack: string, needle: string): number[] {
+  const lines: number[] = [];
+  let line = 1;
+  let from = 0;
+  for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) {
+    for (let k = haystack.indexOf('\n', from); k !== -1 && k < i; k = haystack.indexOf('\n', k + 1)) line++;
+    from = i;
+    lines.push(line);
+  }
+  return lines;
 }
+
+const listed = (lines: readonly number[]) => `lines ${lines.slice(0, 10).join(', ')}${lines.length > 10 ? ', …' : ''}`;
 
 function locateHint(text: string, search: string): string {
   const firstLine = search.split('\n').find((l) => l.trim().length > 0)?.trim();
@@ -27,7 +37,7 @@ function locateHint(text: string, search: string): string {
 }
 
 /**
- * Applies exact search/replace edits atomically. Line endings are normalized for matching and the
+ * Applies search/replace edits atomically: exact ones first, then those copied almost right (ADR-043). Line endings are normalized for matching and the
  * file's original EOL style is preserved on output. Throws ToolError with actionable guidance.
  */
 export function applySearchReplace(original: string, edits: readonly SearchReplace[]): string {
@@ -38,12 +48,29 @@ export function applySearchReplace(original: string, edits: readonly SearchRepla
     const search = edit.search.replace(/\r\n/g, '\n');
     const replace = edit.replace.replace(/\r\n/g, '\n');
     if (search.length === 0) throw new ToolError(`${label}the search text is empty. Use write_file to create or replace a whole file.`);
-    const count = countOccurrences(text, search);
-    if (count === 0) {
-      throw new ToolError(`${label}the search text was not found. Re-read the file and copy the exact text.${locateHint(text, search)}`);
+    const places = occurrences(text, search);
+    if (places.length === 0) {
+      const similar = edit.replaceAll ? [] : tolerantMatches(text, search, replace);
+      if (similar.length === 1) {
+        const [m] = similar;
+        text = text.slice(0, m!.start) + m!.text + text.slice(m!.end);
+        return;
+      }
+      if (similar.length > 1) {
+        throw new ToolError(
+          `${label}the search text is not in the file as written, and is almost the same in several places (${listed(similar.map((m) => m.line))}). Include more surrounding lines, copied exactly.`,
+        );
+      }
+      const near = nearestLines(text, search);
+      throw new ToolError(
+        `${label}the search text was not found. Re-read the file and copy the exact text.${locateHint(text, search)}`,
+        near ? `The closest lines in the file are:\n${near}` : undefined,
+      );
     }
-    if (count > 1 && !edit.replaceAll) {
-      throw new ToolError(`${label}the search text matches ${count} places. Include more surrounding lines to make it unique, or set replace_all.`);
+    if (places.length > 1 && !edit.replaceAll) {
+      throw new ToolError(
+        `${label}the search text matches ${places.length} places (${listed(places)}). Include more surrounding lines to make it unique, or set replace_all.`,
+      );
     }
     text = edit.replaceAll ? text.split(search).join(replace) : text.replace(search, () => replace);
   });

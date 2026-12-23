@@ -1260,6 +1260,16 @@ export class AgentRunner {
       signal: o.signal,
       settings: { ...this.toolSettings(o), protectedPaths: (o.policy?.() ?? o.settings.policy).protectedPaths },
       onOutput: (chunk) => o.emit({ type: 'tool_output', callId: call.id, chunk }),
+      mayRead: (paths) =>
+        decide({
+          toolName: 'read_file',
+          risk: 'read',
+          mode: o.mode,
+          workspaceTrusted: this.deps.workspace.isTrusted(),
+          paths,
+          settings: o.policy?.() ?? o.settings.policy,
+          grants: o.grants,
+        }).action === 'allow',
       ...(this.deps.documents ? { documents: this.deps.documents } : {}),
       ...(this.deps.web ? { web: this.deps.web } : {}),
     };

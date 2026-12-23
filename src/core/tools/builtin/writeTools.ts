@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { policyPaths, resolveAndVerify, type ResolvedPath } from '../../security/paths';
-import { applySearchReplace, contentHash, isProbablyBinary, isValidUtf8, makeDiff } from '../edits';
+import { applySearchReplace, contentHash, isProbablyBinary, isValidUtf8, makeDiff, type SearchReplace } from '../edits';
 import { ToolError, defineTool, type PreparedAction, type ToolContext, type ToolResult } from '../types';
 
 interface EditState {
@@ -25,6 +25,17 @@ async function readExisting(ctx: ToolContext, resolved: ResolvedPath): Promise<{
     );
   }
   return { exists: true, text };
+}
+
+/** The edits applied, or an error that shows the closest lines if `read_file` could open the file without asking. */
+async function edited(ctx: ToolContext, resolved: ResolvedPath, text: string, edits: readonly SearchReplace[]): Promise<string> {
+  try {
+    return applySearchReplace(text, edits);
+  } catch (e) {
+    if (!(e instanceof ToolError) || !e.excerpt) throw e;
+    if (!ctx.mayRead?.(await policyPaths(resolved, ctx.workspace))) throw e;
+    throw new ToolError(`${e.message}\n${e.excerpt}`);
+  }
 }
 
 async function proposal(
@@ -108,7 +119,7 @@ export const editFileTool = defineTool({
     const resolved = await resolveAndVerify(a.path, ctx.workspace);
     const existing = await readExisting(ctx, resolved);
     if (!existing.exists) throw new ToolError(`File not found: ${resolved.relative}. Use write_file to create it.`);
-    const next = applySearchReplace(existing.text, [{ search: a.old_string, replace: a.new_string, replaceAll: a.replace_all }]);
+    const next = await edited(ctx, resolved, existing.text, [{ search: a.old_string, replace: a.new_string, replaceAll: a.replace_all }]);
     return proposal(ctx, resolved, true, existing.text, next);
   },
   execute: (_a, ctx, prepared) => commit(ctx, prepared),
@@ -132,7 +143,7 @@ export const applyDiffTool = defineTool({
     const resolved = await resolveAndVerify(a.path, ctx.workspace);
     const existing = await readExisting(ctx, resolved);
     if (!existing.exists) throw new ToolError(`File not found: ${resolved.relative}. Use write_file to create it.`);
-    const next = applySearchReplace(existing.text, a.edits);
+    const next = await edited(ctx, resolved, existing.text, a.edits);
     return proposal(ctx, resolved, true, existing.text, next);
   },
   execute: (_a, ctx, prepared) => commit(ctx, prepared),

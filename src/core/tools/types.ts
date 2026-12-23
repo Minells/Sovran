@@ -22,6 +22,8 @@ export interface ToolContext {
   revalidate?: () => void;
   /** Converts documents for `read_file`. Without it (or without `workspace.readBytes`), documents read as binary. */
   documents?: DocumentReader;
+  /** Whether `read_file` could open these workspace-relative paths without asking. Absent means no. */
+  mayRead?: (paths: readonly string[]) => boolean;
   web?: WebFetchPort;
 }
 
@@ -80,6 +82,14 @@ export interface ToolDefinition<A = unknown> {
 /** An expected, user-explainable tool failure. Its message is returned to the model verbatim. */
 export class ToolError extends Error {
   override name = 'ToolError';
+
+  constructor(
+    message: string,
+    /** Lines of the file that help to correct the call, for a tool to add only if the model may read them. */
+    readonly excerpt?: string,
+  ) {
+    super(message);
+  }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
