@@ -1,4 +1,3 @@
-import { ChatToolMenu } from './ToolSettings';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { EditorContextView, RunView } from '../../../src/shared/protocol';
 import { APPROVAL_OPTIONS, approvalOption, nextApprovalMode } from '../lib/approvals';
@@ -10,6 +9,7 @@ import { useStore } from '../state/store';
 import { getUiState, post, setUiState } from '../vscode';
 import { AttachMenu } from './AttachMenu';
 import { Icon, MenuButton } from './primitives';
+import { ChatToolPanel, hasChatTools } from './ToolSettings';
 
 export function ModeToggle() {
   const { app } = useStore();
@@ -201,6 +201,16 @@ export function RunStatus({ run }: { run: RunView }) {
 const fmtTokens = (n: number) =>
   n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 
+/** The same level as the bar, where there is no room for the numbers. */
+function Ring({ percent }: { percent: number }) {
+  return (
+    <svg className="sv-meter__ring" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" />
+      <circle cx="8" cy="8" r="5.5" pathLength="100" strokeDasharray={`${Math.max(4, percent)} 100`} />
+    </svg>
+  );
+}
+
 export function ContextMeter() {
   const { app } = useStore();
   const usage = app.usage;
@@ -234,6 +244,7 @@ export function ContextMeter() {
       <span className="sv-meter__bar" aria-hidden="true">
         <span style={{ width: `${Math.max(4, percent)}%` }} />
       </span>
+      <Ring percent={percent} />
       <span className="sv-tabular">
         {fmtTokens(usage.tokens)}/{fmtTokens(usage.contextWindow)}
       </span>
@@ -268,6 +279,9 @@ export function Composer() {
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
   const attachRef = useRef<HTMLButtonElement>(null);
+  /** The button that opened the tools of this chat, which gets the focus back. */
+  const [toolsFrom, setToolsFrom] = useState<'bar' | 'attach' | null>(null);
+  const toolsRef = useRef<HTMLButtonElement>(null);
   const requestSeq = useRef(0);
   const [requestId, setRequestId] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -409,6 +423,15 @@ export function Composer() {
     if (refocus) attachRef.current?.focus();
   }, []);
 
+  const closeTools = useCallback(
+    (refocus: boolean) => {
+      setToolsFrom(null);
+      if (refocus) (toolsFrom === 'attach' ? attachRef : toolsRef).current?.focus();
+    },
+    [toolsFrom],
+  );
+  const chatTools = hasChatTools(app);
+
   const editor = app.context.editor;
   const placeholder = !app.selected
     ? 'Add a model provider to start'
@@ -448,7 +471,21 @@ export function Composer() {
 
   return (
     <div className="sv-composer">
-      {attachOpen ? <AttachMenu trigger={attachRef} onClose={closeAttach} /> : null}
+      {attachOpen ? (
+        <AttachMenu
+          trigger={attachRef}
+          onClose={closeAttach}
+          onTools={
+            chatTools
+              ? () => {
+                  setAttachOpen(false);
+                  setToolsFrom('attach');
+                }
+              : undefined
+          }
+        />
+      ) : null}
+      {toolsFrom && chatTools ? <ChatToolPanel bar={toolsRef} attach={attachRef} onClose={closeTools} /> : null}
       {suggesting ? (
         <ul
           className="sv-suggest"
@@ -557,7 +594,11 @@ export function Composer() {
             aria-label="Attach files"
             aria-haspopup="dialog"
             aria-expanded={attachOpen}
-            onClick={() => (attachOpen ? closeAttach(false) : setAttachOpen(true))}
+            onClick={() => {
+              setToolsFrom(null);
+              if (attachOpen) closeAttach(false);
+              else setAttachOpen(true);
+            }}
           >
             <Icon name="attach" />
           </button>
@@ -571,11 +612,23 @@ export function Composer() {
             }
             onClick={() => post({ type: 'pickModel' })}
           >
-            <Icon name="server-process" />
             <span>{model?.name ?? effective?.modelId ?? 'Select model'}</span>
             <Icon name="chevron-down" />
           </button>
-          <ChatToolMenu />
+          {chatTools ? (
+            <button
+              ref={toolsRef}
+              type="button"
+              className="sv-icon-btn sv-tools-btn"
+              title="Choose tools for this chat"
+              aria-label="Tools for this chat"
+              aria-haspopup="dialog"
+              aria-expanded={toolsFrom !== null}
+              onClick={() => (toolsFrom ? closeTools(false) : setToolsFrom('bar'))}
+            >
+              <Icon name="tools" />
+            </button>
+          ) : null}
           <span className="sv-composer__spacer" />
           <ContextMeter />
           {running ? (

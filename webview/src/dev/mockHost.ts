@@ -14,6 +14,9 @@ const theme = params.get('theme') === 'light' ? 'light' : 'dark';
 const scenario = params.get('scenario') ?? 'conversation';
 /** `?surface=panel` previews a chat in an editor tab (full width, editor background). */
 const surface = params.get('surface') === 'panel' ? 'panel' : 'sidebar';
+/** `?scenario=done&window=large` shows a finished chat of a model with a 530k window; add `&run=1` while it works. */
+const largeWindow = params.get('window') === 'large';
+const largeRun = largeWindow && params.get('run') === '1';
 /** `?scenario=settings&area=mcp` opens Settings on one area. */
 if (params.get('area')) setUiState({ settingsArea: params.get('area') ?? undefined });
 
@@ -706,7 +709,15 @@ function baseState(): AppState {
                 callId: 'g2',
               },
             }
-          : null,
+          : largeRun
+            ? {
+                sessionId: 's1',
+                iteration: 7,
+                maxIterations: 80,
+                startedAt: now - 161_000,
+                activity: { phase: 'thinking', label: 'Thinking' },
+              }
+            : null,
     approvals: awaitingEdit
       ? [
           {
@@ -787,7 +798,14 @@ function baseState(): AppState {
             source: 'server',
             breakdown: { system: 620, tools: 1_480, messages: 21_380 },
           }
-        : null,
+        : largeWindow
+          ? {
+              tokens: 128_400,
+              contextWindow: 530_000,
+              source: 'server',
+              breakdown: { system: 1_100, tools: 2_900, messages: 124_400 },
+            }
+          : null,
     compaction: null,
     commands: [
       { name: 'explain', description: 'Explain the selection, a file or a concept', source: 'builtin' },

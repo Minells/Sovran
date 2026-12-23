@@ -44,9 +44,12 @@ const HINT_LABEL = { active: 'active editor', open: 'open' } as const;
 export function AttachMenu({
   trigger,
   onClose,
+  onTools,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
   onClose: (refocus: boolean) => void;
+  /** Opens the tools of this chat. The item shows only where the composer has no room for its own button. */
+  onTools?: () => void;
 }) {
   const { app, state } = useStore();
   const [query, setQuery] = useState('');
@@ -324,6 +327,12 @@ export function AttachMenu({
           <Icon name="cloud-upload" />
           Upload from computer…
         </button>
+        {onTools ? (
+          <button type="button" className="sv-attach__upload sv-attach__tools" onClick={onTools}>
+            <Icon name="tools" />
+            Tools for this chat…
+          </button>
+        ) : null}
         <span className="sv-attach__keys" aria-hidden="true">
           <kbd>↵</kbd> attach
           {!searching && dir ? (

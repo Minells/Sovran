@@ -1192,8 +1192,17 @@ a {
   padding: 0 var(--sv-s1) var(--sv-s1);
 }
 
+/* Fixed controls keep their size; the model name takes the space that is left and stays readable. */
+.sv-composer__bar > * {
+  flex: none;
+}
+
 .sv-composer__spacer {
   flex: 1;
+}
+
+.sv-composer__bar > .sv-composer__spacer {
+  flex: 1 1 0;
 }
 
 .sv-segment {
@@ -1238,12 +1247,16 @@ a {
   color: var(--sv-fg);
 }
 
+.sv-composer__bar > .sv-model {
+  flex: 0 1 auto;
+  min-width: 72px;
+}
+
 .sv-model {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: 50%;
   height: 24px;
   padding: 0 6px;
   border: 0;
@@ -1941,6 +1954,24 @@ body.vscode-high-contrast .sv-code {
   overflow: hidden;
 }
 
+.sv-meter__ring {
+  display: none;
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+}
+
+.sv-meter__ring circle:first-child {
+  stroke: var(--sv-surface-strong);
+}
+
+.sv-meter[data-level='mid'] .sv-meter__ring circle:last-child {
+  stroke: var(--sv-warn);
+}
+
 .sv-meter__bar span {
   display: block;
   height: 100%;
@@ -2222,6 +2253,22 @@ body[data-surface='panel'] .sv-approval-bar {
   border-color: var(--sv-warn);
 }
 
+/* The context meter becomes a ring; its numbers stay in the tooltip and in the context panel. */
+@container (max-width: 460px) {
+  .sv-meter {
+    padding: 0 4px;
+  }
+
+  .sv-meter__bar,
+  .sv-meter .sv-tabular {
+    display: none;
+  }
+
+  .sv-meter__ring {
+    display: block;
+  }
+}
+
 /* At sidebar widths the model name matters more than the decorative mode icons. */
 @container (max-width: 440px) {
   .sv-composer__bar .sv-segment .codicon {
@@ -2229,19 +2276,52 @@ body[data-surface='panel'] .sv-approval-bar {
   }
 }
 
-@container (max-width: 330px) {
-  .sv-pill__label {
+/* Tools move to the attach menu, and the chevrons go. */
+@container (max-width: 345px) {
+  .sv-composer__bar > .sv-tools-btn,
+  .sv-composer__bar .sv-pill__chevron,
+  .sv-composer__bar > .sv-model > .codicon {
     display: none;
   }
 
+  .sv-composer__bar > .sv-model {
+    min-width: 60px;
+  }
+}
+
+@container (max-width: 380px) {
+  .sv-pill__label {
+    display: none;
+  }
+}
+
+@container (max-width: 330px) {
   .sv-composer__bar .sv-segment button {
     padding: 0 6px;
   }
 }
 
 @container (max-width: 270px) {
-  .sv-meter .sv-tabular {
+  .sv-composer__bar {
+    gap: 1px;
+  }
+
+  .sv-composer__bar > .sv-model {
+    min-width: 48px;
+    padding: 0 3px;
+  }
+
+  .sv-composer__bar .sv-segment button {
+    padding: 0 4px;
+  }
+
+  /* The background still marks the active mode. */
+  .sv-composer__bar .sv-segment button[aria-checked='true']::after {
     display: none;
+  }
+
+  .sv-meter {
+    padding: 0;
   }
 }
 
@@ -3760,7 +3840,24 @@ body.vscode-high-contrast-light .sv-starter-card {
   white-space: nowrap;
 }
 
-@container (max-width: 300px) {
+.sv-attach {
+  container-type: inline-size;
+}
+
+.sv-attach__tools {
+  display: none;
+}
+
+/* Where the composer drops its Tools button (same width), the menu offers it on a line of its own. */
+@container (max-width: 345px) {
+  .sv-attach__foot {
+    flex-wrap: wrap;
+  }
+
+  .sv-attach__tools {
+    display: inline-flex;
+  }
+
   .sv-attach__keys {
     display: none;
   }
@@ -4207,26 +4304,10 @@ body.vscode-high-contrast-light .sv-starter-card {
 }
 
 .sv-chat-tools {
-  position: relative;
-  flex-shrink: 0;
-}
-.sv-chat-tools summary {
-  cursor: pointer;
-  font-size: 11px;
-  padding: 4px;
-}
-.sv-chat-tools__menu {
-  position: absolute;
-  bottom: 100%;
-  right: 0;
-  width: min(300px, 80vw);
+  left: auto;
+  width: min(340px, calc(100% - 2 * var(--sv-s3)));
   max-height: 65vh;
   overflow-y: auto;
-  padding: 12px;
-  background: var(--vscode-editorWidget-background, var(--sv-bg));
-  color: var(--vscode-editorWidget-foreground, var(--sv-fg));
-  border: 1px solid var(--vscode-widget-border);
-  border-radius: 4px;
-  box-shadow: 0 4px 12px var(--vscode-widget-shadow);
-  z-index: 20;
+  padding: var(--sv-s3);
+  outline: none;
 }

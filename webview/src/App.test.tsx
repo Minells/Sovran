@@ -125,6 +125,29 @@ describe('App', () => {
     expect(box).toHaveValue('');
   });
 
+  it('opens the tools of the chat from the bar or the attach menu, and gives the focus back', async () => {
+    mount(
+      baseState({
+        toolAvailability: 'available',
+        toolGroups: [{ id: 'web', label: 'Web', selected: true, availableTools: 1, definitionTokens: 120 }],
+      }),
+    );
+    const tools = screen.getByRole('button', { name: 'Tools for this chat' });
+    await userEvent.click(tools);
+    expect(within(screen.getByRole('dialog', { name: 'Tools for this chat' })).getByText(/Web/)).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Tools for this chat' })).not.toBeInTheDocument();
+    expect(tools).toHaveFocus();
+
+    const attach = screen.getByRole('button', { name: 'Attach files' });
+    await userEvent.click(attach);
+    await clickButton(/^Tools for this chat…$/);
+    expect(screen.queryByRole('dialog', { name: 'Attach files' })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Tools for this chat' })).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(attach).toHaveFocus();
+  });
+
   it('streams assistant deltas into the transcript', () => {
     mount(
       baseState({

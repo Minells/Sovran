@@ -16,7 +16,7 @@ i prototipi in `.artifacts/`, cartella esclusa da Git: ora anche ESLint la ignor
 | Voce | Stato | Prima | Dopo | Scostamenti e cose non verificate |
 |---|---|---|---|---|
 | Preparazione | fatta | `test:extension` scarica VS Code | usa quello installato, 11 prove superate | |
-| 1.1 Barra del composer | da fare | | | |
+| 1.1 Barra del composer | fatta | Invia fuori dal riquadro sotto i 400 px; nome del modello 0 px fino a 420 | Invia sempre dentro, nessuna sovrapposizione; nome del modello in px a 240, 260, 280, 300, 340, 380, 420, 480, 560: 42, 61, 81, 50, 90, 59, 99, 102, 102. Uguale con tema chiaro e scuro, chat ferma e in corso | Misurato in Chrome con `?scenario=done&window=large&width=N` e `&run=1`. Con *Auto-edit* e *Auto* l'etichetta delle approvazioni sparisce sotto i 380 px di contenitore (prima 330), altrimenti Invia usciva; il minimo è 42 px. Sotto i 270 px sparisce il punto sul modo attivo. I tool della chat si aprono in un pannello sopra il composer, da entrambi i pulsanti |
 | 1.2 Attese lunghe | da fare | | | |
 | 1.3 Riga di stato | da fare | | | |
 | 1.4 Costo di una risposta | da fare | | | |
