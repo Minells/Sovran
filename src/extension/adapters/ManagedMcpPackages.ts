@@ -13,6 +13,7 @@ import {
   integrationArguments,
   integrationEndpoint,
   integrationConnection,
+  integrationRequestHeaders,
   localCdpPort,
   playwrightBrowser,
   PLAYWRIGHT_BROWSER_NAMES,
@@ -58,6 +59,9 @@ export class ManagedMcpPackages {
           status: item.package ? 'missing' : 'remote',
         },
     );
+  }
+  isReady(id: IntegrationId): boolean {
+    return this.state.get(id)?.status === 'ready';
   }
   async inspect(): Promise<void> {
     for (const item of INTEGRATIONS.filter((i) => i.package)) {
@@ -307,7 +311,7 @@ export class ManagedMcpPackages {
     const item = integration(managed.id);
     if (item.remote) {
       const expected = integrationConnection(managed);
-      const headers = item.remote.headers?.(managed.profile) ?? {};
+      const headers = integrationRequestHeaders(managed, server.headers);
       if (
         server.command ||
         server.url !== integrationEndpoint(managed) ||
@@ -315,14 +319,14 @@ export class ManagedMcpPackages {
         server.args?.length ||
         Object.keys(server.env ?? {}).length ||
         server.cwd ||
-        Object.keys(server.headers ?? {}).length !== Object.keys(headers).length ||
-        Object.entries(headers).some(([key, value]) => server.headers?.[key] !== value)
+        !headers
       ) {
         throw new Error(
           `The managed ${item.name} endpoint, authentication or filters changed. Add the catalog entry again, or explicitly edit it as a custom server.`,
         );
       }
-      return server;
+      const saved = Object.keys(server.headers ?? {}).length;
+      return Object.keys(headers).length === saved ? server : { ...server, headers };
     }
     if (managed.profile === 'extension' && this.options.remote)
       throw new Error(

@@ -376,6 +376,14 @@ describe('managed package installation lifecycle', () => {
       managed,
     });
     expect(await f.manager.launch(config)).toBe(config);
+    // A connection saved before Sovran asked for a read-only session keeps working, and asks for one.
+    const { 'X-Gitlab-Mcp-Server-Read-Only': readOnly, ...before } = config.headers!;
+    expect(readOnly).toBe('true');
+    expect((await f.manager.launch({ ...config, headers: before })).headers).toEqual(config.headers);
+    expect(integration('gitlab').remote!.headers!('collaboration')).not.toHaveProperty('X-Gitlab-Mcp-Server-Read-Only');
+    await expect(
+      f.manager.launch({ ...config, headers: { ...config.headers, 'X-Gitlab-Mcp-Server-Read-Only': 'false' } }),
+    ).rejects.toThrow(/filters/);
     await expect(
       f.manager.launch({ ...config, url: 'https://elsewhere.example.test/api/v4/mcp' }),
     ).rejects.toThrow(/endpoint/);

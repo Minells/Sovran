@@ -2974,6 +2974,27 @@ describe('MCP servers', () => {
     expect(sent).toContainEqual({ type: 'addMcpIntegration', integration: 'grafana', profile: 'readonly' });
   });
 
+  it('offers an update for a connection saved with another version, instead of connecting or trying again', async () => {
+    await open([
+      {
+        ...github,
+        id: 'browser',
+        name: 'Browser',
+        status: 'error',
+        error: 'Sovran now uses another version.',
+        auth: { type: 'none' },
+        transport: 'stdio',
+        managed: { id: 'playwright', profile: 'isolated', version: '0.0.1' },
+        tools: [],
+      },
+    ]);
+    const card = screen.getByRole('region', { name: 'Browser' });
+    expect(within(card).getByText(/this connection has 0\.0\.1/)).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: /Try again|Install dependencies/ })).not.toBeInTheDocument();
+    await userEvent.click(within(card).getByRole('button', { name: 'Update' }));
+    expect(sent).toContainEqual({ type: 'updateMcpIntegration', id: 'browser' });
+  });
+
   it('connects external OpenSearch without a proxy token and offers an optional token action', async () => {
     const search: McpServerView = {
       ...github,

@@ -575,9 +575,12 @@ saves it disconnected. For browser integrations, **Install dependencies** downlo
 disabled after confirmation. **Connect** starts the server or opens its remote connection. Sovran shows **Connected**
 after MCP initialization and tool discovery complete.
 
+When a new Sovran uses another version of a browser integration, its card shows **Update**. It downloads the new version
+after a confirmation and keeps the profile, the browser settings and the tool permissions.
+
 - **Playwright MCP** uses a separate system Chrome session by default. It offers navigation, snapshots and interactions.
-  Call `browser_snapshot` for inline content after an action; action responses may link a snapshot file that Sovran
-  does not open. Existing-profile mode is an advanced local choice: name the Chrome profile, install the companion
+  After an action the model sees what changed on the page, or an outline of a large one, and looks for elements with
+  `browser_find`. Existing-profile mode is an advanced local choice: name the Chrome profile, install the companion
   extension there and confirm the tab. It may expose signed-in accounts and is unavailable on Remote hosts.
 - **Chrome DevTools MCP** uses Chrome for console, network and performance inspection. The managed
   profile disables usage statistics, CrUX, update checks, JavaScript evaluation and file navigation.
@@ -595,7 +598,7 @@ after MCP initialization and tool discovery complete.
   keyed plan covers public libraries and has a monthly quota. Keep credentials and private code out of lookup queries.
   [Context7 plans](https://context7.com/plans)
 - **Grafana MCP** connects to an operator-managed **Streamable HTTP endpoint**, compatible with
-  **mcp-grafana 2.3.0**. Enter the full MCP endpoint (for example `https://grafana-mcp.example.com/mcp`),
+  **mcp-grafana 2.3.0** or later. Enter the full MCP endpoint (for example `https://grafana-mcp.example.com/mcp`),
   not the Grafana website/API URL. Set the **MCP caller bearer token**, then Connect. No local executable,
   Node.js or npm is required. The operator configures `GRAFANA_URL`, a scoped Grafana service account token,
   caller authentication (`MCP_GRAFANA_SERVER_TOKEN`), TLS and telemetry on the remote server. For example,

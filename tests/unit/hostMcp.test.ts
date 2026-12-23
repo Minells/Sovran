@@ -5,6 +5,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState, HostMessage } from '../../src/shared/protocol';
+import { integration } from '../../src/core/mcp/catalog';
 import { MemoryWorkspace } from '../fixtures/fakes';
 import { MemoryTransports, notesServer, until } from '../fixtures/mcp';
 import { MockOpenAIServer, sse } from '../fixtures/mockOpenAIServer';
@@ -70,8 +71,11 @@ vi.mock('vscode', async () => {
       onDidChangeTextEditorSelection: event(),
       showInformationMessage: async () => undefined,
       showWarningMessage: async () => h.warningAnswer,
+      withProgress: async (_options: unknown, task: (p: unknown, c: unknown) => Promise<unknown>) =>
+        task({}, { onCancellationRequested: () => ({ dispose() {} }) }),
       showInputBox: async () => (h.inputAnswers.length ? h.inputAnswers.shift() : h.inputAnswer),
     },
+    ProgressLocation: { Notification: 15 },
     commands: { executeCommand: async () => undefined },
   };
 });
@@ -448,6 +452,30 @@ describe('integration catalog host lifecycle', () => {
       enabled: false,
     });
     expect(mcpView().servers.find((s) => s.id === added.id)?.managed).toBeUndefined();
+  });
+  it('updates every saved connection of an integration and keeps its settings, only once it is installed', async () => {
+    const managed = { id: 'playwright', profile: 'isolated', version: '0.0.1', browserConnection: 'cdp', cdpEndpoint: 'http://127.0.0.1:9222' };
+    const old = { id: 'browser', name: 'Browser', enabled: false, command: 'node', managed, allowedTools: ['browser_click'], disabledTools: ['browser_tabs'] };
+    h.config['sovran.mcp.servers'] = [...servers(), old, { ...old, id: 'second' }];
+    for (const listener of h.configListeners) await listener({ affectsConfiguration: () => true });
+    const install = vi.fn(async (_id: string) => {
+      throw new Error('offline');
+    });
+    Object.assign(mcp, { packages: { isReady: () => false, install, states: () => [], dispose() {} } });
+    const saved = () => servers().filter((entry) => entry.managed);
+
+    await mcp.updateIntegration('browser');
+    expect(install).not.toHaveBeenCalled();
+    h.warningAnswer = 'Update';
+    await expect(mcp.updateIntegration('browser')).rejects.toThrow('offline');
+    expect(saved().map((entry) => entry.managed)).toEqual([managed, managed]);
+    install.mockResolvedValueOnce(undefined as never);
+    await mcp.updateIntegration('browser');
+    const updated = { managed: { ...managed, version: integration('playwright').version }, allowedTools: ['browser_click'], disabledTools: ['browser_tabs'], enabled: false };
+    expect(saved()).toMatchObject([{ id: 'browser', ...updated }, { id: 'second', ...updated }]);
+    // Nothing left to update: no question, no installation.
+    await mcp.updateIntegration('browser');
+    expect(install).toHaveBeenCalledTimes(2);
   });
   it('blocks installation in Restricted Mode before requesting install approval', async () => {
     h.trusted = false;

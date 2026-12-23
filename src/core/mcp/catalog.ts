@@ -1,5 +1,4 @@
 /** Reviewed optional integrations. This metadata never starts or installs a server. */
-import { browserToolDescription } from './browserTools';
 import type { McpAuth } from './rules';
 import { integrationWriteTools, integrationWriteProblem, reviewedWriteDescription } from './writes';
 
@@ -77,6 +76,7 @@ export interface IntegrationDefinition {
   defaultProfile: IntegrationProfile;
   profiles: readonly IntegrationProfile[];
 }
+const GITLAB_READ_ONLY = 'X-Gitlab-Mcp-Server-Read-Only';
 export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   {
     id: 'gitlab',
@@ -91,7 +91,10 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
       url: 'https://gitlab.com/api/v4/mcp',
       configurableInstance: true,
       token: 'required',
-      headers: (profile) => ({ 'X-Gitlab-Enabled-Mcp-Server-Tools': gitlabTools(profile).join(',') }),
+      headers: (profile) => ({
+        'X-Gitlab-Enabled-Mcp-Server-Tools': gitlabTools(profile).join(','),
+        ...(profile === 'readonly' ? { [GITLAB_READ_ONLY]: 'true' } : {}),
+      }),
     },
     defaultProfile: 'readonly',
     profiles: ['readonly', 'collaboration'],
@@ -163,7 +166,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
     version: 'remote-v1',
     documentation: 'https://github.com/grafana/mcp-grafana/tree/v2.3.0',
     requirements:
-      'An operator-managed Streamable HTTP MCP endpoint, compatible with mcp-grafana 2.3.0. Configure Grafana URL and service account permissions on that server. No local installation.',
+      'An operator-managed Streamable HTTP MCP endpoint, compatible with mcp-grafana 2.3.0 or later. Configure Grafana URL and service account permissions on that server. No local installation.',
     remote: { url: '', configurableEndpoint: true, token: 'required' },
     security:
       'Use an MCP caller bearer token, not the Grafana service account token. The operator controls Grafana credentials, TLS and telemetry. Writes require approval; forced dashboard overwrite is blocked.',
@@ -229,6 +232,30 @@ export function integrationMigrationProblem(managed: ManagedIntegration | undefi
     (managed.version !== 'remote-v1' || managed.executable !== undefined || managed.instanceUrl !== undefined)
   )
     return `${integration(managed.id).name} now requires a remote MCP endpoint. This saved local connection is disabled. Configure a replacement from the catalog with an MCP gateway token; existing service tokens are not transferred.`;
+}
+
+/** The version saved with a connection when the catalog has moved to another one, and its settings still apply. */
+export function outdatedIntegration(managed: ManagedIntegration | undefined): string | undefined {
+  if (!managed || managed.id === 'sentry') return;
+  const item = integration(managed.id);
+  return item.package && managed.version !== item.version && item.profiles.includes(managed.profile)
+    ? managed.version
+    : undefined;
+}
+
+/**
+ * The headers of a hosted integration, when the saved ones are those Sovran asked for: today, or before it also asked
+ * GitLab for a read-only session. Anything else was changed by hand and is refused.
+ */
+export function integrationRequestHeaders(
+  managed: ManagedIntegration,
+  saved: Record<string, string> = {},
+): Record<string, string> | undefined {
+  const headers = integration(managed.id).remote?.headers?.(managed.profile) ?? {};
+  const same = Object.entries(headers).every(
+    ([key, value]) => saved[key] === value || (key === GITLAB_READ_ONLY && saved[key] === undefined),
+  );
+  return same && Object.keys(saved).every((key) => key in headers) ? headers : undefined;
 }
 
 export function supportedNode(id: IntegrationId, version: string): boolean {
@@ -315,6 +342,10 @@ export function integrationArguments(managed: ManagedIntegration): string[] {
   const problem = integrationMigrationProblem(managed);
   if (problem) throw new Error(problem);
   const item = integration(managed.id);
+  if (outdatedIntegration(managed))
+    throw new Error(
+      `Sovran now uses ${item.name} ${item.version}, and this connection was saved with ${managed.version}. Select Update on its card in Settings → Tools.`,
+    );
   if (item.version !== managed.version || !item.profiles.includes(managed.profile))
     throw new Error(
       'This integration version or profile is unavailable. Add the current catalog entry instead.',
@@ -691,7 +722,6 @@ export function reviewedToolDescription(
 ): string | undefined {
   const writeDescription = reviewedWriteDescription(managed, tool);
   if (writeDescription) return writeDescription;
-  if (isManagedBrowser(managed)) return browserToolDescription(tool);
   return managed?.id === 'context7' && Object.hasOwn(CONTEXT7_TOOLS, tool) ? CONTEXT7_TOOLS[tool] : undefined;
 }
 export const isManagedBrowser = (managed: ManagedIntegration | undefined) =>

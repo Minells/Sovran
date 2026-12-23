@@ -32,7 +32,7 @@ import { ToolError, type AnyTool, type ToolResult } from '../tools/types';
 import { connectionKey, toolPolicy, transportOf, type McpServerConfig, type McpToolPolicy } from './config';
 import { commandNotFound, McpConfigError } from './launch';
 import { mcpToolName } from './naming';
-import { browserToolParameters } from './browserTools';
+import { browserToolDescription, browserToolParameters } from './browserTools';
 import {
   FIND_RESULTS,
   PageView,
@@ -172,7 +172,9 @@ function parametersOf(tool: Tool, server: McpServerConfig): Record<string, unkno
 }
 
 function descriptionOf(tool: Tool, server: McpServerConfig): string {
-  const reviewed = reviewedToolDescription(server.managed, tool.name);
+  const reviewed =
+    reviewedToolDescription(server.managed, tool.name) ??
+    (isManagedBrowser(server.managed) ? browserToolDescription(tool.name) : undefined);
   if (reviewed) return `${reviewed} (MCP server "${server.name}")`;
   const text = (tool.description ?? '').trim();
   const cut = text.length > MAX_DESCRIPTION ? `${text.slice(0, MAX_DESCRIPTION - 1).trimEnd()}…` : text;

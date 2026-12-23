@@ -17,6 +17,7 @@ import {
   integrationProfileRequiresApproval,
   integrationToolRequiresApproval,
   normalizeGitLabInstance,
+  outdatedIntegration,
   normalizeCdpEndpoint,
   normalizeIntegrationUrl,
   integrationMigrationProblem,
@@ -24,6 +25,7 @@ import {
   PLAYWRIGHT_BROWSER_NAMES,
   supportsBrowserConnection,
   type BrowserConnection,
+  type IntegrationDefinition,
   type ManagedIntegration,
   type IntegrationId,
   type IntegrationProfile,
@@ -684,12 +686,51 @@ export class McpHost implements vscode.Disposable {
       `Install ${item.name} dependencies?`,
       {
         modal: true,
-        detail: `Downloads ${item.package}@${item.version} and its locked dependencies from npm to extension storage on ${this.deps.managed?.host}. npm install scripts are disabled. No browser is downloaded and nothing connects.\n\n${integrationLegalSummary(id)}\n\nLicense/NOTICE files are preserved. A package inventory and legal notices are saved with the installation.`,
+        detail: `Downloads ${this.installDetail(item)}\n\nNothing connects. License/NOTICE files are preserved. A package inventory and legal notices are saved with the installation.`,
       },
       'Install',
     );
     if (choice !== 'Install') return;
     await this.withInstallProgress(`Installing ${item.name}`, (signal) => this.packages!.install(id, signal));
+  }
+
+  /**
+   * Moves the saved connections of an integration to the version Sovran now uses, keeping their profile, browser
+   * settings and tool permissions. Nothing changes if the installation fails.
+   */
+  async updateIntegration(id: string): Promise<void> {
+    this.requireTrust();
+    const packages = this.packages;
+    if (!packages) throw new Error('Managed installations are unavailable in this host.');
+    const selected = this.servers.find((server) => server.id === id);
+    const from = outdatedIntegration(selected?.managed);
+    if (!selected?.managed || !from) return;
+    const item = integration(selected.managed.id);
+    const outdated = (server: McpServerConfig) =>
+      server.managed?.id === item.id && !!outdatedIntegration(server.managed);
+    const reconnects = this.servers.some((server) => outdated(server) && server.enabled);
+    const choice = await vscode.window.showWarningMessage(
+      `Update ${item.name} from ${from} to ${item.version}?`,
+      {
+        modal: true,
+        detail: `${packages.isReady(item.id) ? 'Its dependencies are already installed.' : `Downloads ${this.installDetail(item)}`}\n\nThe profile, the browser settings and the tool permissions stay as they are.${reconnects ? ' The server then connects again.' : ''}`,
+      },
+      'Update',
+    );
+    if (choice !== 'Update') return;
+    if (!packages.isReady(item.id))
+      await this.withInstallProgress(`Updating ${item.name}`, (signal) => packages.install(item.id, signal));
+    await this.mutate((servers) => ({
+      servers: servers.map((server) =>
+        outdated(server) ? { ...server, managed: { ...server.managed!, version: item.version } } : server,
+      ),
+      result: true,
+    }));
+    this.deps.notify('info', `${item.name} is updated to ${item.version}.`);
+  }
+
+  private installDetail(item: IntegrationDefinition): string {
+    return `${item.package}@${item.version} and its locked dependencies from npm to extension storage on ${this.deps.managed?.host}. npm install scripts are disabled. No browser is downloaded.\n\n${integrationLegalSummary(item.id)}`;
   }
 
   async installPlaywrightBrowser(id: string): Promise<void> {
