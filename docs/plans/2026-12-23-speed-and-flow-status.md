@@ -39,7 +39,7 @@ i prototipi in `.artifacts/`, cartella esclusa da Git: ora anche ESLint la ignor
 | 5.4 Permessi in un clic | fatta | Una scelta per ogni tool | **Allow all read-only tools**: un clic consente le letture del *nostro* elenco | Le annotazioni del server non contano, e un tool su Off resta Off (prova con un server che dichiara tutto in sola lettura). Vale solo per le integrazioni gestite. Visto a 260 e 360 px |
 | 5.5 Kubernetes | da fare | | | |
 | 6.1 Codifiche | fatta | Lettere accentate perse in un file Windows-1252 | `read_file` e gli allegati lo leggono come Windows-1252; il modello sa che non può modificarlo | La modifica resta rifiutata come prima (prove in `hardening.test.ts`). Il ripiego sta nella lettura e non in `detect.ts`: gli altri usi del testo non cambiano |
-| 6.2 Notebook | da fare | | | |
+| 6.2 Notebook | fatta | Un grafico in base64 costava circa 17.000 token | Celle con codice, testo e output testuali; ogni immagine diventa una riga | Un notebook di prova con un grafico da 60.000 caratteri si legge in 20 righe. Un notebook esistente non si modifica più: il modello vedrebbe celle e dovrebbe modificare JSON |
 | 6.3 AGENTS.md | da fare | | | |
 | 6.4 Documentazione | da fare | | | |
 | 6.5 Pacchetto | da fare | | | |

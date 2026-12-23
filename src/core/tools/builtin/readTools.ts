@@ -2,6 +2,7 @@ import { z } from 'zod';
 import * as path from 'node:path';
 import { policyPaths, resolveAndVerify, resolveWorkspacePath } from '../../security/paths';
 import { decodeText, describeDocumentError, sniffFile } from '../../documents/detect';
+import { isNotebook, notebookText } from '../../documents/notebook';
 import { legacyText } from '../../documents/text';
 import { DOCUMENT_LIMITS, DocumentError, FORMAT_LABELS } from '../../documents/types';
 import { dimensions, IMAGE_LABELS, imageInfo } from '../../images/images';
@@ -46,10 +47,14 @@ interface ReadText {
 async function readText(absolute: string, relative: string, size: number, ctx: ToolContext): Promise<ReadText> {
   const readBytes = ctx.workspace.readBytes?.bind(ctx.workspace);
   const documents = ctx.documents;
-  if (size > MAX_READ_BYTES && !DOCUMENT_NAME.test(absolute)) {
+  const notebook = isNotebook(absolute);
+  if (size > MAX_READ_BYTES && !DOCUMENT_NAME.test(absolute) && !notebook) {
     throw new ToolError(`${relative} is too large (${Math.round(size / 1024)} KB) to read.`);
   }
-  const text = size <= MAX_READ_BYTES ? await ctx.workspace.readFile(absolute) : undefined;
+  const text = size <= MAX_READ_BYTES || notebook ? await ctx.workspace.readFile(absolute) : undefined;
+  const cells = notebook && text !== undefined ? notebookText(text) : undefined;
+  if (cells)
+    return { text: cells.text, note: `Jupyter notebook, ${cells.cells} cells, as text without images, cannot be edited; ` };
   // A PDF or ZIP with no NUL in its first bytes would otherwise read as (useless) text.
   const suspicious = text === undefined || isProbablyBinary(text) || text.startsWith('%PDF-') || text.startsWith('PK\u0003\u0004');
   if (!suspicious) {

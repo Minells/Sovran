@@ -12,6 +12,7 @@ import {
   type TextEncodingName,
 } from '../core/documents/detect';
 import { DocumentReader } from '../core/documents/reader';
+import { isNotebook, notebookText } from '../core/documents/notebook';
 import { legacyText } from '../core/documents/text';
 import { DOCUMENT_LIMITS, DocumentError, type DocumentResult } from '../core/documents/types';
 import { imageId } from '../core/images/imageId';
@@ -257,6 +258,7 @@ export class AttachmentService {
             ? await this.deps.workspace.readFile(a.absolute)
             : decodeText(await fs.readFile(a.absolute), encoding);
         text = (await legacyText(text, a.absolute, this.deps.workspace)) ?? text;
+        if (isNotebook(a.path)) text = notebookText(text)?.text ?? text;
         out.push({
           kind: 'file',
           path: a.path,

@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { isNotebook } from '../../documents/notebook';
 import { z } from 'zod';
 import { isInside, policyPaths, resolveAndVerify, type ResolvedPath } from '../../security/paths';
 import { applySearchReplace, contentHash, isProbablyBinary, isValidUtf8, makeDiff, type SearchReplace } from '../edits';
@@ -16,6 +17,9 @@ async function readExisting(ctx: ToolContext, resolved: ResolvedPath): Promise<{
   const stat = await ctx.workspace.stat(resolved.absolute);
   if (!stat) return { exists: false, text: '' };
   if (stat.type === 'directory') throw new ToolError(`${resolved.relative} is a directory.`);
+  // read_file shows its cells, not the JSON an edit would have to match and keep valid.
+  if (isNotebook(resolved.absolute))
+    throw new ToolError(`${resolved.relative} is a Jupyter notebook: Sovran reads notebooks but does not edit them. Tell the user what to change in which cell.`);
   const text = await ctx.workspace.readFile(resolved.absolute);
   if (isProbablyBinary(text)) throw new ToolError(`${resolved.relative} is a binary file and cannot be edited.`);
   // Text in another encoding (Windows-1252, Shift JIS…) reads as UTF-8 with U+FFFD in place of what could not be
