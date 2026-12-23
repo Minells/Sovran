@@ -27,6 +27,21 @@ export function matchesAllowList(command: string, allowList: readonly string[]):
 const COMMAND_POSITION = String.raw`(?:^|[;&|({\x60\n\r]|\$\(|\b(?:then|do|else)\s)\s*(?:!\s+)?(?:\w+=\S*\s+)*(?:(?:xargs|nohup|time|exec|command|env(?:\s+\w+=\S*)*|timeout\s+\S+)\s+)*`;
 const asCommand = (words: string) => new RegExp(`${COMMAND_POSITION}(?:${words})(?=\\s|$|[;&|)])`);
 
+/** One simple command of a longer one: what decides whether it needs the user's approval (see `commandParts.ts`). */
+export interface CommandPartCheck {
+  text: string;
+  program: string;
+  /** It changes nothing and reads only what `read_file` would open without asking. */
+  reads: boolean;
+  /** Plain words with nothing piped into them, so the user's allowed commands apply to it. */
+  allowable: boolean;
+}
+
+/** The parts that need the user's approval: neither reads nor allowed commands. */
+export function askingParts(parts: readonly CommandPartCheck[], allowed: readonly string[]): CommandPartCheck[] {
+  return parts.filter((p) => !p.reads && !(p.allowable && matchesAllowList(p.text, allowed)));
+}
+
 /**
  * High-risk command patterns. A match always requires approval, even in Auto mode and even when the command is in
  * the allow-list. These are heuristics that catch the common dangerous shapes; they are not a sandbox.
@@ -148,10 +163,12 @@ export function commandGuardrails(command: string, alwaysAsk: readonly AlwaysAsk
   return reasons;
 }
 
+export const SHELL_OPERATORS_HINT = 'Uses shell operators (chaining, pipes, redirection or substitution).';
+
 /** Human-readable warnings shown on the approval card: the guardrails plus advisory notes. */
 export function commandRiskHints(command: string): string[] {
   const hints = commandGuardrails(command);
-  if (hasShellMetacharacters(command)) hints.push('Uses shell operators (chaining, pipes, redirection or substitution).');
+  if (hasShellMetacharacters(command)) hints.push(SHELL_OPERATORS_HINT);
   return hints;
 }
 

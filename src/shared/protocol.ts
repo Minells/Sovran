@@ -126,7 +126,15 @@ export type ApprovalDetailView =
   | { kind: 'web'; url: string }
   | { kind: 'edit'; path: string; isNew: boolean; diff: string; added: number; removed: number }
   /** `allowPrefix` is the suggested "always allow" entry, or null when this command can never be allow-listed. */
-  | { kind: 'command'; command: string; cwd: string; warnings: string[]; allowPrefix: string | null }
+  | {
+      kind: 'command';
+      command: string;
+      cwd: string;
+      warnings: string[];
+      allowPrefix: string | null;
+      /** The only part of a longer command that asks: what an "always allow" entry must cover. */
+      asksFor?: string;
+    }
   | { kind: 'read'; path: string; reason: string }
   | {
       kind: 'mcp';
@@ -257,6 +265,8 @@ export interface SettingsView {
   /** Approval mode a new window starts in (`sovran.approvals.mode`). */
   defaultApprovalMode: ApprovalMode;
   allowedCommands: string[];
+  /** Commands that only read run without asking (`sovran.approvals.allowReadOnlyCommands`). */
+  allowReadOnlyCommands: boolean;
   /** Commands that always ask, like the built-in guardrails (`sovran.approvals.alwaysAskCommands`). */
   alwaysAskCommands: AlwaysAskCommandView[];
   disabledTools: string[];
@@ -529,6 +539,7 @@ export const settingUpdateSchema = z.discriminatedUnion('key', [
     value: z.array(nativeToolName).max(200),
   }),
   z.object({ key: z.literal('approvals.mode'), value: approvalModeSchema }),
+  z.object({ key: z.literal('approvals.allowReadOnlyCommands'), value: z.boolean() }),
   z.object({ key: z.literal('approvals.allowedCommands'), value: z.array(allowEntry).max(200) }),
   z.object({ key: z.literal('approvals.alwaysAskCommands'), value: z.array(alwaysAskEntry).max(100) }),
   z.object({

@@ -21,9 +21,9 @@ import {
   targetedContextLimits,
 } from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
-import { commandPathRisks } from '../permissions/commands';
+import { askingParts, commandGuardrails, commandPathRisks } from '../permissions/commands';
 import { decide, type AgentMode, type PolicySettings, type SessionGrants } from '../permissions/policy';
-import type { ApprovalPort, Logger, ProcessPort, WorkspacePort } from '../ports';
+import type { ApprovalDetail, ApprovalPort, Logger, ProcessPort, WorkspacePort } from '../ports';
 import {
   capabilityKey,
   resolveToolMode,
@@ -66,7 +66,7 @@ import {
 } from '../tools/loading';
 import type { ToolRegistry } from '../tools/registry';
 import { routeToolUnits, type RoutingHints } from '../tools/routing';
-import { ToolError, type AnyTool, type ToolContext, type ToolSettings } from '../tools/types';
+import { ToolError, type AnyTool, type PreparedAction, type ToolContext, type ToolSettings } from '../tools/types';
 import type { AgentEvent, RunOutcome, ToolLoadReason } from './events';
 import { parseJsonLenient, parseToolCallBlock, renderToolInstructions } from './promptedTools';
 import { buildSystemPrompt } from './systemPrompt';
@@ -1297,6 +1297,7 @@ export class AgentRunner {
     const preparedUnavailable = unavailable();
     if (preparedUnavailable) return refuse('denied', preparedUnavailable, { summary: label });
 
+    const checkedWith = ctx.settings.protectedPaths;
     const evaluate = (policy = o.policy?.() ?? o.settings.policy) => {
       const mcp = tool.mcpPolicy?.() ?? prepared.mcp;
       const commandRisks =
@@ -1313,6 +1314,8 @@ export class AgentRunner {
         workspaceTrusted: this.deps.workspace.isTrusted(),
         paths: prepared.paths,
         command: prepared.command,
+        // They were read with the protected paths of that moment.
+        commandParts: samePaths(policy.protectedPaths, checkedWith) ? prepared.commandParts : undefined,
         risks: [...(prepared.risks ?? []), ...commandRisks],
         mcp,
         network: prepared.network,
@@ -1332,7 +1335,7 @@ export class AgentRunner {
     if (decision.action === 'ask') {
       if (deferApproval) return undefined;
       o.emit({ type: 'tool_phase', callId: call.id, toolName: tool.name, label, phase: 'awaiting_approval' });
-      const detail = prepared.approval ?? {
+      const detail = (prepared.approval?.kind === 'command' ? withAskingPart(prepared.approval, prepared, o.policy?.() ?? o.settings.policy) : prepared.approval) ?? {
         kind: 'read' as const,
         path: prepared.paths[0] ?? label,
         reason: decision.reason,
@@ -1519,6 +1522,22 @@ export function canonicalArguments(raw: string): string {
           )
         : v;
   return JSON.stringify(sort(parsed.value));
+}
+
+const samePaths = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((p, i) => p === b[i]);
+
+/** Names the only part of a longer command that asks, so that the user can allow just that. */
+function withAskingPart(
+  detail: Extract<ApprovalDetail, { kind: 'command' }>,
+  prepared: PreparedAction,
+  policy: PolicySettings,
+): ApprovalDetail {
+  const parts = prepared.commandParts;
+  if (!policy.allowReadOnlyCommands || !parts || parts.length < 2 || prepared.risks?.length) return detail;
+  if (commandGuardrails(detail.command, policy.alwaysAskCommands).length) return detail;
+  const asking = askingParts(parts, policy.allowedCommands);
+  const texts = new Set(asking.map((p) => p.text));
+  return texts.size === 1 && asking.every((p) => p.allowable) ? { ...detail, asksFor: asking[0]!.text } : detail;
 }
 
 function describeToolFailure(e: unknown): string {

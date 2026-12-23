@@ -144,8 +144,16 @@ mode. See [MCP servers](#mcp-servers).
 | | Ask (default) | Auto-edit | Auto |
 |---|---|---|---|
 | File changes | Diff review for each | Applied without asking | Applied without asking |
-| Commands | Approve each (allowed commands run directly) | Approve each | Run without asking |
+| Commands that only read (`git status`, `ls src \| head`) | Run without asking | Run without asking | Run without asking |
+| Other commands | Approve each (allowed commands run directly) | Approve each | Run without asking |
 | Protected files, risky commands | Ask | Ask | **Still ask** |
+
+**Commands that only read.** `git status`, `ls`, `grep`, `sed -n` or `find`, also joined with `|`, `&&` and `;`, run
+without asking when Sovran understands the whole command and every file it opens is one the agent may read anyway.
+Protected files, paths outside the workspace, redirections to a file, variables and anything Sovran does not recognize
+still ask, and so does everything on Windows. In a longer command, **Always allow…** offers only the part that asks: for
+`npm test 2>&1 | tail -20` that is `npm test`. Turn it off in **Settings → Approvals → Approval defaults and
+exceptions**, where the programs are listed.
 
 Auto works like Claude Code's auto-accept, with guardrails enforced in code: commands that delete recursively, push or
 force-push, publish, use `sudo`, run downloaded or hidden scripts, reach the network, read credentials or touch paths
@@ -172,7 +180,7 @@ The current mode is always visible in the composer and the status bar.
 
 - **Rejected tool definitions:** when a server rejects native tool calling, Sovran switches that model to a prompted tool protocol automatically and remembers it.
 - **Unusual response formats:** it handles servers that ignore streaming and models that emit `<tool_call>` or `<think>` tags as text.
-- **Reasoning output:** reasoning streams (`reasoning_content`) are shown separately and never sent back to the model.
+- **Reasoning output:** reasoning streams (`reasoning_content`) are shown separately, and sent back only to the model that wrote them when its `reasoning` option says so.
 
 Errors tell you what went wrong and how to fix it.
 
@@ -784,7 +792,8 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.tools.disabled` / `sovran.tools.forceAsk` | `[]` | Native tool names to disable or always approve; user scope only |
 | `sovran.mcp.servers` | `[]` | MCP servers whose tools the agent can use in Act mode (see [MCP servers](#mcp-servers)). User scope only |
 | `sovran.approvals.mode` | `ask` | Approval mode a new window starts in: `ask`, `edits` (Auto-edit) or `auto`. User scope only |
-| `sovran.approvals.allowedCommands` | `[]` | Commands that run without asking, for example `npm test`. Never applies to commands that contain shell operators or trip a guardrail |
+| `sovran.approvals.allowedCommands` | `[]` | Commands that run without asking, for example `npm test`, also inside a longer command whose other parts only read (`npm test 2>&1 \| tail -20`). Never applies to other shell operators or to commands that trip a guardrail |
+| `sovran.approvals.allowReadOnlyCommands` | `true` | Commands that only read run without asking. User settings only. Also in **Settings → Approvals** |
 | `sovran.approvals.alwaysAskCommands` | `[]` | Your own guardrails: commands that always ask, also in Auto mode and when allowed, for example `[{ "command": "aws s3 rm", "reason": "Deletes cloud storage." }]`. The words match as a command (also after `&&`, `\|` or `xargs`), not as an argument, ignoring case; they are not a regular expression. At most 100 entries. User settings only. Also editable in **Settings → Approvals → Approval defaults and exceptions** |
 | `sovran.security.protectedPaths` | `.env`, keys, `.git/` and others | Always ask before reading, changing or naming these in a command, in every mode. Their contents are excluded from search |
 | `sovran.terminal.timeoutSeconds` | `120` | Command timeout |

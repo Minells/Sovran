@@ -135,7 +135,7 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
         ? 'Enter the start of the command to allow.'
         : hasShellMetacharacters(allowEntry)
           ? 'Shell operators cannot be allowed.'
-          : !coversCommand(allowEntry, d.command)
+          : !coversCommand(allowEntry, d.asksFor ?? d.command)
             ? 'The entry must be the start of this command.'
             : '';
 
@@ -402,7 +402,7 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
             }}
           />
           <span className={allowError ? 'sv-field__error' : 'sv-field__help'}>
-            {allowError || 'Saved to your allowed commands. Risky commands and shell operators still ask.'}
+            {allowError || 'Saved to your allowed commands. It also applies inside longer commands whose other parts only read. Risky commands still ask.'}
           </span>
           <div className="sv-approval-bar__form-actions">
             <Button variant="ghost" onClick={() => setStep('decide')}>

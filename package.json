@@ -544,7 +544,14 @@
               "type": "string"
             },
             "default": [],
-            "markdownDescription": "Commands that run without approval when the requested command equals an entry or starts with it followed by a space (e.g. `npm test`). Commands containing shell operators (`; & | $ > <` \u2026) and risky commands (delete, push, publish, `sudo`, network, paths outside the workspace) always ask. Add entries from an approval card with **Always allow**.",
+            "markdownDescription": "Commands that run without approval when the requested command equals an entry or starts with it followed by a space (e.g. `npm test`). They also apply inside a longer command whose other parts only read (see `#sovran.approvals.allowReadOnlyCommands#`). Other shell operators and risky commands (delete, push, publish, `sudo`, network, paths outside the workspace) always ask. Add entries from an approval card with **Always allow**.",
+            "order": 2
+          },
+          "sovran.approvals.allowReadOnlyCommands": {
+            "type": "boolean",
+            "scope": "application",
+            "default": true,
+            "markdownDescription": "Run commands that only read (such as `git status`, `ls` or `grep`, also joined with `|` and `&&`) without asking. Sovran must understand the whole command, and every file it opens must be one the agent may read without asking: protected files, paths outside the workspace and risky commands still ask. Only with sh, bash, zsh, dash and ksh, not on Windows.",
             "order": 2
           },
           "sovran.approvals.alwaysAskCommands": {

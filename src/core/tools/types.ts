@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type { DocumentReader } from '../documents/reader';
 import type { ApprovalDetail, ProcessPort, WorkspacePort } from '../ports';
+import type { CommandPartCheck } from '../permissions/commands';
 import type { ToolRisk } from '../permissions/policy';
 import type { ContextSource, ToolDisplay } from '../sessions/model';
 import type { WebFetchPort } from '../web/types';
@@ -35,6 +36,8 @@ export interface PreparedAction {
   /** Workspace-relative paths the action touches (for the permission policy). */
   paths: string[];
   command?: string;
+  /** The parts of `command`, when each of them is understood (see `permissions/commandParts.ts`). */
+  commandParts?: readonly CommandPartCheck[];
   /** Context-dependent reasons the action must be confirmed even when the approval mode would allow it. */
   risks?: string[];
   /** Set for a tool of an MCP server: it asks unless the user allowed it (see `PolicyInput.mcp`). */

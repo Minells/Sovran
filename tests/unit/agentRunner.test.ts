@@ -568,6 +568,56 @@ describe('AgentRunner context overflow', () => {
   });
 });
 
+describe('AgentRunner commands that only read', () => {
+  const files = { 'src/a.ts': 'const a = 1;\n', '.env': 'TOKEN=1\n' };
+  const readOnly = { ...settings, policy: { ...settings.policy, allowReadOnlyCommands: true } };
+  /** Runs one command and says whether it asked, and with what. */
+  const attempt = async (command: string, policy: Partial<AgentSettings['policy']> = {}, over: Partial<RunOptions> = {}) => {
+    const process = new FakeProcess();
+    process.findsPrograms = async () => true;
+    const t = setup([[call(0, 'execute_terminal', { command })], [text('ok')]], { files, process });
+    await t.run({ settings: { ...readOnly, policy: { ...readOnly.policy, ...policy } }, ...over });
+    const [request] = t.approvals.requests;
+    return { process, asked: !!request, detail: request?.detail, result: toolMsgs(t.session)[0]! };
+  };
+
+  it('runs them without asking and says so', async () => {
+    const r = await attempt('ls src && cat src/a.ts | head -5');
+    expect(r.asked).toBe(false);
+    expect(r.result).toMatchObject({ status: 'success', autoApproved: 'Ran without asking (it only reads).' });
+    expect(r.process.readOnly).toEqual([true]);
+  });
+
+  it('runs an allowed command inside a longer one, and names the part that asks', async () => {
+    const allowed = await attempt('npm test 2>&1 | tail -20');
+    expect(allowed.result.autoApproved).toContain('in your allowed commands');
+    expect(allowed.process.readOnly).toEqual([false]);
+    const asks = await attempt('npm run build 2>&1 | tail -20');
+    expect(asks.detail).toMatchObject({ kind: 'command', asksFor: 'npm run build' });
+    // Two different parts, or one fed by a pipe: there is no single command to allow.
+    expect((await attempt('npm run a && npm run b')).detail).not.toHaveProperty('asksFor');
+    expect((await attempt('cat src/a.ts | npm run a')).detail).not.toHaveProperty('asksFor');
+  });
+
+  it('still asks for everything that asked before for a reason', async () => {
+    for (const command of ['cat .env', 'cat .e*', 'grep -r TOKEN .', 'cat ../x', 'ls > out.txt', 'git push && ls'])
+      expect((await attempt(command)).asked, command).toBe(true);
+    expect((await attempt('ls src', { alwaysAskCommands: [{ command: 'ls' }] })).asked).toBe(true);
+    expect((await attempt('ls src', { forceAskTools: ['execute_terminal'] })).asked).toBe(true);
+    // Someone who reviews every read reviews these too.
+    expect((await attempt('cat src/a.ts', { forceAskTools: ['read_file'] })).asked).toBe(true);
+    expect((await attempt('ls src', { allowReadOnlyCommands: false })).asked).toBe(true);
+    expect((await attempt('npm test | tail -5', { allowReadOnlyCommands: false })).asked).toBe(true);
+    expect((await attempt('ls src', {}, { mode: 'plan' })).result.status).toBe('denied');
+  });
+
+  it('asks when the shell or the programs are not known', async () => {
+    const t = setup([[call(0, 'execute_terminal', { command: 'ls src' })], [text('ok')]], { files });
+    await t.run({ settings: readOnly });
+    expect(t.approvals.requests).toHaveLength(1);
+  });
+});
+
 describe('AgentRunner edits that do not match', () => {
   const attempt = (path: string): ConstructorParameters<typeof ScriptedProvider>[0] => [
     [call(0, 'edit_file', { path, old_string: 'token = "guess"', new_string: 'x' })],

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { FileProcessOptions, ProcessOptions, ProcessPort, ProcessResult } from '../../core/ports';
 import { agentCommandEnv } from './commandEnv';
+import { findsPrograms } from './shellPrograms';
 import { shellPath } from './VscodeWorkspace';
 
 export { OutputBuffer, stripAnsi } from './processExecution';
@@ -71,12 +72,19 @@ export class NodeProcessRunner implements ProcessPort {
     if (!options.signal.aborted) mirror?.begin(command, options.cwd);
     return runProcess(command, [], options, {
       shell: shellPath(),
-      env: agentCommandEnv(process.env, this.hideSecretVariables()),
+      env: {
+        ...agentCommandEnv(process.env, this.hideSecretVariables()),
+        ...(options.readOnly ? { GIT_OPTIONAL_LOCKS: '0' } : {}),
+      },
       onRawOutput: (chunk) => mirror?.write(chunk),
     }).then((result) => {
       mirror?.end(result);
       return result;
     });
+  }
+
+  findsPrograms(names: readonly string[], o: { cwd: string; outside: readonly string[] }): Promise<boolean> {
+    return findsPrograms(names, { ...o, shell: shellPath(), env: agentCommandEnv(process.env, this.hideSecretVariables()) });
   }
 
   runFile(executable: string, argv: readonly string[], options: FileProcessOptions) {

@@ -1,3 +1,4 @@
+import { READ_ONLY_PROGRAMS } from '../../../src/shared/readOnlyPrograms';
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type {
   AlwaysAskCommandView,
@@ -785,9 +786,15 @@ export function SettingsView() {
             warning={s.defaultApprovalMode === 'auto'}
           >
             <DefaultApprovalMode />
+            <CheckRow
+              checked={s.allowReadOnlyCommands}
+              onChange={toggle('approvals.allowReadOnlyCommands')}
+              label="Run commands that only read without asking"
+              description={`Only when Sovran understands the whole command and every file it opens is one it may read. Programs: ${READ_ONLY_PROGRAMS}. Not on Windows.`}
+            />
             <ListEditor
               label="Allowed commands"
-              help='Commands that start with an entry run without asking, e.g. "npm test". Risky commands still ask.'
+              help='Commands that start with an entry run without asking, e.g. "npm test", also next to commands that only read. Risky commands still ask.'
               items={s.allowedCommands}
               placeholder="npm test"
               validate={(v) =>

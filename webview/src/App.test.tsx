@@ -42,6 +42,7 @@ const baseState = (over: Partial<AppState> = {}): AppState => ({
   settings: {
     defaultApprovalMode: 'ask',
     allowedCommands: ['npm test'],
+    allowReadOnlyCommands: true,
     alwaysAskCommands: [{ command: 'gcloud' }],
     protectedPaths: ['**/.env'],
     disabledTools: [],
