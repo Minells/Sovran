@@ -236,6 +236,7 @@ export class McpHost implements vscode.Disposable {
         policy: t.policy,
         hints: t.hints,
         ...(t.requiresApproval ? { requiresApproval: true } : {}),
+        ...(integrationToolReads(c.managed, t.name) ? { knownRead: true } : {}),
       })),
       toolTokens: offered.reduce((sum, t) => sum + t.definitionTokens, 0),
     };

@@ -302,6 +302,8 @@ export interface McpToolView {
   policy: McpToolPolicy;
   hints: McpToolHint[];
   requiresApproval?: true;
+  /** Sovran itself knows it as a read (`integrationToolReads`). */
+  knownRead?: true;
 }
 
 /** A configured MCP server and how it is doing. Tokens never reach the webview: only `hasToken`. */

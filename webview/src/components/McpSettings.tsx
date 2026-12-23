@@ -24,7 +24,6 @@ import {
   type IntegrationId,
   integrationProfileLabel,
   integrationProfileRequiresApproval,
-  integrationToolReads,
   localCdpPort,
   normalizeCdpEndpoint,
   outdatedIntegration,
@@ -157,7 +156,7 @@ function PolicyChoice({ server, tool }: { server: McpServerView; tool: McpToolVi
 }
 
 function ToolList({ server }: { server: McpServerView }) {
-  const reads = server.tools.filter((t) => t.policy === 'ask' && integrationToolReads(server.managed, t.name));
+  const reads = server.tools.filter((t) => t.policy === 'ask' && t.knownRead);
   const offered = server.tools.filter((t) => t.policy !== 'off').length;
   const allowed = server.tools.filter((t) => t.policy === 'allow').length;
   const status = [`${offered} enabled`, ...(allowed ? [`${allowed} without asking`] : [])].join(' · ');

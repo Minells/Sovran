@@ -222,6 +222,7 @@ const mcpServers: McpServerView[] = [
       {
         name: 'pull_request_read',
         title: 'Get pull request',
+        knownRead: true,
         modelName: 'mcp__github__pull_request_read',
         policy: 'ask',
         hints: ['read-only'],

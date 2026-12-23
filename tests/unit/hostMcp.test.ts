@@ -487,10 +487,17 @@ describe('integration catalog host lifecycle', () => {
       ['gh', 'notes'].map((id) => ({ config: { id }, tools: tools.map((name) => ({ name, hints: ['read-only'] })) })),
     );
     await mcp.allowReadTools('gh').finally(() => states.mockRestore());
+    // The Settings view says which ones they are.
+    const real = hub.states()[0] as { config: object; tools: object[] };
+    const shown = { ...real, config: { ...real.config, managed }, tools: tools.map((name) => ({ ...real.tools[0], name })) };
+    const view = vi.spyOn(hub, 'states').mockReturnValue([shown]);
+    const known = mcp.view().servers[0]!.tools.filter((tool) => tool.knownRead).map((tool) => tool.name);
+    view.mockRestore();
+    expect(known).toEqual(['get_me', 'issue_read', 'search_issues']);
     expect(servers().find((s) => s.id === 'gh')).toMatchObject({ allowedTools: ['get_me', 'issue_read'], disabledTools: ['search_issues'] });
     const before = structuredClone(servers());
-    states.mockReturnValue([{ config: { id: 'notes' }, tools: [{ name: 'issue_read', hints: ['read-only'] }] }]);
-    await mcp.allowReadTools('notes').finally(() => states.mockRestore());
+    const own = vi.spyOn(hub, 'states').mockReturnValue([{ config: { id: 'notes' }, tools: [{ name: 'issue_read', hints: ['read-only'] }] }]);
+    await mcp.allowReadTools('notes').finally(() => own.mockRestore());
     expect(servers()).toEqual(before);
   });
   it('blocks installation in Restricted Mode before requesting install approval', async () => {

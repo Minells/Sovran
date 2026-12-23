@@ -2975,11 +2975,11 @@ describe('MCP servers', () => {
   });
 
   it('offers to allow the known reads of a managed integration, never by what the server says', async () => {
-    const tool = (name: string): McpServerView['tools'][number] => ({ name, modelName: name, policy: 'ask', hints: ['read-only'] });
-    const tools = [tool('issue_read'), tool('get_me'), tool('issue_write')];
+    const tool = (name: string, known = {}): McpServerView['tools'][number] => ({ name, modelName: name, policy: 'ask', hints: ['read-only'], ...known });
+    const tools = [tool('issue_read', { knownRead: true }), tool('get_me', { knownRead: true }), tool('issue_write')];
     await open([
       { ...github, managed: { id: 'github', profile: 'collaboration', version: 'hosted-v1' }, tools },
-      { ...github, id: 'own', name: 'Own', tools },
+      { ...github, id: 'own', name: 'Own', tools: [tool('issue_read')] },
     ]);
     const card = screen.getByRole('region', { name: 'GitHub' });
     await userEvent.click(within(card).getByText('Tool permissions'));
