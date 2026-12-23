@@ -510,13 +510,56 @@ describe('v0.2 recovery & productivity', () => {
     expect(sent).toContainEqual({ type: 'editMessage', messageId: 'u1', text: 'review b.ts instead' });
   });
 
-  it('shows the context meter with a warning level and compacts on click', async () => {
+  it('shows the context meter with a warning level and explains it on click', async () => {
     mount(baseState({ usage: { tokens: 26_000, contextWindow: 32_768, source: 'estimate' } }));
     const meter = screen.getByRole('button', { name: /Context 79% used/ });
     expect(meter).toHaveAttribute('data-level', 'mid');
     expect(meter).toHaveTextContent('26k/33k');
     await userEvent.click(meter);
+    const panel = screen.getByRole('dialog', { name: 'Context' });
+    expect(sent.some((m) => m.type === 'compact')).toBe(false);
+    expect(panel).toHaveTextContent('about 26k of 33k tokens · 79%');
+    // Nothing is said about what is not known.
+    for (const row of ['Conversation', 'cache', 'Summarized so far', 'left out']) expect(panel).not.toHaveTextContent(row);
+    expect(panel).toHaveTextContent('by itself when they no longer fit');
+    await userEvent.keyboard('{Escape}');
+    expect(panel).not.toBeInTheDocument();
+    expect(meter).toHaveFocus();
+    await userEvent.click(meter);
+    await userEvent.click(screen.getByRole('button', { name: 'Summarize now' }));
     expect(sent).toContainEqual({ type: 'compact' });
+    expect(screen.queryByRole('dialog', { name: 'Context' })).not.toBeInTheDocument();
+  });
+
+  it('says what fills a large context, what the server reused, and opens the summary', async () => {
+    mount({
+      ...doneTurn(),
+      usage: {
+        tokens: 128_400,
+        contextWindow: 530_000,
+        source: 'server',
+        breakdown: { system: 1_100, tools: 2_900, messages: 124_400 },
+        cachedTokens: 112_000,
+        resultsLeftOut: 12,
+      },
+      compaction: { summary: '## Goal\nShip it', firstKeptId: 'u1', summarizedCount: 42 },
+    });
+    await userEvent.click(screen.getByRole('button', { name: /Context 24% used/ }));
+    const panel = screen.getByRole('dialog', { name: 'Context' });
+    for (const row of [
+      '128k of 530k tokens · 24%',
+      'Conversation124k',
+      'Tools2.9k',
+      'Instructions1.1k',
+      'cache112k · 87%',
+      'left out12',
+      'by itself at 80%',
+    ])
+      expect(panel).toHaveTextContent(row);
+    Element.prototype.scrollIntoView = vi.fn();
+    await userEvent.click(within(panel).getByRole('button', { name: '42 messages' }));
+    expect(panel).not.toBeInTheDocument();
+    expect(screen.getByText(/42 earlier messages summarized/).closest('details')).toHaveAttribute('open');
   });
 
   it('renders the compaction divider with the summary', () => {
@@ -668,7 +711,7 @@ describe('brand refresh UX', () => {
     expect(lone.closest('button')).toBeNull();
   });
 
-  it('splits the context meter tooltip into instructions, tools and conversation', () => {
+  it('names the loaded tools in the context meter tooltip', () => {
     mount(
       baseState({
         usage: {
@@ -684,7 +727,6 @@ describe('brand refresh UX', () => {
       }),
     );
     const meter = screen.getByRole('button', { name: /Context 22% used/ });
-    expect(meter.title).toContain('About 400 for instructions, 1.5k for tools, 5.2k for the conversation.');
     expect(meter.title).toContain('Tools loaded in this chat: Git.');
   });
 

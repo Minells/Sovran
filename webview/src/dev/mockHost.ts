@@ -819,9 +819,14 @@ function baseState(): AppState {
               contextWindow: 530_000,
               source: 'server',
               breakdown: { system: 1_100, tools: 2_900, messages: 124_400 },
+              cachedTokens: 112_000,
+              resultsLeftOut: 12,
             }
           : null,
-    compaction: null,
+    compaction:
+      largeWindow && messages.length
+        ? { summary: '## Goal\nMake the session TTL configurable.', firstKeptId: messages.findLast((m) => m.role === 'user')!.id, summarizedCount: 42 }
+        : null,
     commands: [
       { name: 'explain', description: 'Explain the selection, a file or a concept', source: 'builtin' },
       { name: 'fix', description: 'Find and fix problems (uses editor diagnostics)', source: 'builtin' },

@@ -516,6 +516,7 @@ export class AgentRunner {
       budgetTokens: built.budgetTokens,
       contextWindow: built.contextWindow,
       breakdown: built.breakdown,
+      ...(built.elidedResults ? { resultsLeftOut: built.elidedResults } : {}),
       sources: [
         ...(o.userInstructions?.trim()
           ? [{ path: 'sovran.agent.customInstructions', origin: 'user-instructions' as const, external: true }]
@@ -800,6 +801,7 @@ export class AgentRunner {
         sessionId: chatIdentifier(o.session),
       },
       droppedTurns: ctx.droppedTurns,
+      elidedResults: ctx.elidedResults,
       rawTokens: ctx.rawTokens,
       estimatedTokens: ctx.estimatedTokens,
       breakdown: {

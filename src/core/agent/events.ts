@@ -25,6 +25,8 @@ export type AgentEvent =
       budgetTokens: number;
       contextWindow: number;
       breakdown?: ContextBreakdown;
+      /** Old tool results replaced by a note to make room. */
+      resultsLeftOut?: number;
       sources?: ContextSource[];
     }
   /** What the server counted for one request, once per reply. */

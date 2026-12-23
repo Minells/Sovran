@@ -235,7 +235,7 @@ choose **Resume**. To check the undo conflict, edit the same file yourself befor
 - **Retry** generates a response again. It sits next to **Copy** under the last response and appears when you hover it or reach it with the keyboard.
 - **Edit** (pencil on any message) rewrites a message and continues from there, and can undo the file changes of the discarded responses too.
 
-**You can see the context window.** A meter in the composer shows how full the model's context is. When it fills up, Sovran **summarizes older messages** instead of silently forgetting them. With a window of 128K tokens or more it does so at 80% full (`sovran.context.compactAtPercent`), also in the middle of a long request, so nothing recent is lost. The full transcript stays visible to you. You can also summarize on demand with `/compact` or by clicking the meter.
+**You can see the context window.** A meter in the composer shows how full the model's context is. When it fills up, Sovran **summarizes older messages** instead of silently forgetting them. With a window of 128K tokens or more it does so at 80% full (`sovran.context.compactAtPercent`), also in the middle of a long request, so nothing recent is lost. The full transcript stays visible to you. Click the meter to see what fills the context: conversation, tools and instructions, how much the server reused from its cache (when it says so), what was summarized or left out, and a button to summarize now. `/compact` does the same from the keyboard.
 
 **`@` files and `/` commands.**
 - **`@`:** type `@` to fuzzy-find a workspace file and attach it.
@@ -749,7 +749,7 @@ tools join a chat when it needs them:
 Loaded tools stay for the chat. Keeping the start of each request the same lets local servers (Ollama, LM Studio, vLLM
 and others) reuse their prompt cache. When that cache is gone anyway, after a compaction or when you switch models,
 Sovran keeps only the tools the visible conversation used or loaded and lets the others load again when needed. Loading appears as *loaded Git* in the **Explored** row of the chat,
-the context meter's tooltip shows how the last request split into instructions, tools and conversation, and **Tools
+the panel of the context meter shows how the last request split into instructions, tools and conversation, and **Tools
 for this chat** shows which groups are loaded and what the others would add. The Sovran output channel logs what
 loaded each group and why.
 

@@ -138,6 +138,8 @@ export interface ContextUsage {
   source: 'estimate' | 'server';
   /** Prompt tokens of the last request the server reused from its cache, when it says so. */
   cachedTokens?: number;
+  /** Old tool results left out of the last request to make room. */
+  resultsLeftOut?: number;
   updatedAt: number;
   /** Estimated split of the last request, whatever `source` says about `tokens`. */
   breakdown?: ContextBreakdown;

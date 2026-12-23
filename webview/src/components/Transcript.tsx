@@ -827,7 +827,7 @@ function sameTurn(a: TurnProps, b: TurnProps): boolean {
 
 function CompactionDivider({ summary, count }: { summary: string; count: number }) {
   return (
-    <details className="sv-compaction">
+    <details className="sv-compaction" data-summary>
       <summary>
         <Icon name="fold" /> {count} earlier message{count === 1 ? '' : 's'} summarized for the model · show
         summary

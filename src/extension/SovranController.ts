@@ -774,6 +774,7 @@ export class SovranController implements vscode.Disposable {
           contextWindow: s.usage.contextWindow,
           source: s.usage.source,
           ...(s.usage.cachedTokens === undefined ? {} : { cachedTokens: s.usage.cachedTokens }),
+          ...(s.usage.resultsLeftOut ? { resultsLeftOut: s.usage.resultsLeftOut } : {}),
           ...(s.usage.breakdown ? { breakdown: s.usage.breakdown } : {}),
         }
       : null;
@@ -2024,6 +2025,7 @@ export class SovranController implements vscode.Disposable {
           contextWindow: e.contextWindow,
           source: 'estimate',
           updatedAt: Date.now(),
+          ...(e.resultsLeftOut ? { resultsLeftOut: e.resultsLeftOut } : {}),
           ...(e.breakdown ? { breakdown: e.breakdown } : {}),
         };
         this.surfaces.patchSession(session.id, { usage: this.usageView(session) });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { EditorContextView, RunView } from '../../../src/shared/protocol';
 import { APPROVAL_OPTIONS, approvalOption, nextApprovalMode } from '../lib/approvals';
 import { documentInfo, elapsed, fmtTokens, imageDescription, toolInfo } from '../lib/format';
@@ -8,6 +8,7 @@ import { altLabel, shortcutList } from '../lib/keys';
 import { useStore } from '../state/store';
 import { getUiState, post, setUiState } from '../vscode';
 import { AttachMenu } from './AttachMenu';
+import { ContextPanel } from './ContextPanel';
 import { Icon, MenuButton } from './primitives';
 import { ChatToolPanel, hasChatTools } from './ToolSettings';
 
@@ -228,35 +229,34 @@ function Ring({ percent }: { percent: number }) {
   );
 }
 
-export function ContextMeter() {
+export function ContextMeter({ buttonRef, open, onToggle }: { buttonRef: RefObject<HTMLButtonElement | null>; open: boolean; onToggle: () => void }) {
   const { app } = useStore();
   const usage = app.usage;
   if (!usage || usage.contextWindow <= 0) return null;
   const pct = Math.min(1, usage.tokens / usage.contextWindow);
   const level = pct >= 0.9 ? 'high' : pct >= 0.7 ? 'mid' : 'low';
   const percent = Math.round(pct * 100);
-  const split = usage.breakdown;
   const loaded = (app.toolGroups ?? []).filter((group) => group.loading === 'loaded').map((group) => group.label);
   const title = [
     `${usage.source === 'server' ? 'Reported by the server' : 'Estimated'}: ${usage.tokens.toLocaleString('en-US')} of ${usage.contextWindow.toLocaleString(
       'en-US',
     )} tokens (${percent}%) in the last request.`,
-    split
-      ? `About ${fmtTokens(split.system)} for instructions, ${fmtTokens(split.tools)} for tools, ${fmtTokens(split.messages)} for the conversation.`
-      : '',
     loaded.length ? `Tools loaded in this chat: ${loaded.join(', ')}.` : '',
-    'Click to summarize older messages and free context.',
+    'Click to see what fills it.',
   ]
     .filter(Boolean)
     .join('\n');
   return (
     <button
+      ref={buttonRef}
       type="button"
       className="sv-meter"
+      aria-haspopup="dialog"
+      aria-expanded={open}
       data-level={level}
       title={title}
-      aria-label={`Context ${percent}% used. Summarize older messages.`}
-      onClick={() => post({ type: 'compact' })}
+      aria-label={`Context ${percent}% used`}
+      onClick={onToggle}
     >
       <span className="sv-meter__bar" aria-hidden="true">
         <span style={{ width: `${Math.max(4, percent)}%` }} />
@@ -299,6 +299,8 @@ export function Composer() {
   /** The button that opened the tools of this chat, which gets the focus back. */
   const [toolsFrom, setToolsFrom] = useState<'bar' | 'attach' | null>(null);
   const toolsRef = useRef<HTMLButtonElement>(null);
+  const [contextOpen, setContextOpen] = useState(false);
+  const meterRef = useRef<HTMLButtonElement>(null);
   const requestSeq = useRef(0);
   const [requestId, setRequestId] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -447,6 +449,10 @@ export function Composer() {
     },
     [toolsFrom],
   );
+  const closeContext = useCallback((refocus: boolean) => {
+    setContextOpen(false);
+    if (refocus) meterRef.current?.focus();
+  }, []);
   const chatTools = hasChatTools(app);
 
   const editor = app.context.editor;
@@ -503,6 +509,7 @@ export function Composer() {
         />
       ) : null}
       {toolsFrom && chatTools ? <ChatToolPanel bar={toolsRef} attach={attachRef} onClose={closeTools} /> : null}
+      {contextOpen ? <ContextPanel meter={meterRef} onClose={closeContext} /> : null}
       {suggesting ? (
         <ul
           className="sv-suggest"
@@ -647,7 +654,11 @@ export function Composer() {
             </button>
           ) : null}
           <span className="sv-composer__spacer" />
-          <ContextMeter />
+          <ContextMeter
+            buttonRef={meterRef}
+            open={contextOpen}
+            onToggle={() => (contextOpen ? closeContext(false) : setContextOpen(true))}
+          />
           {running ? (
             <button
               type="button"

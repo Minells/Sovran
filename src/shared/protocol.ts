@@ -214,6 +214,8 @@ export interface ContextUsageView {
   source: 'estimate' | 'server';
   /** Prompt tokens the server reused from its cache, when it says so. */
   cachedTokens?: number;
+  /** Old tool results left out of the last request to make room. */
+  resultsLeftOut?: number;
   /** Estimated split of the last request into instructions, tool definitions and conversation. */
   breakdown?: ContextBreakdown;
 }
