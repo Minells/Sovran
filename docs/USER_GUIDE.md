@@ -822,7 +822,7 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.context.maxToolResultChars` | `20000` | Size cap for each tool result sent to the model. Unless you set it, models with a known window of 128K tokens or more get 60000. One result never takes more than a share of the model's input budget (15%, 20% from 32K tokens, 30% from 128K), so small windows page sooner |
 | `sovran.context.autoCompact` | `true` | Summarize older messages when the context window is full |
 | `sovran.context.compactAtPercent` | `80` | How full the context may get (50 to 95) before older messages are summarized. Only for models with a known window of 128K tokens or more |
-| `sovran.context.projectInstructions` | `true` | Use `AGENTS.md` from the workspace root (trusted workspaces only) |
+| `sovran.context.projectInstructions` | `true` | Use `AGENTS.md` from the workspace root (trusted workspaces only): the first 8,000 characters, 16,000 from a 32K window, 32,000 from a 128K window. Sovran says when it is cut |
 | `sovran.sessions.persist` | `true` | Save chats in VS Code workspace storage |
 | `sovran.sessions.generateTitles` | `true` | Name new chats with the model (one short extra request with the first message) instead of using its first words. User scope only |
 | `sovran.sessions.titleModel` | `""` | `providerId/modelId` that writes the titles, for example a small fast model. Empty means the chat's model |

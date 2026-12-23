@@ -40,6 +40,6 @@ i prototipi in `.artifacts/`, cartella esclusa da Git: ora anche ESLint la ignor
 | 5.5 Kubernetes | da fare | | | |
 | 6.1 Codifiche | fatta | Lettere accentate perse in un file Windows-1252 | `read_file` e gli allegati lo leggono come Windows-1252; il modello sa che non può modificarlo | La modifica resta rifiutata come prima (prove in `hardening.test.ts`). Il ripiego sta nella lettura e non in `detect.ts`: gli altri usi del testo non cambiano |
 | 6.2 Notebook | fatta | Un grafico in base64 costava circa 17.000 token | Celle con codice, testo e output testuali; ogni immagine diventa una riga | Un notebook di prova con un grafico da 60.000 caratteri si legge in 20 righe. Un notebook esistente non si modifica più: il modello vedrebbe celle e dovrebbe modificare JSON |
-| 6.3 AGENTS.md | da fare | | | |
+| 6.3 AGENTS.md | fatta | Sempre 8.000 caratteri, senza dirlo | 8.000, 16.000 o 32.000 secondo la finestra; un avviso dice quanti ne arrivano | Misurato sulle richieste inviate a un server di prova. L'avviso compare una volta, e di nuovo solo se cambia il limite. Nello stesso commit le decisioni ADR-047 (4.1) e ADR-048 (4.2 e 4.3), che mancavano |
 | 6.4 Documentazione | da fare | | | |
 | 6.5 Pacchetto | da fare | | | |

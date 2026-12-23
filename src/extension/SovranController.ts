@@ -28,7 +28,7 @@ import { REASONING_EFFORTS } from '../core/providers/reasoning';
 import { ProviderError, errorFromException } from '../core/providers/errors';
 import { resolveInfillModel } from '../core/providers/modelSelection';
 import { effectiveLimits, type ModelInfo } from '../core/providers/limits';
-import { knownContextWindow, scaleAgentSettings } from '../core/context/scaling';
+import { knownContextWindow, projectInstructionChars, scaleAgentSettings } from '../core/context/scaling';
 import type { ModelConfig, ProviderConfig } from '../core/providers/types';
 import { policyPaths, resolveAndVerify, resolveWorkspacePath } from '../core/security/paths';
 import {
@@ -1641,7 +1641,7 @@ export class SovranController implements vscode.Disposable {
       const secret = await this.deps.secrets.get(provider.id);
       this.deps.logger.addSecret(secret);
       secrets = [secret, ...(this.deps.mcp?.secrets() ?? [])];
-      const instructions = await this.projectInstructions();
+      const instructions = await this.projectInstructions(projectInstructionChars(this.knownWindow(model)));
       const observeAction = async (action: TaskAction) => {
         const index = task.actions.findIndex((entry) => entry.id === action.id);
         if (index < 0) task.actions.push(action);
@@ -2041,7 +2041,10 @@ export class SovranController implements vscode.Disposable {
     };
   }
 
-  private async projectInstructions() {
+  /** The part of a long `AGENTS.md` the user was told about. */
+  private longInstructions?: number;
+
+  private async projectInstructions(maxChars: number) {
     if (!this.settings.projectInstructions || !vscode.workspace.isTrusted) return undefined;
     const root = this.deps.workspace.roots()[0];
     if (!root) return undefined;
@@ -2051,7 +2054,16 @@ export class SovranController implements vscode.Disposable {
       const paths = await policyPaths(file, this.deps.workspace);
       if (paths.some((p) => isProtectedPath(p, this.settings.agent.policy.protectedPaths))) return undefined;
       const text = await this.deps.workspace.readFile(file.absolute);
-      return { path: file.relative, content: text.slice(0, 8000), truncated: text.length > 8000 };
+      const truncated = text.length > maxChars;
+      if (truncated && this.longInstructions !== maxChars) {
+        this.surfaces.notice(
+          'warning',
+          `AGENTS.md has ${text.length.toLocaleString('en-US')} characters: this model receives the first ${maxChars.toLocaleString('en-US')}. Put what matters most at the top, or shorten it.`,
+        );
+      }
+      // Said once, and again only for a model that receives another part of it.
+      this.longInstructions = truncated ? maxChars : undefined;
+      return { path: file.relative, content: text.slice(0, maxChars), truncated };
     } catch {
       return undefined;
     }

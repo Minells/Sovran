@@ -640,6 +640,23 @@ describe('limits that scale with the model', () => {
     return limit;
   };
 
+  it('sends more of a long AGENTS.md to a larger window, and says once that it is cut', async () => {
+    workspace.set('AGENTS.md', `START${'x'.repeat(39_990)}END`);
+    const said = () => sidebar.flatMap((m) => (m.type === 'notice' && m.message.startsWith('AGENTS.md') ? [m.message] : []));
+    const sentChars = async () => {
+      const before = server.requests.length;
+      await runLimit();
+      const request = server.requests.slice(before).find((r) => JSON.stringify(r.body ?? '').includes('STARTx'))!;
+      return /STARTx+(END)?/.exec(JSON.stringify(request.body))![0].length;
+    };
+    expect(await sentChars()).toBe(8_000);
+    await runLimit();
+    expect(said()).toEqual([expect.stringContaining('has 39,998 characters: this model receives the first 8,000.')]);
+    await configure(modelWith(131_072));
+    expect(await sentChars()).toBe(32_000);
+    expect(said()).toHaveLength(2);
+  });
+
   it('keeps 25 steps for a model whose window Sovran does not know', async () => {
     expect(await runLimit()).toBe(25);
   });

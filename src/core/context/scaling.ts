@@ -78,6 +78,11 @@ export function attachmentBudgetShare(contextWindow: number | undefined): number
   return { base: 0.35, large: 0.4, xl: 0.5 }[contextTier(contextWindow)];
 }
 
+/** Characters of the project's `AGENTS.md` sent with every request. */
+export function projectInstructionChars(contextWindow: number | undefined): number {
+  return { base: 8_000, large: 16_000, xl: 32_000 }[contextTier(contextWindow)];
+}
+
 /**
  * How long a compaction summary may be: the words asked of the model and the tokens it may write. From 128 000 tokens
  * the answer has room for the model's reasoning, and a summary that is cut or empty is refused (`strict`).
