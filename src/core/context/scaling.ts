@@ -100,6 +100,11 @@ export function summarizesEarly(contextWindow: number | undefined): boolean {
   return contextTier(contextWindow) === 'xl';
 }
 
+/** Lines around each match of `search_files`: with a large window, more text now is better than another read. */
+export function defaultSearchContextLines(contextWindow: number | undefined): number {
+  return contextTier(contextWindow) === 'xl' ? 2 : 0;
+}
+
 /** How large a file the targeted context may read, and how many excerpts it may add to a request. */
 export function targetedContextLimits(contextWindow: number | undefined): { maxFileBytes: number; maxExcerpts: number } {
   return contextTier(contextWindow) === 'xl'

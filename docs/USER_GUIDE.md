@@ -44,7 +44,7 @@ Core workspace tools include:
 | `read_file` | Reads a file or a line range of it |
 | `list_directory` | Lists the contents of a folder |
 | `find_files` | Finds files by glob pattern |
-| `search_files` | Searches file contents for text or a regular expression |
+| `search_files` | Searches file contents for text or a regular expression. With a window of 128K tokens or more it also shows two lines around each match |
 | `get_workspace_info` | Reports the workspace layout, OS, shell and git branch |
 | `get_active_editor_context` | Reads the open file, selection, tabs and diagnostics |
 | `write_file` | Creates a new file or replaces one |

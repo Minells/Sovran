@@ -31,6 +31,7 @@ You cannot edit files or use the terminal in this mode. Use read-only inspection
 const ACT = `# Mode: ACT
 Carry out the user's request.
 - Read the relevant code before changing it. Never guess file contents.
+- Use search_files and read_file to look at files, not grep, cat or sed in the terminal.
 - Prefer edit_file / apply_diff for targeted changes; use write_file for new files.
 - The user reviews every file change and command and may reject it. If rejected, adapt; do not repeat the same action.
 - Verify your work when practical (build, tests, linters).

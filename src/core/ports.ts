@@ -74,11 +74,15 @@ export interface TextSearchOptions {
   /** Globs never to search (protected paths). */
   excludes: readonly string[];
   maxResults: number;
+  /** Lines to return before and after each match, in `context`. */
+  contextLines?: number;
   signal?: AbortSignal;
 }
 
 export interface TextSearchResult {
   matches: Array<{ path: string; line: number; text: string }>;
+  /** The lines around the matches, when `contextLines` asks for them. */
+  context?: Array<{ path: string; line: number; text: string }>;
   limitHit: boolean;
 }
 

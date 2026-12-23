@@ -10,6 +10,8 @@ export interface ToolSettings {
   maxToolResultChars: number;
   /** Globs whose contents must never be returned by bulk-read tools such as search_files. */
   protectedPaths: readonly string[];
+  /** Lines around each match of `search_files` when the model does not say; 0 when absent. */
+  searchContextLines?: number;
 }
 
 export interface ToolContext {

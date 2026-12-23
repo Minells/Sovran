@@ -211,17 +211,50 @@ export const findFilesTool = defineTool({
   },
 });
 
+interface FoundLine {
+  /** Relative to the workspace. */
+  path: string;
+  line: number;
+  text: string;
+}
+
+/** Matches with the lines around them, by file: `12: match`, `13- context`. Indentation is kept, for later edits. */
+function withContext(matches: readonly FoundLine[], context: readonly FoundLine[]): string {
+  const files = new Map<string, Map<number, string>>();
+  const add = (l: FoundLine, mark: string) => {
+    let lines = files.get(l.path);
+    if (!lines) files.set(l.path, (lines = new Map()));
+    // A line can be near one match and be another: then it is a match.
+    if (mark === ':' || !lines.has(l.line)) lines.set(l.line, `${l.line}${mark} ${l.text.trimEnd().slice(0, 200)}`);
+  };
+  for (const m of matches) add(m, ':');
+  for (const c of context) if (files.has(c.path)) add(c, '-');
+  return [...files]
+    .map(([file, lines]) => {
+      const out = [file];
+      let previous = 0;
+      for (const [n, text] of [...lines].sort((a, b) => a[0] - b[0])) {
+        if (previous && n > previous + 1) out.push('…');
+        out.push(text);
+        previous = n;
+      }
+      return out.join('\n');
+    })
+    .join('\n\n');
+}
+
 export const searchFilesTool = defineTool({
   name: 'search_files',
   risk: 'read',
   description:
-    'Search file contents for a literal string or regular expression. Returns "path:line: text" matches. Narrow with a glob such as "src/**/*.ts".',
+    'Search file contents for a literal string or regular expression. Returns "path:line: text" matches, or the lines around each match with context_lines. Narrow with a glob such as "src/**/*.ts".',
   schema: z.object({
     query: z.string().min(1),
     is_regex: z.boolean().default(false),
     case_sensitive: z.boolean().default(false),
     glob: z.string().default('**/*').describe('Files to search with standard globs, e.g. **/*.{ts,tsx}. Parentheses are literal; Bash extglobs are not supported.'),
     max_results: z.number().int().min(1).max(500).default(100),
+    context_lines: z.number().int().min(0).max(5).optional().describe('Lines to show before and after each match'),
   }),
   label: (a) => a.query,
   async execute(a, ctx) {
@@ -232,7 +265,9 @@ export const searchFilesTool = defineTool({
     } catch (e) {
       throw new ToolError(`Invalid regular expression: ${e instanceof Error ? e.message : String(e)}`);
     }
-    const matches: string[] = [];
+    const around = a.context_lines ?? ctx.settings.searchContextLines ?? 0;
+    const matches: FoundLine[] = [];
+    const context: FoundLine[] = [];
     let scanned = 0;
     let skippedProtected = 0;
     if (ctx.workspace.searchText) {
@@ -244,6 +279,7 @@ export const searchFilesTool = defineTool({
         include: a.glob,
         excludes: ctx.settings.protectedPaths,
         maxResults: a.max_results,
+        ...(around ? { contextLines: around } : {}),
         signal: ctx.signal,
       });
       for (const m of r.matches) {
@@ -252,7 +288,11 @@ export const searchFilesTool = defineTool({
           skippedProtected++;
           continue;
         }
-        if (matches.length < a.max_results) matches.push(`${rel}:${m.line}: ${m.text.trim().slice(0, 200)}`);
+        if (matches.length < a.max_results) matches.push({ path: rel, line: m.line, text: m.text });
+      }
+      for (const c of r.context ?? []) {
+        const rel = relativeOf(ctx, c.path);
+        if (!isProtectedPath(rel, ctx.settings.protectedPaths)) context.push({ path: rel, line: c.line, text: c.text });
       }
       scanned = new Set(r.matches.map((m) => m.path)).size;
     } else {
@@ -284,16 +324,25 @@ export const searchFilesTool = defineTool({
         const lines = text.split(/\r?\n/);
         for (let i = 0; i < lines.length && matches.length < a.max_results; i++) {
           const line = lines[i] ?? '';
-          if (re.test(line)) matches.push(`${rel}:${i + 1}: ${line.trim().slice(0, 200)}`);
+          if (!re.test(line)) continue;
+          matches.push({ path: rel, line: i + 1, text: line });
+          for (let k = Math.max(0, i - around); k <= Math.min(lines.length - 1, i + around); k++) {
+            if (k !== i) context.push({ path: rel, line: k + 1, text: lines[k] ?? '' });
+          }
         }
       }
     }
     const capped = matches.length >= a.max_results ? `\n[Stopped at ${a.max_results} matches. Refine the query or glob.]` : '';
+    const items = matches.map((m) => `${m.path}:${m.line}: ${m.text.trim().slice(0, 200)}`);
+    let body = around ? withContext(matches, context) : items.join('\n');
+    if (around && body.length > ctx.settings.maxToolResultChars - 300) {
+      body = `${items.join('\n')}\n[Too many matches to show the lines around them.]`;
+    }
     const skipped = skippedProtected ? `\n[${skippedProtected} protected file(s) were not searched.]` : '';
     return {
-      content: (matches.length ? `${matches.join('\n')}${capped}` : `No matches for "${a.query}" in ${scanned} files.`) + skipped,
+      content: (matches.length ? `${body}${capped}` : `No matches for "${a.query}" in ${scanned} files.`) + skipped,
       summary: `${matches.length} matches`,
-      display: { kind: 'list', items: matches.slice(0, 200), total: matches.length },
+      display: { kind: 'list', items: items.slice(0, 200), total: matches.length },
     };
   },
 });

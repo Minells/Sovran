@@ -16,6 +16,7 @@ import {
   knownContextWindow,
   resultBudgetShare,
   summarizesEarly,
+  defaultSearchContextLines,
   summaryLimits,
   targetedContextLimits,
 } from '../context/scaling';
@@ -836,7 +837,7 @@ export class AgentRunner {
     const { budgetTokens, knownWindow } = this.inputBudget(o);
     const cap = Math.floor(budgetTokens * resultBudgetShare(knownWindow) * this.charsPerToken);
     const maxToolResultChars = Math.min(o.settings.tools.maxToolResultChars, Math.max(MIN_RESULT_CHARS, cap));
-    return { ...o.settings.tools, maxToolResultChars };
+    return { ...o.settings.tools, maxToolResultChars, searchContextLines: defaultSearchContextLines(knownWindow) };
   }
 
   /**
