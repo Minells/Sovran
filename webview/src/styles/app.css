@@ -1188,6 +1188,67 @@ a {
   gap: var(--sv-s2);
 }
 
+/* The steps of a longer request. */
+.sv-tasks {
+  margin: var(--sv-s2) var(--sv-s3);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  font-size: var(--sv-text-sm);
+}
+
+.sv-tasks + .sv-queued {
+  margin-top: 0;
+}
+
+.sv-tasks__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-s2);
+  width: 100%;
+  padding: 5px var(--sv-s3);
+  border: 0;
+  background: none;
+  color: var(--sv-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sv-tasks__now {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sv-fg);
+}
+
+.sv-tasks__list {
+  display: grid;
+  gap: 4px;
+  max-height: 30vh;
+  margin: 0;
+  padding: 2px var(--sv-s3) var(--sv-s2);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.sv-tasks__list li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: var(--sv-s2);
+  color: var(--sv-muted);
+  overflow-wrap: anywhere;
+}
+
+.sv-tasks__list li[data-state='doing'] {
+  color: var(--sv-fg);
+  font-weight: 500;
+}
+
+.sv-tasks__list li[data-state='doing'] .codicon {
+  color: var(--sv-accent);
+}
+
 /* A message written while Sovran works, waiting for the next step. */
 .sv-queued {
   display: flex;

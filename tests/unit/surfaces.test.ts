@@ -414,6 +414,26 @@ describe('surfaces', () => {
       expect(returned()).toEqual([]);
     });
 
+    it('goes on with the task list, which goes away when the request is done', async () => {
+      const { run, ready } = start();
+      await ready;
+      const session = (await repo.load(sessionOf(sidebar)!)) ?? undefined;
+      expect(session?.tasks).toBeUndefined();
+      const list = [{ text: 'Change a', state: 'doing' as const }, { text: 'Test', state: 'todo' as const }];
+      const live = (controller as unknown as { loaded: Map<string, { tasks?: unknown }> }).loaded.get(sessionOf(sidebar)!)!;
+      live.tasks = list;
+      await controller.handle({ type: 'send', text: 'edit b' });
+      await approve();
+      await vi.waitFor(() => expect(approvalsOf(sidebar)[0]?.title).toBe('b.txt'));
+      expect(latest(sidebar, 'tasks')).toEqual(list);
+      await approve();
+      await run;
+      expect(latest(sidebar, 'tasks')).toBeNull();
+      const next = controller.handle({ type: 'send', text: 'edit a' });
+      await next;
+      expect(live.tasks).toBeUndefined();
+    });
+
     it('goes back in the input when the run is stopped, and can be edited or removed before', async () => {
       const { run, ready } = start();
       await ready;

@@ -8,13 +8,13 @@ export const TOOL_GROUP_LABELS: Record<string, string> = {
   terminal: 'Terminal',
   git: 'Git',
   web: 'Web fetch',
-  chat: 'Questions to you',
+  chat: 'Questions and task list',
   other: 'Other native tools',
 };
 
 export const ASK_USER = 'ask_user';
 /** Tools that only talk to the user: they touch nothing, so there is nothing to approve. */
-export const CHAT_TOOLS: readonly string[] = [ASK_USER];
+export const CHAT_TOOLS: readonly string[] = [ASK_USER, 'update_tasks'];
 
 export function normalizeExcludedGroups(value: unknown): string[] {
   return Array.isArray(value)

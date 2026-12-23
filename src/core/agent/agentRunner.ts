@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { planCompaction, planRecentCompaction, renderForSummary, summarize } from '../context/compaction';
+import { planCompaction, planRecentCompaction, renderForSummary, summarize, withTaskList, withoutTaskList } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
 import {
   buildContext,
@@ -828,7 +828,7 @@ export class AgentRunner {
       ...(o.policy?.() ?? o.settings.policy),
       excludedToolGroups: o.session.excludedToolGroups,
       workspaceTrusted: this.deps.workspace.isTrusted(),
-    });
+    }).filter((tool) => !tool.minContextWindow || (this.inputBudget(o).knownWindow ?? 0) >= tool.minContextWindow);
   }
 
   private tokensOf(tool: AnyTool): number {
@@ -984,7 +984,7 @@ export class AgentRunner {
     // then the previous summary has counted it.
     const recounted = previous && visible[0]?.id !== previous.firstKeptId ? 1 : 0;
     try {
-      const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), previous?.summary, maxChars, summary.strict);
+      const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), withoutTaskList(previous?.summary), maxChars, summary.strict);
       // A large window's summary needs its tokens for the text: the model reasons as little as its control allows.
       const reasoning = summary.strict && this.reasoningFor(capabilityKey(this.deps.provider.id, o.model.id), o.model);
       const extra = {
@@ -993,7 +993,7 @@ export class AgentRunner {
       };
       const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary, extra);
       const compaction = {
-        summary: redact(text, o.secrets ?? []),
+        summary: withTaskList(redact(text, o.secrets ?? []), o.session.tasks),
         firstKeptId: firstKept.id,
         summarizedCount: (previous?.summarizedCount ?? 0) + plan.firstKeptIndex - recounted,
         createdAt: this.now(),
@@ -1292,6 +1292,10 @@ export class AgentRunner {
         }).action === 'allow',
       ...(this.deps.documents ? { documents: this.deps.documents } : {}),
       ...(this.deps.web ? { web: this.deps.web } : {}),
+      setTasks: (tasks) => {
+        o.session.tasks = tasks.map((t) => ({ ...t, text: redactKnown(t.text, o.secrets ?? []) }));
+        o.emit({ type: 'tasks' });
+      },
       ask: async (question) => {
         const asked = this.questions.get(o) ?? 0;
         if (asked >= MAX_QUESTIONS) return 'limit';

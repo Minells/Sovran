@@ -3,7 +3,7 @@ import { gitStageTool, gitUnstageTool, gitCommitTool, gitFetchTool, gitPushTool,
 import { CORE_UNIT } from '../loading';
 import { ToolRegistry } from '../registry';
 import type { AnyTool } from '../types';
-import { askUserTool } from './chatTools';
+import { askUserTool, updateTasksTool } from './chatTools';
 import { diagnosticsTool } from './diagnosticsTool';
 import { documentSymbolsTool, definitionTool, referencesTool } from './semanticTools';
 import { webFetchTool } from './webFetchTool';
@@ -22,7 +22,7 @@ const NATIVE_TOOLS: Record<string, Record<string, AnyTool[]>> = {
   web: { web: [webFetchTool] },
   editing: { [CORE_UNIT]: [writeFileTool, editFileTool, applyDiffTool] },
   terminal: { [CORE_UNIT]: [executeTerminalTool] },
-  chat: { [CORE_UNIT]: [askUserTool] },
+  chat: { [CORE_UNIT]: [askUserTool, updateTasksTool] },
   git: {
     git: [gitStatusTool, gitDiffTool, gitLogTool, gitShowTool, gitBranchesTool],
     'git.changes': [gitStageTool, gitUnstageTool, gitCommitTool],

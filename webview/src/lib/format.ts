@@ -22,6 +22,7 @@ const TOOLS: Record<string, ToolInfo> = {
   apply_diff: { icon: 'diff', done: 'Edited', doing: 'Editing' },
   execute_terminal: { icon: 'terminal', done: 'Ran', doing: 'Running' },
   ask_user: { icon: 'question', done: 'Asked', doing: 'Asking' },
+  update_tasks: { icon: 'checklist', done: 'Updated the task list', doing: 'Updating the task list' },
   load_tools: { icon: 'extensions', done: 'Loaded', doing: 'Loading' },
 };
 

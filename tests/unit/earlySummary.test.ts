@@ -152,6 +152,30 @@ describe('summarizing before anything is left out', () => {
     expect(removed(t.provider.main[0]!)).toBeGreaterThan(0);
   });
 
+  it('carries the task list exactly into every summary, once and as it is now', async () => {
+    const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`src/f${i}.ts`, 'q'.repeat(50_000)]));
+    const list = (n: number) => ['Read every file', 'Write the "report"', 'Run the tests'].map((text, i) => ({ text, state: i < n ? 'done' : i === n ? 'doing' : 'todo' }));
+    const t = setup(
+      new Model((n) =>
+        n === 0 || n === 34
+          ? [call(0, 'update_tasks', { tasks: list(n && 1) }, `l${n}`), call(1, 'read_file', { path: `src/f${n}.ts` }, `c${n}`)]
+          : n < 70
+            ? [call(0, 'read_file', { path: `src/f${n % 40}.ts` }, `c${n}`)]
+            : [text('done')],
+      ),
+      [user('u1', 'Audit src')],
+      { files },
+    );
+    const seen: string[] = [];
+    await t.run({ emit: (e) => { if (e.type === 'compacted') seen.push(e.compaction.summary); } });
+    expect(t.session.tasks).toEqual(list(1));
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen[0]).toMatch(/- \[doing\] Read every file\n- \[todo\] Write the "report"\n- \[todo\] Run the tests$/);
+    expect(seen.at(-1)).toMatch(/- \[done\] Read every file\n- \[doing\] Write the "report"\n- \[todo\] Run the tests$/);
+    expect(seen.every((summary) => summary.split('## Task list').length === 2)).toBe(true);
+    expect(t.provider.summaries.every((r) => !JSON.stringify(r.messages).includes('## Task list'))).toBe(true);
+  });
+
   it('summarizes a single long request on demand', async () => {
     const one = [user('u1', 'Audit src'), ...Array.from({ length: 12 }, (_, i) => step(`c${i}`, 'z'.repeat(60_000))).flat()];
     const t = setup(new Model(() => []), one);

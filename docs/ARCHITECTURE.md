@@ -205,6 +205,7 @@ interface ToolResult { content: string; display?: ToolDisplay; isError?: boolean
 | `write_file` | write | Create or overwrite. The diff is computed in `prepare` |
 | `edit_file` | write | Exact `old_string` → `new_string`. Must be unique unless `replace_all` |
 | `apply_diff` | write | N search/replace blocks applied atomically. All of them must match uniquely |
+| `update_tasks` | read | Replaces the chat's task list (≤ 12 steps). Offered from 32,768 tokens of known window; appended as it is to every summary |
 | `ask_user` | read | One question with 2–5 options, through the approval queue as its own kind. At most 3 per request |
 | `execute_terminal` | execute | `cwd` confined to the workspace. Timeout, abort, output cap, process-tree kill |
 

@@ -29,6 +29,7 @@ const baseState = (over: Partial<AppState> = {}): AppState => ({
   run: null,
   approvals: [],
   waiting: null,
+  tasks: null,
   context: { editor: { path: 'src/a.ts', label: 'a.ts' }, includeEditor: true, attachments: [] },
   grants: { edits: false },
   approvalMode: 'ask',
@@ -445,6 +446,17 @@ describe('App', () => {
     expect(screen.getByLabelText('Message Sovran')).toHaveValue('kept');
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(sent.at(-1)).toEqual({ type: 'cancel' });
+  });
+
+  it('shows the step in progress, and the whole list on a click', async () => {
+    mount(baseState({ tasks: [{ text: 'Read', state: 'done' }, { text: 'Change', state: 'doing' }, { text: 'Test', state: 'todo' }] }));
+    const strip = screen.getByRole('button', { name: 'Task list, 1 of 3 done: Change' });
+    expect(strip.parentElement!.querySelector('li')).toBeNull();
+    await userEvent.click(strip);
+    expect(strip).toHaveAttribute('aria-expanded', 'true');
+    expect([...strip.parentElement!.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Read', 'Change', 'Test']);
+    host({ type: 'patch', patch: { tasks: null } });
+    expect(strip).not.toBeInTheDocument();
   });
 
   it('renders provider errors with a hint and a settings action', () => {

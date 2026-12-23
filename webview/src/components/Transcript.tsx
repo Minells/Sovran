@@ -226,6 +226,7 @@ const READ_TOOLS = new Set([
   'search_files',
   'get_workspace_info',
   'get_active_editor_context',
+  'update_tasks',
 ]);
 
 /** `loaded`: the call loaded these tool units instead of doing work (see LoadRow). */
@@ -290,7 +291,8 @@ export function exploreSummary(calls: ToolCallView[], loaded = ''): string {
   const reads = count(['read_file']);
   const searches = count(['search_files', 'find_files']);
   const listings = count(['list_directory']);
-  const other = calls.length - reads - searches - listings;
+  const lists = count(['update_tasks']);
+  const other = calls.length - reads - searches - listings - lists;
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   return [
     reads && plural(reads, 'file read', 'files read'),

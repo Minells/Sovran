@@ -1,3 +1,4 @@
+import type { TaskItem } from '../../shared/taskList';
 import type { AgentMode } from '../permissions/policy';
 import type { DocumentFormat } from '../documents/types';
 import type { ImageMime } from '../images/images';
@@ -175,6 +176,8 @@ export interface Session {
   toolUnitsBasis?: string;
   usage?: ContextUsage;
   compaction?: CompactionState;
+  /** The steps of the request in progress, as the model reported them last. */
+  tasks?: TaskItem[];
 }
 
 /**

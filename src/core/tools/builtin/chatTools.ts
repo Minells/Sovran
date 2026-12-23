@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { ASK_USER } from '../groups';
+import { LARGE_CONTEXT_WINDOW } from '../../context/scaling';
+import { taskProgress } from '../../../shared/taskList';
 import { ToolError, defineTool } from '../types';
 
 /** How many questions a request may ask: more would turn the agent into a form. */
@@ -38,5 +40,35 @@ export const askUserTool = defineTool({
     return answer === undefined
       ? { content: `The user skipped the question. ${DECIDE}`, summary: 'skipped' }
       : { content: `The user answered: ${answer}`, summary: answer };
+  },
+});
+
+export const updateTasksTool = defineTool({
+  name: 'update_tasks',
+  risk: 'read',
+  minContextWindow: LARGE_CONTEXT_WINDOW,
+  description:
+    'Show the user the steps of a request that takes three or more. Send the whole list each time, with one step in progress. ' +
+    'Always call it in the same response as your other tool calls, never alone: a separate step costs time. Not for short requests.',
+  schema: z
+    .object({
+      tasks: z
+        .array(
+          z
+            .object({
+              text: z.string().trim().min(1).max(120).describe('What the step does, in a few words.'),
+              state: z.enum(['todo', 'doing', 'done']),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(12),
+    })
+    .strict(),
+  label: (a) => taskProgress(a.tasks),
+  async execute(a, ctx) {
+    ctx.setTasks?.(a.tasks);
+    const progress = taskProgress(a.tasks);
+    return { content: `Task list saved: ${progress} done.`, summary: progress };
   },
 });

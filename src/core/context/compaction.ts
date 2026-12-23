@@ -1,3 +1,4 @@
+import type { TaskItem } from '../../shared/taskList';
 import { TaggedStreamParser } from '../agent/taggedStream';
 import type { ChatProvider, ChatRequest, ModelConfig } from '../providers/types';
 import type { SessionMessage } from '../sessions/model';
@@ -92,6 +93,17 @@ function fairLimit(lengths: readonly number[], room: number): number {
   }
   return Infinity;
 }
+
+const TASKS_HEADING = '## Task list (exact)';
+
+/** A summary followed by the task list as it is: the summarizer must not reword it, nor drop a step. */
+export function withTaskList(summary: string, tasks: readonly TaskItem[] | undefined): string {
+  if (!tasks?.some((t) => t.state !== 'done')) return summary;
+  return `${summary}\n\n${TASKS_HEADING}\n${tasks.map((t) => `- [${t.state}] ${t.text}`).join('\n')}`;
+}
+
+/** The summary alone: an older list would contradict the current one. */
+export const withoutTaskList = (summary: string | undefined) => summary?.split(`\n\n${TASKS_HEADING}\n`)[0];
 
 const SHORT_RESULT = 600;
 

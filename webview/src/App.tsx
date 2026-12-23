@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useState } from 'react';
 import type { HostMessage } from '../../src/shared/protocol';
 import { ApprovalBar, QuestionBar, approvalCopy } from './components/Approval';
-import { Composer, RunStatus, WaitingMessage } from './components/Composer';
+import { Composer, RunStatus, TaskStrip, WaitingMessage } from './components/Composer';
 import { EmptyState } from './components/Home';
 import { HistoryView, Notices, ProvidersView, useSetupActive } from './components/Panels';
 import { Mark } from './components/primitives';
@@ -75,6 +75,7 @@ function ChatView() {
           </div>
         )}
         <Notices />
+        {app.tasks ? <TaskStrip tasks={app.tasks} /> : null}
         {app.waiting ? <WaitingMessage waiting={app.waiting} /> : null}
         {/* A pending decision sits right above the input, where the eyes already are, and takes the place of the run
             status ("Waiting for your approval" would only repeat it). */}

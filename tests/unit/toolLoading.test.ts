@@ -130,6 +130,7 @@ describe('tool units', () => {
       'apply_diff',
       'execute_terminal',
       'ask_user',
+      'update_tasks',
     ]);
   });
 
@@ -223,7 +224,10 @@ describe('on-demand loading in the agent loop', () => {
   it('sends every tool in registry order without load_tools when loading is not on demand', async () => {
     const t = setup(createBuiltinRegistry(), [[text('done')]]);
     await t.run({ settings });
-    expect(names(t.provider.requests[0])).toEqual(createBuiltinRegistry().all().map((tool) => tool.name));
+    expect(names(t.provider.requests[0])).toEqual(
+      // The task list needs a window of 32,768 tokens or more.
+      createBuiltinRegistry().all().map((tool) => tool.name).filter((name) => name !== 'update_tasks'),
+    );
     expect(system(t.provider.requests[0])).not.toContain('load_tools');
     expect(t.session.toolUnits).toBeUndefined();
   });

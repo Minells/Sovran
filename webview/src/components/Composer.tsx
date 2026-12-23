@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { AppState, EditorContextView, RunView } from '../../../src/shared/protocol';
+import { taskProgress, type TaskItem } from '../../../src/shared/taskList';
 import { APPROVAL_OPTIONS, approvalOption, nextApprovalMode } from '../lib/approvals';
 import { documentInfo, elapsed, fmtTokens, imageDescription, toolInfo } from '../lib/format';
 import { pastedImages, toBase64 } from '../lib/paste';
@@ -218,6 +219,36 @@ export function RunStatus({ run }: { run: RunView }) {
       <button type="button" className="sv-link-btn" title="Stop (Esc)" onClick={() => post({ type: 'cancel' })}>
         Stop
       </button>
+    </div>
+  );
+}
+
+const TASK_ICONS = { done: 'pass', doing: 'circle-filled', todo: 'circle-outline' } as const;
+
+/** The step in progress and how many are done; a click opens the whole list. */
+export function TaskStrip({ tasks }: { tasks: TaskItem[] }) {
+  const [open, setOpen] = useState(false);
+  const now = tasks.find((t) => t.state === 'doing') ?? tasks.find((t) => t.state === 'todo');
+  return (
+    <div className="sv-tasks">
+      <button type="button" className="sv-tasks__head" aria-expanded={open} aria-label={`Task list, ${taskProgress(tasks)} done: ${now?.text ?? ''}`} onClick={() => setOpen(!open)}>
+        <Icon name="checklist" />
+        <span className="sv-tasks__now" title={now?.text}>
+          {now?.text}
+        </span>
+        <span className="sv-tabular">{taskProgress(tasks)}</span>
+        <Icon name={open ? 'chevron-down' : 'chevron-up'} />
+      </button>
+      {open ? (
+        <ol className="sv-tasks__list">
+          {tasks.map((t, i) => (
+            <li key={i} data-state={t.state}>
+              <Icon name={TASK_ICONS[t.state]} label={t.state === 'done' ? 'Done' : t.state === 'doing' ? 'In progress' : 'To do'} />
+              <span>{t.text}</span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
     </div>
   );
 }

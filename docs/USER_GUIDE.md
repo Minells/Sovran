@@ -52,6 +52,7 @@ Core workspace tools include:
 | `apply_diff` | Applies several edits of this kind to one file at once |
 | `execute_terminal` | Runs a shell command after you approve it, or directly when it only reads |
 | `ask_user` | Asks you a question with ready answers |
+| `update_tasks` | Keeps the list of steps of a longer request, with a window of 32K tokens or more |
 
 **Semantic navigation.** In a trusted workspace, Plan and Act can list named symbols in a file with
 `list_document_symbols`, locate a definition with `go_to_definition`, and find usages with `find_references`.
@@ -183,6 +184,10 @@ the run, or it fails, the text and its files go back to the input. **Stop** is i
 **Questions with ready answers.** When a choice is yours, the model can ask, at most three times per request. Press
 <kbd>1</kbd> to <kbd>5</kbd>, use the arrows and <kbd>Enter</kbd>, or type another answer. <kbd>Esc</kbd> skips: Sovran
 then decides and says what it assumed. Turn it off in **Settings → Tools → Built-in tools → Questions to you**.
+
+**Task list.** For requests of three or more steps the model can keep a list. A strip above the input shows the step in
+progress and how many are done; click it for the whole list. It goes away when the request is finished, and it survives
+the summaries of a long chat word for word.
 
 The current mode is always visible in the composer and the status bar.
 

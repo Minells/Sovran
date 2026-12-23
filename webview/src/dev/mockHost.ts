@@ -809,6 +809,16 @@ function baseState(): AppState {
               },
             ]
           : [],
+    tasks:
+      params.get('tasks') === '1'
+        ? [
+            { text: 'Read the session module and its tests', state: 'done' },
+            { text: 'Make the TTL configurable', state: 'done' },
+            { text: 'Update the unit tests', state: 'doing' },
+            { text: 'Document SESSION_TTL in the README', state: 'todo' },
+            { text: 'Run the full test suite', state: 'todo' },
+          ]
+        : null,
     waiting: params.get('waiting') === '1' ? { text: 'Use 7200 seconds as the default instead', files: 0 } : null,
     context: {
       editor:

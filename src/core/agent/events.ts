@@ -35,6 +35,7 @@ export type AgentEvent =
   | { type: 'tools_loaded'; units: string[]; reason: ToolLoadReason; detail?: string[] }
   /** Units dropped when the chat's units were chosen afresh (another model, or after a compaction). */
   | { type: 'tools_unloaded'; units: string[] }
+  | { type: 'tasks' }
   | { type: 'compaction_started' }
   | { type: 'compacted'; compaction: CompactionState };
 

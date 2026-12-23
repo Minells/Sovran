@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import type { DocumentReader } from '../documents/reader';
 import type { ApprovalDetail, Question, ProcessPort, WorkspacePort } from '../ports';
 import type { CommandPartCheck } from '../permissions/commands';
+import type { TaskItem } from '../../shared/taskList';
 import type { ToolRisk } from '../permissions/policy';
 import type { ContextSource, ToolDisplay } from '../sessions/model';
 import type { WebFetchPort } from '../web/types';
@@ -30,6 +31,8 @@ export interface ToolContext {
   /** Files read or edited in this request: absolute path and the paths its protection depends on. */
   recentFiles?: Map<string, readonly string[]>;
   web?: WebFetchPort;
+  /** Replaces the task list of the chat. */
+  setTasks?: (tasks: TaskItem[]) => void;
   /** Asks the user a question: the answer, undefined when skipped, `limit` when too many were asked. */
   ask?: (question: Question) => Promise<string | undefined | 'limit'>;
 }
@@ -76,6 +79,8 @@ export interface ToolDefinition<A = unknown> {
    * theirs; absent means the always-offered core. MCP tools load with their server.
    */
   unit?: string;
+  /** Offered only when the model's window is known to be at least this large. */
+  minContextWindow?: number;
   /** Some read tools also require a trusted extension host (e.g. Git or network access). */
   requiresTrust?: boolean;
   /** Synchronous, side-effect-free live availability check. Returns a reason when unavailable. */

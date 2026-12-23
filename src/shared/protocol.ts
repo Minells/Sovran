@@ -2,6 +2,7 @@
  * Host ⇄ webview contract. The host is authoritative; the webview renders `AppState` and sends intents.
  * Every webview → host message is validated with `webviewMessageSchema` before it is handled.
  */
+import type { TaskItem } from './taskList';
 import { reasoningSchema } from '../core/config/providerSchemas';
 import type { FeatureResult } from './features';
 import type { ReasoningOptions } from '../core/providers/reasoning';
@@ -364,6 +365,8 @@ export interface AppState {
   approvals: ApprovalView[];
   /** A message written while the chat works, sent at its next step. */
   waiting: { text: string; files: number } | null;
+  /** The steps of the request in progress, while some are left. */
+  tasks: TaskItem[] | null;
   context: ComposerContextView;
   grants: { edits: boolean };
   usage: ContextUsageView | null;

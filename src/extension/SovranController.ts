@@ -670,6 +670,7 @@ export class SovranController implements vscode.Disposable {
       run: this.runs.get(session.id)?.view ?? null,
       approvals: this.approvals.viewsFor(session.id),
       waiting: this.waitingView(session.id),
+      tasks: this.tasksView(session),
       context: this.contextView(surface),
       grants: { edits: this.grantsFor(session.id).edits },
       planModel: this.providerStore.planModel,
@@ -1418,6 +1419,13 @@ export class SovranController implements vscode.Disposable {
     return shown?.post && !(shown.panel && !shown.panel.visible) ? shown : undefined;
   }
 
+  /** While the request goes on, or can be resumed; a finished one has nothing left to show. */
+  private tasksView(session: Session): AppState['tasks'] {
+    if (!session.tasks?.some((t) => t.state !== 'done')) return null;
+    const user = session.messages.findLast((m): m is UserMessage => m.role === 'user');
+    return this.runs.has(session.id) || canResume(user?.task) ? session.tasks : null;
+  }
+
   private waitingView(sessionId: string): AppState['waiting'] {
     const w = this.waiting.get(sessionId);
     return w ? { text: w.text, files: w.files.length } : null;
@@ -1551,7 +1559,7 @@ export class SovranController implements vscode.Disposable {
     };
     const run: ActiveRun = { sessionId: session.id, abort, view, stats: { durationMs: 0, steps: 0 } };
     this.runs.set(session.id, run);
-    this.surfaces.patchSession(session.id, { run: view });
+    this.surfaces.patchSession(session.id, { run: view, tasks: this.tasksView(session) });
     this.updateStatusBar();
     this.liveSessionsChanged();
     return run;
@@ -1574,6 +1582,9 @@ export class SovranController implements vscode.Disposable {
     const resumeAnchor = previous && session.messages.at(-1)?.id;
     user.task = { status: 'running', actions: previous?.actions.slice() ?? [], changes: previous?.changes.slice() ?? [] };
     const task = user.task;
+    // A list belongs to one request: a message that takes over from an unfinished one goes on with its list.
+    const before = session.messages.findLast((m): m is UserMessage => m.role === 'user');
+    if (!resume && (!before || before === user || before.task?.status === 'completed')) delete session.tasks;
     if (provider.auth?.type !== 'none' && !this.providerStore.hasKey(provider.id)) {
       this.surfaces.notice(
         'warning',
@@ -1708,6 +1719,7 @@ export class SovranController implements vscode.Disposable {
       this.endRun(session);
       this.surfaces.patchSession(session.id, {
         run: null,
+        tasks: this.tasksView(session),
         approvals: [],
         grants: { edits: this.grantsFor(session.id).edits },
       });
@@ -2088,6 +2100,9 @@ export class SovranController implements vscode.Disposable {
         return;
       case 'tool_phase':
         return setActivity({ phase: e.phase, label: e.label, toolName: e.toolName, callId: e.callId });
+      case 'tasks':
+        this.surfaces.patchSession(session.id, { tasks: this.tasksView(session) });
+        return this.schedulePersist(session);
       case 'tool_output': {
         if (!visible) return;
         return this.surfaces.queueOutput(session.id, e.callId, e.chunk);
