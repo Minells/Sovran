@@ -651,6 +651,20 @@ a {
   color: var(--sv-added);
 }
 
+.sv-new-problems {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 var(--sv-s1) 24px;
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+}
+
+.sv-new-problems .codicon {
+  color: var(--sv-warn);
+  font-size: 13px;
+}
+
 .sv-tool__meta .sv-minus {
   color: var(--sv-removed);
 }

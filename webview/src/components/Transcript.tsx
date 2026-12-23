@@ -153,6 +153,11 @@ export const ToolRow = memo(function ToolRow({
         </span>
         <Icon name="chevron-down" className="sv-tool__chevron" />
       </button>
+      {display?.kind === 'diff' && display.newProblems ? (
+        <div className="sv-new-problems" title="Errors that appeared with this edit. The model has seen them.">
+          <Icon name="warning" /> {display.newProblems} new problem{display.newProblems === 1 ? '' : 's'}
+        </div>
+      ) : null}
       {expanded ? (
         <div className="sv-tool__detail">
           {approval ? <ApprovalDetail approval={approval} /> : null}

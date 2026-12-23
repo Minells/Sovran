@@ -1127,6 +1127,15 @@ export class AgentRunner {
    * approval (a protected path, a Web URL) does not ask from here: it runs afterwards, on its own and in order, as if
    * the calls ran one by one. Returns the results in the order of the calls.
    */
+  /** Files read or edited so far in one request. */
+  private readonly recentFiles = new WeakMap<RunOptions, Map<string, readonly string[]>>();
+
+  private recentFilesOf(o: RunOptions): Map<string, readonly string[]> {
+    let files = this.recentFiles.get(o);
+    if (!files) this.recentFiles.set(o, (files = new Map()));
+    return files;
+  }
+
   private async executeReads(
     calls: readonly ToolCall[],
     o: RunOptions,
@@ -1260,6 +1269,7 @@ export class AgentRunner {
       signal: o.signal,
       settings: { ...this.toolSettings(o), protectedPaths: (o.policy?.() ?? o.settings.policy).protectedPaths },
       onOutput: (chunk) => o.emit({ type: 'tool_output', callId: call.id, chunk }),
+      recentFiles: this.recentFilesOf(o),
       mayRead: (paths) =>
         decide({
           toolName: 'read_file',

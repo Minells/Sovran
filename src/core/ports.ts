@@ -109,6 +109,14 @@ export interface WorkspacePort {
    * When supplied, absPath selects one exact file. Callers enforce workspace/protected-path boundaries.
    */
   diagnostics?(absPath?: string): readonly FileDiagnostics[];
+  /**
+   * The errors a language service finds in these files (absolute paths), also when no tab shows them. Files it knows
+   * nothing about are left out. Asked before an edit and, with `changed`, right after the first file was written.
+   */
+  fileErrors?(
+    absPaths: readonly string[],
+    options: { changed: boolean; signal: AbortSignal; timeoutMs: number },
+  ): Promise<readonly FileDiagnostics[]>;
   /** Queries an existing editor language provider. The query path is absolute. */
   querySemantic?(query: SemanticQuery, signal: AbortSignal): Promise<Iterable<SemanticLocation>>;
   openEditors(): string[];

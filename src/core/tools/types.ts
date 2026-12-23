@@ -24,6 +24,8 @@ export interface ToolContext {
   documents?: DocumentReader;
   /** Whether `read_file` could open these workspace-relative paths without asking. Absent means no. */
   mayRead?: (paths: readonly string[]) => boolean;
+  /** Files read or edited in this request: absolute path and the paths its protection depends on. */
+  recentFiles?: Map<string, readonly string[]>;
   web?: WebFetchPort;
 }
 

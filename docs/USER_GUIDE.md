@@ -49,7 +49,7 @@ Core workspace tools include:
 | `get_active_editor_context` | Reads the open file, selection, tabs and diagnostics |
 | `write_file` | Creates a new file or replaces one |
 | `edit_file` | Replaces one piece of text in a file. Small differences in how it was copied (indentation, spaces at the end of a line, typographic quotes) are tolerated when only one place matches |
-| `apply_diff` | Applies several exact edits to one file at once |
+| `apply_diff` | Applies several edits of this kind to one file at once |
 | `execute_terminal` | Runs a shell command after you approve it |
 
 **Semantic navigation.** In a trusted workspace, Plan and Act can list named symbols in a file with

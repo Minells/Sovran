@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DirEntry, EditorContext, EditorDiagnostic, FileDiagnostics, FileStat, TextSearchOptions, TextSearchResult, WorkspacePort, WorkspaceRoot } from '../../core/ports';
 import type { RipgrepSearch } from './RipgrepSearch';
+import type { FileErrors } from './FileErrors';
 import { querySemantic } from './VscodeSemanticNavigation';
 import { DEFAULT_EXCLUDES } from '../workspaceFilePolicy';
 const SEVERITY: Record<vscode.DiagnosticSeverity, EditorDiagnostic['severity']> = {
@@ -27,7 +28,10 @@ export class VscodeWorkspace implements WorkspacePort {
   readonly querySemantic = querySemantic;
   readonly searchText?: (o: TextSearchOptions) => Promise<TextSearchResult>;
 
-  constructor(ripgrep?: RipgrepSearch) {
+  readonly fileErrors?: WorkspacePort['fileErrors'];
+
+  constructor(ripgrep?: RipgrepSearch, errors?: FileErrors) {
+    if (errors) this.fileErrors = (files, o) => errors.check(files, o);
     if (ripgrep) this.searchText = (o) => ripgrep.search(o, this.roots().map((r) => r.path));
   }
 

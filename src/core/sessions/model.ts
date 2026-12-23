@@ -31,7 +31,7 @@ export type ContextOrigin = 'attachment' | 'editor' | 'stack' | 'definition' | '
 export type ContextSource = Pick<ContextAttachment, 'path' | 'startLine' | 'endLine' | 'origin' | 'detail' | 'truncated' | 'external'>;
 
 export type ToolDisplay =
-  | { kind: 'diff'; path: string; diff: string; added: number; removed: number; isNew: boolean }
+  | { kind: 'diff'; path: string; diff: string; added: number; removed: number; isNew: boolean; /** Errors that appeared with this edit. */ newProblems?: number }
   | {
       kind: 'command';
       command: string;

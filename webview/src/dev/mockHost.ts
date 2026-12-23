@@ -448,6 +448,7 @@ const autoConversation: SessionMessage[] = [
       added: 3,
       removed: 3,
       isNew: false,
+      newProblems: 1,
     },
   },
   {

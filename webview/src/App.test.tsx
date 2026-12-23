@@ -562,6 +562,25 @@ describe('v0.2 recovery & productivity', () => {
     expect(screen.getByText(/42 earlier messages summarized/).closest('details')).toHaveAttribute('open');
   });
 
+  it('says when an edit brought new errors', () => {
+    const state = doneTurn();
+    state.session!.messages.push(
+      { role: 'assistant', id: 'a2', content: '', createdAt: 0, toolCalls: [{ id: 'c', name: 'edit_file', arguments: '{"path":"src/a.ts"}' }] },
+      {
+        role: 'tool',
+        id: 't2',
+        toolCallId: 'c',
+        toolName: 'edit_file',
+        createdAt: 0,
+        status: 'success',
+        content: '',
+        display: { kind: 'diff', path: 'src/a.ts', diff: '', added: 1, removed: 1, isNew: false, newProblems: 2 },
+      },
+    );
+    mount(state);
+    expect(screen.getByText('2 new problems')).toBeInTheDocument();
+  });
+
   it('renders the compaction divider with the summary', () => {
     mount({
       ...doneTurn(),

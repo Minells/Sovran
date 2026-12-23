@@ -104,7 +104,7 @@ export const readFileTool = defineTool({
     const paths = await policyPaths(resolved, ctx.workspace);
     return { paths, approval: { kind: 'read', path: resolved.relative, reason: 'Protected file' }, state: resolved };
   },
-  async execute(a, ctx) {
+  async execute(a, ctx, prepared) {
     const resolved = await resolveAndVerify(a.path, ctx.workspace);
     const stat = await ctx.workspace.stat(resolved.absolute);
     if (!stat) throw new ToolError(`File not found: ${resolved.relative}. Use find_files to locate it.`);
@@ -114,6 +114,7 @@ export const readFileTool = defineTool({
     if (stat.size > (canConvert ? DOCUMENT_LIMITS.maxFileBytes : MAX_READ_BYTES)) {
       throw new ToolError(`${resolved.relative} is too large (${Math.round(stat.size / 1024)} KB) to read.`);
     }
+    ctx.recentFiles?.set(resolved.absolute, prepared.paths);
     const { text, source, cut } = await readText(resolved.absolute, resolved.relative, stat.size, ctx);
 
     const lines = text.split(/\r?\n/);
