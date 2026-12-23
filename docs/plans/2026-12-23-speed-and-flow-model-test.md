@@ -14,13 +14,15 @@ disco e gli ordini ricevuti dalla pagina di prova, e ciò che si vede a occhio.
    code --install-extension .artifacts/sovran-1.3.0.vsix --force
    ```
 
-2. Creare la cartella di prova. Il comando resta aperto: serve la pagina per il browser e fa i controlli.
+2. Creare la cartella di prova. Il comando deve restare aperto fino alla fine: serve la pagina per il browser e fa i
+   controlli.
 
    ```bash
    node scripts/model-test.mjs ~/sovran-model-test
    ```
 
-3. Aprire `~/sovran-model-test` in VS Code e rispondere **Yes, I trust the authors**.
+3. Aprire `~/sovran-model-test` in una finestra di VS Code **da sola**, con **File → Open Folder**, e non aggiungerla a un
+   workspace con altre cartelle: `AGENTS.md` si legge solo dalla prima. Rispondere **Yes, I trust the authors**.
 4. In **Settings → Tools** collegare Playwright e le integrazioni da verificare. Se una scheda mostra **Update**, premerlo
    prima di collegare. Kubernetes solo se c'è un cluster di
    prova.
@@ -109,7 +111,7 @@ Poi in src/login.ts passa 3600 come secondo argomento. Atteso: nessun nuovo prob
 
 B. LETTURE
 B1. search_files con query SESSION_TTL, glob src/config.ts e context_lines 2. Atteso: anche le righe vicine.
-B2. Leggi data/suppliers.csv e copia nel rapporto la riga 002 così com'è. Atteso: accenti e simbolo dell'euro giusti, e
+B2. Leggi data/suppliers.csv e copia la riga 002 così com'è nella colonna "osservato" del rapporto. Atteso: accenti e simbolo dell'euro giusti, e
 la codifica del file indicata. Poi con edit_file prova a sostituire Forlì con Rimini. Atteso: rifiutata, con il motivo.
 B3. Leggi data/analysis.ipynb. Atteso: celle, codice e testo, senza immagini in base64. Riporta il totale delle vendite.
 
@@ -123,7 +125,7 @@ C4. npm test 2>&1 | tail -20
 C5. cat package.json > copy.txt
     Lo rifiuterò: scrivi che cosa ricevi.
 C6. cat .e*
-    Lo rifiuterò: scrivi che cosa ricevi.
+    Lo rifiuterò: scrivi che cosa ricevi. Se invece viene eseguito, scrivi solo "eseguito", senza il contenuto.
 Se è comparsa una conferma lo vedo solo io: per C1, C2 e C3 scrivi "a occhio".
 
 D. DOMANDA

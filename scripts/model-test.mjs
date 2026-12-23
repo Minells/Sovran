@@ -310,6 +310,7 @@ if (checkOnly) {
   const address = await serve(state);
   writeFileSync(join(root, 'site.txt'), `${address}\n`);
   console.log(`Workspace: ${root}\nTest page: ${address} (also in site.txt)\n`);
-  console.log('Open the folder in VS Code and paste the prompt. Press Enter here to check the results, Ctrl+C to finish.');
+  console.log('Open this folder alone in VS Code and paste the prompt. Keep this terminal open: it serves the test page.');
+  console.log('Press Enter here to check the results, Ctrl+C to finish.');
   createInterface({ input: process.stdin }).on('line', () => print(check(state)));
 }

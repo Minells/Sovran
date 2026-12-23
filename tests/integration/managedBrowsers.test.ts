@@ -164,7 +164,9 @@ describe.skipIf(!storage)('real managed browser servers', () => {
         return { ...launch, args: [...launch.args!, '--headless'] };
       },
     });
-    const hub = new McpHub({ transports, logger: nullLogger, client: { name: 'sovran-test', version: '0.1.0' } });
+    let announced = 0;
+    const logger = { ...nullLogger, info: (line: string) => void (announced += Number(line.includes('tool list changed'))) };
+    const hub = new McpHub({ transports, logger, client: { name: 'sovran-test', version: '0.1.0' } });
     // What a chat sends in all: every earlier answer goes along with each later request.
     let inChat = 0;
     let sent = 0;
@@ -183,12 +185,16 @@ describe.skipIf(!storage)('real managed browser servers', () => {
         expect(target, name).toBeDefined();
         return target;
       };
+      const offered = hub.tools();
       const port = (shop.address() as { port: number }).port;
       expect(await call('browser_navigate', { url: `http://127.0.0.1:${port}/list` })).toContain('Page outline');
       expect(await call('browser_click', { target: await find('Add product 87') })).toContain('Cart: 1 item');
       expect(await call('browser_click', { target: await find('Checkout') })).toContain('heading "Checkout"');
       expect(await call('browser_type', { target: await find('Field 3'), text: 'Rome' })).toContain('Rome');
       expect(await call('browser_click', { target: await find('Save order') })).toContain('Order AB-1234 saved');
+      // The server announces its tools again after the first page: they are the same ones the model was offered.
+      expect(announced).toBeGreaterThan(0);
+      expect(hub.tools().every((tool, i) => tool === offered[i])).toBe(true);
       expect(inChat).toBeLessThanOrEqual(2_500);
       expect(sent).toBeLessThanOrEqual(15_000);
       process.stdout.write(`purchase: ${inChat} tokens in the chat, ${sent} sent\n`);

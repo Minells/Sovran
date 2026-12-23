@@ -46,6 +46,7 @@ context as before.
 
 ### Fixed
 
+- The first call after opening a page with Playwright was refused, because the server announces its tools again.
 - Search uses VS Code's ripgrep again in versions that moved it.
 
 ### Security

@@ -298,4 +298,38 @@ describe('reviewed tools across discovery and dispatch', () => {
       );
     },
   );
+
+  it('keeps the tools a server announces again unchanged, and replaces the ones that changed', async () => {
+    let update = (_: string) => {};
+    const info = vi.fn();
+    const transports = new MemoryTransports({
+      own: () => {
+        const srv = new McpServer({ name: 'own', version: '1' });
+        const add = (name: string) =>
+          srv.registerTool(name, { description: 'First.', inputSchema: z.object({ a: z.string() }) }, async () => ({ content: [] }));
+        add('same');
+        const other = add('other');
+        update = (description) => other.update({ description });
+        return srv;
+      },
+    });
+    const hub = new McpHub({ transports, logger: { ...nullLogger, info }, client: { name: 'sovran', version: '0' } });
+    hubs.push(hub);
+    hub.update([fromEntry({ id: 'own', command: 'own' })], true);
+    await until(() => hub.states()[0]?.status === 'connected');
+    const announced = () => info.mock.calls.filter(([line]) => line.includes('tool list changed')).length;
+    const [same, other] = hub.tools();
+
+    transports.servers.get('own')!.sendToolListChanged();
+    await until(() => announced() === 1);
+    expect(hub.tools()[0]).toBe(same);
+    expect(hub.tools()[1]).toBe(other);
+    expect(same!.unavailable?.()).toBeUndefined();
+
+    update('Second.');
+    await until(() => announced() === 2);
+    expect(hub.tools()[0]).toBe(same);
+    expect(hub.tools()[1]).not.toBe(other);
+    expect(other!.unavailable?.()).toMatch(/no longer available/);
+  });
 });

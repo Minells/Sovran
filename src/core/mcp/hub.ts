@@ -422,7 +422,15 @@ export class McpHub implements ToolSource {
       this.changed();
       return;
     }
-    conn.tools = (tools ?? []).filter((tool) => integrationToolAllowed(conn.config.managed, tool.name));
+    // Playwright announces the same list again after the first page. A tool that did not change stays the same object, so
+    // a call the model wrote from the earlier list is still valid (the runner compares objects).
+    const before = new Map(conn.tools.map((tool) => [tool.name, tool]));
+    conn.tools = (tools ?? [])
+      .filter((tool) => integrationToolAllowed(conn.config.managed, tool.name))
+      .map((tool) => {
+        const old = before.get(tool.name);
+        return old && JSON.stringify(old) === JSON.stringify(tool) ? old : tool;
+      });
     this.deps.logger.info(`MCP ${conn.config.id}: tool list changed · ${conn.tools.length} tools`);
     this.changed();
   }
