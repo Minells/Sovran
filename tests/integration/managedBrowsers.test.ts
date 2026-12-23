@@ -4,6 +4,7 @@ import type { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { McpHub } from '../../src/core/mcp/hub';
 import { fromEntry } from '../../src/core/mcp/config';
+import { estimateTokens } from '../../src/core/context/contextManager';
 import { integration } from '../../src/core/mcp/catalog';
 import { nullLogger } from '../../src/core/ports';
 import { ManagedMcpPackages } from '../../src/extension/adapters/ManagedMcpPackages';
@@ -123,4 +124,72 @@ describe.skipIf(!storage)('real managed browser servers', () => {
     },
     60_000,
   );
+
+  it('completes a purchase over a large page within the budget of ADR-046', async () => {
+    const items = Array.from(
+      { length: 120 },
+      (_, i) =>
+        `<article><div><h3><a href="/items/${i}/product-with-a-long-readable-slug-${i}?variant=blue">Product ${i}</a></h3></div><span>€ ${i + 5}</span><button onclick="this.textContent='Added ${i}';cart.textContent='Cart: 1 item'">Add product ${i}</button><a href="/compare?left=${i}">Compare</a></article>`,
+    ).join('');
+    const nav = Array.from({ length: 24 }, (_, i) => `<li><a href="/section/${i}?ref=top-${i}">Section ${i}</a></li>`).join('');
+    const fields = Array.from({ length: 24 }, (_, i) => `<label>Field ${i} <input name="f${i}"></label>`).join('<br>');
+    const pages: Record<string, string> = {
+      '/list': `<title>Catalog</title><nav><ul>${nav}</ul></nav><main><h1>Catalog</h1><p id="cart" role="status">Cart: 0 items</p>${items}<a href="/form">Checkout</a></main>`,
+      '/form': `<title>Checkout</title><main><h1>Checkout</h1><form onsubmit="event.preventDefault();document.querySelector('h1').textContent='Order AB-1234 saved'">${fields}<button>Save order</button></form></main>`,
+    };
+    const shop = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(pages[(req.url ?? '').split('?')[0]!] ?? '<title>None</title>');
+    });
+    await new Promise<void>((resolve) => shop.listen(0, '127.0.0.1', resolve));
+    const packages = new ManagedMcpPackages({
+      resources: `${process.cwd()}/resources/mcp`,
+      storage: storage!,
+      roots: () => [],
+      authorize() {},
+      changed() {},
+    });
+    const transports = new NodeMcpTransports({
+      variables: () => ({ env: process.env, userHome: storage! }),
+      token: async () => undefined,
+      managedLaunch: async (server) => {
+        const launch = await packages.launch(server);
+        return { ...launch, args: [...launch.args!, '--headless'] };
+      },
+    });
+    const hub = new McpHub({ transports, logger: nullLogger, client: { name: 'sovran-test', version: '0.1.0' } });
+    // What a chat sends in all: every earlier answer goes along with each later request.
+    let inChat = 0;
+    let sent = 0;
+    try {
+      const managed = { id: 'playwright' as const, profile: 'isolated' as const, version: integration('playwright').version };
+      hub.update([fromEntry({ id: 'playwright', command: 'node', timeoutSeconds: 30, managed })], true);
+      await until(() => ['connected', 'error'].includes(hub.states()[0]!.status), 20_000);
+      const call = async (tool: string, args: Record<string, unknown> = {}) => {
+        const result = await hub.callTool('playwright', tool, args, new AbortController().signal);
+        expect(result.isError, result.content).toBe(false);
+        sent += inChat += estimateTokens(result.content);
+        return result.content;
+      };
+      const find = async (name: string) => {
+        const target = new RegExp(`"${name}"[^\\n]*\\[ref=([^\\]]+)\\]`).exec(await call('browser_find', { text: name }))?.[1];
+        expect(target, name).toBeDefined();
+        return target;
+      };
+      const port = (shop.address() as { port: number }).port;
+      expect(await call('browser_navigate', { url: `http://127.0.0.1:${port}/list` })).toContain('Page outline');
+      expect(await call('browser_click', { target: await find('Add product 87') })).toContain('Cart: 1 item');
+      expect(await call('browser_click', { target: await find('Checkout') })).toContain('heading "Checkout"');
+      expect(await call('browser_type', { target: await find('Field 3'), text: 'Rome' })).toContain('Rome');
+      expect(await call('browser_click', { target: await find('Save order') })).toContain('Order AB-1234 saved');
+      expect(inChat).toBeLessThanOrEqual(2_500);
+      expect(sent).toBeLessThanOrEqual(15_000);
+      process.stdout.write(`purchase: ${inChat} tokens in the chat, ${sent} sent\n`);
+    } finally {
+      await hub.dispose();
+      packages.dispose();
+      shop.closeAllConnections();
+      await new Promise<void>((resolve) => shop.close(() => resolve()));
+    }
+  }, 60_000);
 });

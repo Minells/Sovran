@@ -31,6 +31,14 @@ import { ToolError, type AnyTool, type ToolResult } from '../tools/types';
 import { connectionKey, toolPolicy, transportOf, type McpServerConfig, type McpToolPolicy } from './config';
 import { commandNotFound, McpConfigError } from './launch';
 import { mcpToolName } from './naming';
+import {
+  FIND_RESULTS,
+  PageView,
+  compactDevtoolsSnapshot,
+  followsPage,
+  opensPage,
+  readableEvents,
+} from './pageView';
 import { formatToolResult } from './results';
 import type { McpStatus } from './status';
 
@@ -38,6 +46,8 @@ import type { McpStatus } from './status';
 const CONNECT_TIMEOUT_MS = 120_000;
 /** A request that keeps reporting progress may run this long in total. */
 const MAX_TOTAL_MS = 3_600_000;
+/** How long the page may take to be read after an action; the action's own answer does not depend on it. */
+const PAGE_TIMEOUT_MS = 10_000;
 const MAX_DESCRIPTION = 1024;
 const MAX_ARGUMENTS_SHOWN = 8000;
 /** Lines of the server's stderr kept to explain a failure. */
@@ -120,6 +130,8 @@ interface Connection {
   tools: Tool[];
   /** Definitions remain stable across policy-only updates, but not discovery or reconnects. */
   definitions: WeakMap<Tool, AnyTool>;
+  /** What the model knows of the page in a managed Playwright browser. */
+  page: PageView;
   server?: { name: string; version: string };
   stderr: string[];
   /** When the current connection was made, to tell a working server that stopped from one that crashes at start. */
@@ -218,6 +230,7 @@ export class McpHub implements ToolSource {
         status: config.enabled ? 'stopped' : 'disabled',
         tools: [],
         definitions: new WeakMap(),
+        page: new PageView(),
         stderr: [],
         attempts: 0,
       };
@@ -261,6 +274,7 @@ export class McpHub implements ToolSource {
     conn.error = undefined;
     conn.stderr = [];
     conn.tools = [];
+    conn.page.forget();
     this.changed();
     let client: Client | undefined;
     try {
@@ -593,16 +607,56 @@ export class McpHub implements ToolSource {
     const problem = integrationCallProblem(conn.config.managed, tool, args);
     if (problem) throw new ToolError(problem);
     const timeout = conn.config.timeoutSeconds * 1000;
+    const playwright = conn.config.managed?.id === 'playwright';
     try {
       const result = await conn.client.callTool(
-        { name: tool, arguments: args },
+        {
+          name: tool,
+          arguments: playwright && tool === 'browser_find' ? { maxResults: FIND_RESULTS, ...args } : args,
+        },
         { signal, timeout, resetTimeoutOnProgress: true, maxTotalTimeout: MAX_TOTAL_MS },
       );
       const formatted = formatToolResult(result);
+      if (!formatted.isError) {
+        if (playwright) formatted.text = await this.followPage(conn, tool, args, formatted.text, signal);
+        else if (conn.config.managed?.id === 'devtools' && tool === 'take_snapshot')
+          formatted.text = compactDevtoolsSnapshot(formatted.text);
+      }
       return { content: formatted.text, isError: formatted.isError, ...(summary ? { summary } : {}) };
     } catch (e) {
       if (signal.aborted) throw e;
       throw new ToolError(this.describeCallFailure(e, conn));
+    }
+  }
+
+  /** The answer of a Playwright tool with a shorter snapshot, or with what the action did to the page (ADR-046). */
+  private async followPage(
+    conn: Connection,
+    tool: string,
+    args: Record<string, unknown>,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    if (tool === 'browser_snapshot')
+      return conn.page.snapshot(text, args.target === undefined && args.depth === undefined);
+    const answer = readableEvents(text);
+    if (!followsPage(tool, args)) {
+      if (tool === 'browser_close' || args.action === 'close') conn.page.forget();
+      return answer;
+    }
+    // With the snapshot turned off, the page does not reach the model by another way.
+    if (!conn.client || toolPolicy(conn.config, 'browser_snapshot') === 'off') return answer;
+    try {
+      const result = await conn.client.callTool(
+        { name: 'browser_snapshot', arguments: {} },
+        { signal, timeout: PAGE_TIMEOUT_MS },
+      );
+      const snapshot = formatToolResult(result);
+      // An open dialog or a closed page: the answer already says so.
+      return snapshot.isError ? answer : conn.page.after(answer, snapshot.text, opensPage(tool));
+    } catch (e) {
+      this.deps.logger.debug(`MCP ${conn.config.id}: could not read the page: ${this.clean(String(e))}`);
+      return answer;
     }
   }
 

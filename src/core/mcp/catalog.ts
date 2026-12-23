@@ -346,6 +346,9 @@ export function integrationArguments(managed: ManagedIntegration): string[] {
     return [
       ...browserConnectionArguments(managed),
       '--no-webmcp',
+      // Sovran asks for the page itself and shortens it (ADR-046).
+      '--snapshot-mode',
+      'none',
       '--image-responses',
       'omit',
       '--redact-url-params',
@@ -545,6 +548,7 @@ const PLAYWRIGHT_TOOLS = [
   'browser_navigate',
   'browser_navigate_back',
   'browser_snapshot',
+  'browser_find',
   'browser_click',
   'browser_type',
   'browser_fill_form',
@@ -709,7 +713,7 @@ export function integrationCallProblem(
   )
     return 'Read the pull request first and provide its full head commit SHA as expectedHeadSha.';
   if (!managed || !['playwright', 'devtools'].includes(managed.id)) return;
-  if (['filename', 'filePath'].some((key) => args[key] !== undefined))
+  if (['filename', 'filePath', 'requestFilePath', 'responseFilePath'].some((key) => args[key] !== undefined))
     return 'Managed browser tools cannot save results to a caller-selected path. Request an inline result instead.';
   if (['browser_navigate', 'new_page'].includes(tool)) {
     try {
