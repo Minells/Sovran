@@ -75,6 +75,13 @@ describe.skipIf(!storage)('real managed browser servers', () => {
         expect(pid).toBeGreaterThan(0);
         const names = hub.states()[0]!.tools.map((tool) => tool.name);
         expect(names.length).toBeGreaterThan(5);
+        const definitions = hub
+          .tools()
+          .map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, parameters } }));
+        const tokens = estimateTokens(JSON.stringify(definitions));
+        process.stdout.write(`${id}: ${definitions.length} definitions, ${tokens} tokens\n`);
+        expect(tokens).toBeLessThan(id === 'playwright' ? 2_500 : 2_000);
+        expect(JSON.stringify(definitions)).not.toMatch(/"(filename|\w*[fF]ilePath)"/);
         expect(names).not.toContain('browser_evaluate');
         expect(names).not.toContain('evaluate_script');
         expect(names).not.toContain('browser_file_upload');

@@ -1,4 +1,5 @@
 /** Reviewed optional integrations. This metadata never starts or installs a server. */
+import { browserToolDescription } from './browserTools';
 import type { McpAuth } from './rules';
 import { integrationWriteTools, integrationWriteProblem, reviewedWriteDescription } from './writes';
 
@@ -690,8 +691,12 @@ export function reviewedToolDescription(
 ): string | undefined {
   const writeDescription = reviewedWriteDescription(managed, tool);
   if (writeDescription) return writeDescription;
+  if (isManagedBrowser(managed)) return browserToolDescription(tool);
   return managed?.id === 'context7' && Object.hasOwn(CONTEXT7_TOOLS, tool) ? CONTEXT7_TOOLS[tool] : undefined;
 }
+export const isManagedBrowser = (managed: ManagedIntegration | undefined) =>
+  managed?.id === 'playwright' || managed?.id === 'devtools';
+
 /** Managed browser tools return text; saving a result to a caller-selected host path is outside these profiles. */
 export function integrationCallProblem(
   managed: ManagedIntegration | undefined,
@@ -712,7 +717,7 @@ export function integrationCallProblem(
     (typeof args.expectedHeadSha !== 'string' || !/^[0-9a-f]{40}$/i.test(args.expectedHeadSha))
   )
     return 'Read the pull request first and provide its full head commit SHA as expectedHeadSha.';
-  if (!managed || !['playwright', 'devtools'].includes(managed.id)) return;
+  if (!isManagedBrowser(managed)) return;
   if (['filename', 'filePath', 'requestFilePath', 'responseFilePath'].some((key) => args[key] !== undefined))
     return 'Managed browser tools cannot save results to a caller-selected path. Request an inline result instead.';
   if (['browser_navigate', 'new_page'].includes(tool)) {

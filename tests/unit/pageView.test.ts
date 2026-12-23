@@ -2,7 +2,8 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { integration } from '../../src/core/mcp/catalog';
+import { browserToolParameters } from '../../src/core/mcp/browserTools';
+import { integration, integrationCallProblem } from '../../src/core/mcp/catalog';
 import { fromEntry } from '../../src/core/mcp/config';
 import { McpHub } from '../../src/core/mcp/hub';
 import { compactDevtoolsSnapshot, compactSnapshot, pageChanges, pageOutline } from '../../src/core/mcp/pageView';
@@ -79,6 +80,48 @@ describe('a shorter page', () => {
         '## Latest page snapshot\nuid=1_0 RootWebArea "Shop" url="http://localhost/"\n  uid=1_3 status atomic live="polite" relevant="additions text"\n    uid=1_4 "Cart: 0"\n  uid=1_7 link "First" url="http://localhost/a"',
       ),
     ).toBe('## Latest page snapshot\nRootWebArea "Shop" url="http://localhost/"\n  status\n    "Cart: 0"\n  link "First"');
+  });
+});
+
+describe('definitions of the browser tools', () => {
+  it('keep names, types and unknown parameters, without what Sovran refuses', () => {
+    const type = { type: 'string' };
+    const value = { ...type, description: 'Long' };
+    expect(
+      browserToolParameters({
+        type: 'object',
+        properties: {
+          target: { ...type, description: 'A long description' },
+          filename: type,
+          fresh: { ...type, description: 'New in a later version' },
+          fields: { type: 'array', items: { type: 'object', properties: { value, filename: type }, required: ['value'] } },
+        },
+        required: ['target'],
+      }),
+    ).toEqual({
+      type: 'object',
+      properties: {
+        target: { ...type, description: 'Element reference, such as e12, or a unique selector' },
+        fresh: { ...type, description: 'New in a later version' },
+        fields: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              value: { ...type, description: '"true" or "false" for a checkbox, the option text for a combobox' },
+            },
+            required: ['value'],
+          },
+        },
+      },
+      required: ['target'],
+    });
+  });
+
+  it('refuse every parameter that writes to a path', () => {
+    const managed = { id: 'devtools' as const, profile: 'isolated' as const, version: integration('devtools').version };
+    for (const key of ['filePath', 'requestFilePath', 'responseFilePath'])
+      expect(integrationCallProblem(managed, 'get_network_request', { pageId: 1, [key]: 'x' })).toMatch(/cannot save/);
   });
 });
 

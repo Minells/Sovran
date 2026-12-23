@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { isIntegrationWrite, reviewedWriteApprovalArguments, reviewedWriteParameters } from './writes';
 import {
   integrationCallProblem,
+  isManagedBrowser,
   integrationDiscoveryProblem,
   integrationToolAllowed,
   integrationToolRequiresApproval,
@@ -31,6 +32,7 @@ import { ToolError, type AnyTool, type ToolResult } from '../tools/types';
 import { connectionKey, toolPolicy, transportOf, type McpServerConfig, type McpToolPolicy } from './config';
 import { commandNotFound, McpConfigError } from './launch';
 import { mcpToolName } from './naming';
+import { browserToolParameters } from './browserTools';
 import {
   FIND_RESULTS,
   PageView,
@@ -161,7 +163,8 @@ function hintsOf(tool: Tool, server: McpServerConfig): McpToolHint[] {
 function parametersOf(tool: Tool, server: McpServerConfig): Record<string, unknown> {
   const upstream = (tool.inputSchema ?? {}) as Record<string, unknown>;
   const { $schema: _ignored, ...schema } =
-    reviewedWriteParameters(server.managed, tool.name, upstream) ?? upstream;
+    reviewedWriteParameters(server.managed, tool.name, upstream) ??
+    (isManagedBrowser(server.managed) ? browserToolParameters(upstream) : upstream);
   const object = { ...schema, type: 'object', properties: (schema.properties as object | undefined) ?? {} };
   return JSON.stringify(object).length > MAX_SCHEMA_CHARS
     ? { type: 'object', properties: {}, additionalProperties: true }
@@ -260,6 +263,7 @@ export class McpHub implements ToolSource {
     await Promise.all([...this.connections.values()].map((c) => this.stop(c)));
     await Promise.all(this.closing.values());
     this.connections.clear();
+    this.cache = undefined;
   }
 
   private stale(conn: Connection, generation: number) {
