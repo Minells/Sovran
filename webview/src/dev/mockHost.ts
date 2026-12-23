@@ -791,6 +791,7 @@ function baseState(): AppState {
               },
             ]
           : [],
+    waiting: params.get('waiting') === '1' ? { text: 'Use 7200 seconds as the default instead', files: 0 } : null,
     context: {
       editor:
         params.get('editor') === 'outside'
@@ -1045,6 +1046,15 @@ onPost((m) => {
   switch (m.type) {
     case 'ready':
       return send({ type: 'state', state });
+    case 'send':
+      if (!state.run) break;
+      state = { ...state, waiting: { text: [state.waiting?.text, m.text].filter(Boolean).join('\n\n'), files: 0 } };
+      return send({ type: 'patch', patch: { waiting: state.waiting } });
+    case 'editWaiting':
+    case 'removeWaiting':
+      if (m.type === 'editWaiting' && state.waiting) send({ type: 'returnText', text: state.waiting.text });
+      state = { ...state, waiting: null };
+      return send({ type: 'patch', patch: { waiting: null } });
     case 'setMode':
       return patchTools({ mode: m.mode });
     case 'setToolGroup':

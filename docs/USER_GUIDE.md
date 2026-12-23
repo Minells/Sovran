@@ -174,6 +174,11 @@ wrapped lines, and the proposal's diff editor has **Apply** and **Reject** butto
 **Always allow…** adds a command's prefix (for example `npm test`) to your allowed commands after showing you exactly
 what will be allowed, and **Reject with feedback…** tells Sovran what to do instead.
 
+**Write while Sovran works.** A message sent during a run waits above the input and reaches the model at its next step,
+as a message of its own with its own **Undo changes**. Edit or remove it while it waits; more text joins it. If you stop
+the run, or it fails, the text and its files go back to the input. **Stop** is in the status line, and
+<kbd>Esc</kbd> stops too.
+
 The current mode is always visible in the composer and the status bar.
 
 **Built for imperfect servers.** "OpenAI-compatible" covers a wide range of behavior, so Sovran detects what each model supports:

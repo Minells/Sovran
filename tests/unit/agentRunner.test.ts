@@ -508,8 +508,8 @@ describe('AgentRunner context overflow', () => {
   /** Earlier exchanges that fit the budget by Sovran's estimate. */
   const history = (session: Session) => {
     const earlier = [1, 2, 3].flatMap((n) => [
-      { role: 'user' as const, id: `q${n}`, content: `question ${n} ${'x'.repeat(1800)}`, createdAt: 0 },
-      { role: 'assistant' as const, id: `a${n}`, content: `answer ${n} ${'y'.repeat(1800)}`, createdAt: 0 },
+      { role: 'user' as const, id: `q${n}`, content: `question ${n} ${'x'.repeat(1750)}`, createdAt: 0 },
+      { role: 'assistant' as const, id: `a${n}`, content: `answer ${n} ${'y'.repeat(1750)}`, createdAt: 0 },
     ]);
     session.messages.unshift(...earlier);
   };

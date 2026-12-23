@@ -38,7 +38,8 @@ export type AgentEvent =
   | { type: 'compaction_started' }
   | { type: 'compacted'; compaction: CompactionState };
 
-export type RunEndReason = 'completed' | 'cancelled' | 'max_iterations' | 'error';
+/** `continued`: the user wrote something meanwhile, and a new run takes over with that message. */
+export type RunEndReason = 'completed' | 'continued' | 'cancelled' | 'max_iterations' | 'error';
 
 export interface RunOutcome {
   reason: RunEndReason;

@@ -119,6 +119,8 @@ export interface RunOptions {
   mode: AgentMode;
   settings: AgentSettings;
   grants: SessionGrants;
+  /** Asked between two steps: true ends the run there, with `continued`. */
+  yieldNow?: () => boolean;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
   /** The user's instructions from Sovran's settings, sent in the system prompt of every request. */
@@ -467,6 +469,8 @@ export class AgentRunner {
 
       const stopped = await this.runCalls(o, turn.calls, built.offered, built.loadable, state);
       if (stopped) return stopped;
+      // Every call has its result: the chat is ready for another message.
+      if (o.yieldNow?.()) return { reason: 'continued' };
     }
 
     o.emit({

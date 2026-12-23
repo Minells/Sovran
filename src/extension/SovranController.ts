@@ -21,6 +21,7 @@ import { CORE_UNIT, unitOf } from '../core/tools/loading';
 import type { RoutingHints } from '../core/tools/routing';
 import { estimateTokens } from '../core/context/contextManager';
 import { isProtectedPath } from '../core/permissions/policy';
+import { IMAGE_LIMITS } from '../core/images/images';
 import type { ApprovalPort, DocumentConverterPort, ImageStorePort, WorkspacePort } from '../core/ports';
 import type { CapabilityStore } from '../core/providers/capabilities';
 import { REASONING_EFFORTS } from '../core/providers/reasoning';
@@ -82,7 +83,7 @@ import { exportChat } from './exportChat';
 import { ApprovalCoordinator } from './approvals';
 import { ProviderStore } from './providerStore';
 import { SIDEBAR, SurfaceHub, type PanelHost, type Surface } from './surfaces';
-import { AttachmentService, type AttachmentTarget } from './attachments';
+import { AttachmentService, type AttachedFile, type AttachmentTarget } from './attachments';
 import type { McpHost } from './mcpHost';
 import type { HostLogger, ProviderSecrets, SovranStatusBar } from './services';
 
@@ -123,6 +124,14 @@ interface ActiveRun {
   stats: TaskStats;
 }
 
+/** A message written while the chat was working: it is sent when the run reaches its next step, or ends. */
+interface WaitingMessage {
+  user: UserMessage;
+  /** What the user typed, and the files as they were attached, to give both back. */
+  text: string;
+  files: AttachedFile[];
+}
+
 /** Editor tab titles longer than this are shortened; the full title is in the chat header. */
 const MAX_TAB_TITLE = 40;
 
@@ -161,6 +170,8 @@ export class SovranController implements vscode.Disposable {
   private readonly surfaces: SurfaceHub;
   /** Runs in progress, by session id. Each chat runs on its own, so chats in different tabs work in parallel. */
   private readonly runs = new Map<string, ActiveRun>();
+  /** At most one per chat; with no run in progress, one that could not be given back yet (its chat is not on screen). */
+  private readonly waiting = new Map<string, WaitingMessage>();
   private readonly approvals: ApprovalCoordinator;
   /** Files, documents and images for the next message of each surface. */
   private readonly attachments: AttachmentService;
@@ -181,10 +192,7 @@ export class SovranController implements vscode.Disposable {
           this.surfaces.patchSession(sessionId, { approvals: this.approvals.viewsFor(sessionId) });
           this.liveSessionsChanged();
         },
-        visible: (sessionId) => {
-          const shown = this.surfaces.surfaceFor(sessionId);
-          return !!shown?.post && !(shown.panel && !shown.panel.visible);
-        },
+        visible: (sessionId) => !!this.onScreen(sessionId),
         reveal: (sessionId) => {
           const s = this.surfaces.surfaceFor(sessionId);
           void (s ? this.revealSurface(s) : this.openInEditor(sessionId));
@@ -405,6 +413,7 @@ export class SovranController implements vscode.Disposable {
   private sendState(surface: Surface) {
     this.surfaces.flush();
     this.surfaces.sendTo(surface, { type: 'state', state: this.snapshot(surface) });
+    if (!this.runs.has(surface.session.id)) this.giveBack(surface.session.id);
   }
 
   private tabTitle(session: Session): string {
@@ -474,6 +483,10 @@ export class SovranController implements vscode.Disposable {
           return await this.sendPrompt(surface, msg.text);
         case 'cancel':
           return this.cancel(surface.session.id);
+        case 'editWaiting':
+          return this.giveBack(surface.session.id);
+        case 'removeWaiting':
+          return this.setWaiting(surface.session.id, undefined);
         case 'approval':
           return await this.approvals.resolve(
             msg.id,
@@ -656,6 +669,7 @@ export class SovranController implements vscode.Disposable {
       session: { id: session.id, title: session.title, messages: session.messages },
       run: this.runs.get(session.id)?.view ?? null,
       approvals: this.approvals.viewsFor(session.id),
+      waiting: this.waitingView(session.id),
       context: this.contextView(surface),
       grants: { edits: this.grantsFor(session.id).edits },
       planModel: this.providerStore.planModel,
@@ -1012,6 +1026,7 @@ export class SovranController implements vscode.Disposable {
     );
     if (choice !== 'Delete') return;
     this.deleted.add(id);
+    this.waiting.delete(id);
     this.cancel(id);
     this.cancelPersist(id);
     await this.deps.repo.delete(id);
@@ -1367,14 +1382,6 @@ export class SovranController implements vscode.Disposable {
 
   private async sendPrompt(surface: Surface, text: string) {
     const session = surface.session;
-    if (this.runs.has(session.id)) {
-      this.surfaces.notice(
-        'warning',
-        'Sovran is still working in this chat. Stop it before sending another message.',
-        surface,
-      );
-      return;
-    }
     const slash = parseSlash(text);
     const command = slash ? this.commands.find((c) => c.name === slash.name) : undefined;
     if (command?.kind === 'action') {
@@ -1389,13 +1396,87 @@ export class SovranController implements vscode.Disposable {
       ...(command ? { display: text } : {}),
       createdAt: Date.now(),
     };
-    const attachments = await this.attachments.collect(this.attachTarget(surface));
-    if (attachments.length) user.attachments = attachments;
-    const images = await this.attachments.collectImages(this.attachTarget(surface), session.id);
-    if (images.length) user.images = images;
+    // Taken at once: a file attached while these are read belongs to the message after this one.
+    const target = this.attachTarget(surface);
+    const files = surface.attachments;
     surface.attachments = [];
+    const attachments = await this.attachments.collect(target);
+    if (attachments.length) user.attachments = attachments;
+    const images = await this.attachments.collectImages(target, session.id);
+    if (images.length) user.images = images;
     this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
-    await this.startRun(session, user);
+    // Nothing is awaited from here to the start of the run, so a message is never lost between two runs.
+    if (this.runs.has(session.id)) this.wait(session.id, { user, text, files });
+    else await this.startRun(session, user);
+  }
+
+  // ------------------------------------------------------------------ messages written while a chat works
+
+  /** The surface where the user can see the chat now, if any. */
+  private onScreen(sessionId: string): Surface | undefined {
+    const shown = this.surfaces.surfaceFor(sessionId);
+    return shown?.post && !(shown.panel && !shown.panel.visible) ? shown : undefined;
+  }
+
+  private waitingView(sessionId: string): AppState['waiting'] {
+    const w = this.waiting.get(sessionId);
+    return w ? { text: w.text, files: w.files.length } : null;
+  }
+
+  private setWaiting(sessionId: string, message: WaitingMessage | undefined) {
+    if (message) this.waiting.set(sessionId, message);
+    else if (!this.waiting.delete(sessionId)) return;
+    this.surfaces.patchSession(sessionId, { waiting: this.waitingView(sessionId) });
+  }
+
+  /** Sent at the next step of the run; what is written after it joins it. */
+  private wait(sessionId: string, next: WaitingMessage) {
+    const first = this.waiting.get(sessionId);
+    if (!first) return this.setWaiting(sessionId, next);
+    const a = first.user;
+    const b = next.user;
+    const display = a.display ?? b.display;
+    const attachments = [...(a.attachments ?? []), ...(b.attachments ?? [])].filter(
+      (file, i, all) => all.findIndex((f) => f.path === file.path && f.startLine === file.startLine) === i,
+    );
+    const images = [...(a.images ?? []), ...(b.images ?? [])].filter(
+      (image, i, all) => all.findIndex((other) => other.id === image.id) === i,
+    );
+    const text = `${first.text}\n\n${next.text}`;
+    this.setWaiting(sessionId, {
+      text,
+      files: [...first.files, ...next.files],
+      user: {
+        ...b,
+        content: `${a.content}\n\n${b.content}`,
+        ...(display !== undefined ? { display: text } : {}),
+        ...(attachments.length ? { attachments } : {}),
+        ...(images.length ? { images: images.slice(0, IMAGE_LIMITS.maxPerMessage) } : {}),
+      },
+    });
+  }
+
+  /** Puts the waiting message back in the input, with its files. Not on screen, it stays until its chat is shown. */
+  private giveBack(sessionId: string) {
+    const w = this.waiting.get(sessionId);
+    const surface = this.onScreen(sessionId);
+    if (!w || !surface) return;
+    this.setWaiting(sessionId, undefined);
+    surface.attachments = [
+      ...w.files,
+      ...surface.attachments.filter((a) => !w.files.some((f) => f.path === a.path)),
+    ];
+    this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
+    this.surfaces.sendTo(surface, { type: 'returnText', text: w.text });
+  }
+
+  /** After a run: sends the waiting message, or gives it back when the run was stopped or failed. */
+  private async sendWaiting(session: Session, ended: 'done' | 'stopped') {
+    const w = this.waiting.get(session.id);
+    if (!w) return;
+    if (ended === 'stopped' || !this.resolveModel(session)) return this.giveBack(session.id);
+    this.setWaiting(session.id, undefined);
+    await this.startRun(session, { ...w.user, createdAt: Date.now() });
   }
 
   private resolveModel(session: Session): { provider: ProviderConfig; model: ModelConfig } | undefined {
@@ -1570,6 +1651,7 @@ export class SovranController implements vscode.Disposable {
         settings,
         grants: this.grantsFor(session.id),
         signal: run.abort.signal,
+        yieldNow: () => this.waiting.has(session.id),
         emit: (e) => this.onAgentEvent(session, e),
         userInstructions: this.settings.customInstructions,
         projectInstructions: instructions?.content,
@@ -1630,6 +1712,7 @@ export class SovranController implements vscode.Disposable {
         grants: { edits: this.grantsFor(session.id).edits },
       });
     }
+    await this.sendWaiting(session, task.status === 'cancelled' || task.status === 'error' ? 'stopped' : 'done');
   }
 
   /**
@@ -1903,6 +1986,7 @@ export class SovranController implements vscode.Disposable {
       await this.persist(session);
       this.surfaces.patchSession(session.id, { run: null });
     }
+    await this.sendWaiting(session, run.abort.signal.aborted ? 'stopped' : 'done');
   }
 
   /** Attaches a workspace file named by the webview (`@` mention, attach menu). */

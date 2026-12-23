@@ -24,7 +24,7 @@ export interface TaskAction {
 }
 
 export interface TaskState {
-  status: 'running' | 'completed' | 'cancelled' | 'max_iterations' | 'error' | 'interrupted';
+  status: 'running' | 'completed' | 'continued' | 'cancelled' | 'max_iterations' | 'error' | 'interrupted';
   actions: TaskAction[];
   changes: TaskChange[];
   context?: ContextSource[];
@@ -59,7 +59,7 @@ export function addTaskStats(a: TaskStats | undefined, b: TaskStats): TaskStats 
 }
 
 export function canResume(task: TaskState | undefined): task is TaskState {
-  return !!task && task.status !== 'running' && task.status !== 'completed';
+  return !!task && !['running', 'completed', 'continued'].includes(task.status);
 }
 
 /** Recognize direct test runners conservatively. Shell composition can hide their actual exit status. */

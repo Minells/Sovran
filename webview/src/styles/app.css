@@ -1137,6 +1137,32 @@ a {
   font-weight: 600;
 }
 
+/* A message written while Sovran works, waiting for the next step. */
+.sv-queued {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-s2);
+  margin: var(--sv-s2) var(--sv-s3);
+  padding: 2px var(--sv-s1) 2px var(--sv-s3);
+  border: 1px dashed var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  font-size: var(--sv-text-sm);
+}
+
+.sv-queued__when {
+  flex: none;
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+}
+
+.sv-queued__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sv-pulse {
   width: 6px;
   height: 6px;

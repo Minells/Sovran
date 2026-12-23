@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { ApprovalView, McpToolHint } from '../../../src/shared/protocol';
 import { hasShellMetacharacters } from '../../../src/core/permissions/shell';
 import { approvalOption } from '../lib/approvals';
@@ -123,10 +123,16 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
   const [allowEntry, setAllowEntry] = useState('');
   const armed = useRef(false);
 
-  useEffect(() => {
-    const t = setTimeout(() => (armed.current = true), ARM_MS);
-    return () => clearTimeout(t);
+  const arming = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const arm = useCallback(() => {
+    armed.current = false;
+    clearTimeout(arming.current);
+    arming.current = setTimeout(() => (armed.current = true), ARM_MS);
   }, []);
+  useEffect(() => {
+    arm();
+    return () => clearTimeout(arming.current);
+  }, [arm]);
 
   const allowError =
     step !== 'allow' || d.kind !== 'command'
@@ -151,6 +157,8 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
 
   // Enter and Escape decide while no form is open. An Effect Event reads the checkbox as it is at the key press.
   const onKey = useEffectEvent((e: KeyboardEvent) => {
+    // This Enter sent a message: the second one of a double press must not approve.
+    if (e.key === 'Enter' && e.defaultPrevented) arm();
     const decision = approvalKey(e);
     if (!decision) return;
     e.preventDefault();

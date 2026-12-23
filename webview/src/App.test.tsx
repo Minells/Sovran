@@ -28,6 +28,7 @@ const baseState = (over: Partial<AppState> = {}): AppState => ({
   session: { id: 's', title: 'New chat', messages: [] },
   run: null,
   approvals: [],
+  waiting: null,
   context: { editor: { path: 'src/a.ts', label: 'a.ts' }, includeEditor: true, attachments: [] },
   grants: { edits: false },
   approvalMode: 'ask',
@@ -161,7 +162,7 @@ describe('App', () => {
     });
     const { container } = mount(baseState({ run: run({ tokens: 128_400 }) }));
     const line = () => container.querySelector('.sv-run')!.textContent;
-    expect(line()).toMatch(/^Reading 128k tokens · 34sstep 7\/80 · 2m 41s$/);
+    expect(line()).toMatch(/^Reading 128k tokens · 34sstep 7\/80 · 2m 41sStop$/);
     expect(container.querySelector('.sv-run__label')).not.toHaveAttribute('title');
     // Small requests are read at once.
     host({ type: 'patch', patch: { run: run({ tokens: 7_999 }) } });
@@ -417,6 +418,33 @@ describe('App', () => {
     expect(screen.getByLabelText('Stop the agent')).toBeInTheDocument();
     fireEvent.keyDown(screen.getByLabelText('Message Sovran'), { key: 'Escape' });
     expect(sent).toContainEqual({ type: 'cancel' });
+  });
+
+  it('sends while running, shows what waits, and takes back what was not sent', async () => {
+    const run = { sessionId: 's', iteration: 2, maxIterations: 25, startedAt: Date.now(), activity: { since: Date.now(), phase: 'thinking' as const, label: 'Thinking' } };
+    mount(baseState({ run }));
+    const input = screen.getByLabelText<HTMLTextAreaElement>('Message Sovran');
+    expect(input).toHaveAttribute('placeholder', 'Add something for the next step');
+    await userEvent.type(input, 'use 7200');
+    expect(screen.queryByLabelText('Stop the agent')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Send message'));
+    expect(sent).toContainEqual({ type: 'send', text: 'use 7200' });
+    host({ type: 'patch', patch: { waiting: { text: 'use 7200', files: 1 } } });
+    expect(screen.getByText('use 7200 (+1 file)')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Edit the waiting message' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove the waiting message' }));
+    expect(sent.slice(-2)).toEqual([{ type: 'editWaiting' }, { type: 'removeWaiting' }]);
+    await userEvent.type(input, 'and test it');
+    host({ type: 'returnText', text: 'use 7200' });
+    expect(input).toHaveValue('use 7200\n\nand test it');
+    // Settings hide the input: the text is there when the chat comes back.
+    await userEvent.clear(input);
+    host({ type: 'patch', patch: { view: 'settings' } });
+    host({ type: 'returnText', text: 'kept' });
+    host({ type: 'patch', patch: { view: 'chat' } });
+    expect(screen.getByLabelText('Message Sovran')).toHaveValue('kept');
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(sent.at(-1)).toEqual({ type: 'cancel' });
   });
 
   it('renders provider errors with a hint and a settings action', () => {
@@ -2283,7 +2311,12 @@ describe('approval shortcuts', () => {
     mount(editApproval());
     await arm();
     fireEvent.change(composer(), { target: { value: 'actually, wait' } });
+    // The text waits for the next step; the second Enter of a double press does not approve.
     fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(sent).toContainEqual({ type: 'send', text: 'actually, wait' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    await arm();
+    fireEvent.change(composer(), { target: { value: 'more' } });
     fireEvent.keyDown(composer(), { key: 'Escape' });
     fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
     // Enter on a focused button presses that button, never the approval.

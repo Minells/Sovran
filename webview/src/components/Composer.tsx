@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
-import type { EditorContextView, RunView } from '../../../src/shared/protocol';
+import type { AppState, EditorContextView, RunView } from '../../../src/shared/protocol';
 import { APPROVAL_OPTIONS, approvalOption, nextApprovalMode } from '../lib/approvals';
 import { documentInfo, elapsed, fmtTokens, imageDescription, toolInfo } from '../lib/format';
 import { pastedImages, toBase64 } from '../lib/paste';
@@ -9,7 +9,7 @@ import { useStore } from '../state/store';
 import { getUiState, post, setUiState } from '../vscode';
 import { AttachMenu } from './AttachMenu';
 import { ContextPanel } from './ContextPanel';
-import { Icon, MenuButton } from './primitives';
+import { Icon, IconButton, MenuButton } from './primitives';
 import { ChatToolPanel, hasChatTools } from './ToolSettings';
 
 export function ModeToggle() {
@@ -215,6 +215,25 @@ export function RunStatus({ run }: { run: RunView }) {
           step {Math.max(1, run.iteration)}/{run.maxIterations} · {elapsed(now - run.startedAt)}
         </span>
       </div>
+      <button type="button" className="sv-link-btn" title="Stop (Esc)" onClick={() => post({ type: 'cancel' })}>
+        Stop
+      </button>
+    </div>
+  );
+}
+
+/** What the user wrote while Sovran works, until the next step takes it. */
+export function WaitingMessage({ waiting }: { waiting: NonNullable<AppState['waiting']> }) {
+  const files = waiting.files ? ` (+${waiting.files} ${waiting.files === 1 ? 'file' : 'files'})` : '';
+  return (
+    <div className="sv-queued" role="status">
+      <span className="sv-queued__when">Next step</span>
+      <span className="sv-queued__text" title={waiting.text}>
+        {waiting.text}
+        {files}
+      </span>
+      <IconButton icon="edit" label="Edit the waiting message" onClick={() => post({ type: 'editWaiting' })} />
+      <IconButton icon="close" label="Remove the waiting message" onClick={() => post({ type: 'removeWaiting' })} />
     </div>
   );
 }
@@ -310,7 +329,7 @@ export function Composer() {
   const effective = app.mode === 'plan' && app.planModel ? app.planModel : app.selected;
   const provider = app.providers.find((p) => p.id === effective?.providerId);
   const model = provider?.models.find((m) => m.id === effective?.modelId);
-  const canSend = text.trim().length > 0 && !running && !!app.selected;
+  const canSend = text.trim().length > 0 && !!app.selected;
 
   // A host "focus composer" request may prefill text. Adjust state during render (React's
   // recommended pattern for reacting to a changed input) instead of setting state in an effect.
@@ -319,6 +338,18 @@ export function Composer() {
     setSeenFocus(state.focusToken);
     if (state.focusText) setText(state.focusText);
   }
+  // A message that was not sent comes back before what was written since.
+  const returned = state.returnedText;
+  const [seenReturned, setSeenReturned] = useState('');
+  if (returned !== seenReturned) {
+    setSeenReturned(returned);
+    if (returned) setText(text.trim() ? `${returned}\n\n${text}` : returned);
+  }
+  useEffect(() => {
+    if (!returned) return;
+    dispatch({ type: 'returnTaken' });
+    ref.current?.focus();
+  }, [returned, dispatch]);
   useEffect(() => setUiState({ draft: text }), [text]);
   useEffect(() => {
     if (state.focusToken) ref.current?.focus();
@@ -458,6 +489,8 @@ export function Composer() {
   const editor = app.context.editor;
   const placeholder = !app.selected
     ? 'Add a model provider to start'
+    : running
+      ? 'Add something for the next step'
     : app.mode === 'plan'
       ? 'Ask, explore or plan (read-only)'
       : app.approvalMode === 'auto'
@@ -474,7 +507,7 @@ export function Composer() {
           ['Esc', 'reject'],
         ]
       : running
-        ? [['Esc', 'stop']]
+        ? [...(text.trim() ? [['↵', 'send at the next step'] as [string, string]] : []), ['Esc', 'stop']]
         : suggesting
           ? [
               ['↑↓', 'choose'],
@@ -659,7 +692,7 @@ export function Composer() {
             open={contextOpen}
             onToggle={() => (contextOpen ? closeContext(false) : setContextOpen(true))}
           />
-          {running ? (
+          {running && !text.trim() ? (
             <button
               type="button"
               className="sv-send sv-send--stop"
@@ -673,7 +706,7 @@ export function Composer() {
             <button
               type="button"
               className="sv-send"
-              title="Send (Enter)"
+              title={running ? 'Send at the next step (Enter)' : 'Send (Enter)'}
               aria-label="Send message"
               disabled={!canSend}
               onClick={submit}

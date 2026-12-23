@@ -361,6 +361,8 @@ export interface AppState {
   session: CurrentSessionView | null;
   run: RunView | null;
   approvals: ApprovalView[];
+  /** A message written while the chat works, sent at its next step. */
+  waiting: { text: string; files: number } | null;
   context: ComposerContextView;
   grants: { edits: boolean };
   usage: ContextUsageView | null;
@@ -420,6 +422,8 @@ export type HostMessage =
   /** Answers a `saveProvider` that carried a requestId; a `providerTest` for the same request follows. */
   | { type: 'providerSaved'; requestId: string; providerId: string }
   | { type: 'focusComposer'; text?: string }
+  /** A message that was not sent goes back in the input, before what is written there. */
+  | { type: 'returnText'; text: string }
   | { type: 'fileSuggestions'; requestId: string; items: FileSuggestionView[] }
   /** Answers `listDirectory`. */
   | { type: 'directoryListing'; requestId: string; listing: DirectoryListingView };
@@ -566,6 +570,8 @@ export type NativeToolSetting = Extract<SettingKey, 'tools.disabled' | 'tools.fo
 
 export const webviewMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready') }),
+  z.object({ type: z.literal('editWaiting') }),
+  z.object({ type: z.literal('removeWaiting') }),
   z.object({ type: z.literal('send'), text: z.string().min(1).max(200_000) }),
   z.object({ type: z.literal('cancel') }),
   z.object({

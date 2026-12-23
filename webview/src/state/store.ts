@@ -17,6 +17,8 @@ export interface UiState {
   providerFeatures: Record<string, { modelId: string; results: FeatureResult[]; running: boolean; error?: string }>;
   focusToken: number;
   focusText?: string;
+  /** Text the host gave back, until the composer takes it. */
+  returnedText: string;
   fileSuggestions: { requestId: string; items: FileSuggestionView[] } | null;
   /** Latest folder listing for the attach menu, matched to its request. */
   directoryListing: { requestId: string; listing: DirectoryListingView } | null;
@@ -26,7 +28,7 @@ export interface UiState {
   setupActive: boolean;
 }
 
-export type UiAction = HostMessage | { type: 'dismissNotice'; id: string } | { type: 'setup'; active: boolean };
+export type UiAction = HostMessage | { type: 'dismissNotice'; id: string } | { type: 'setup'; active: boolean } | { type: 'returnTaken' };
 
 export const initialUiState: UiState = {
   app: null,
@@ -35,6 +37,7 @@ export const initialUiState: UiState = {
   providerTests: {},
   providerFeatures: {},
   focusToken: 0,
+  returnedText: '',
   fileSuggestions: null,
   directoryListing: null,
   savedProviders: {},
@@ -103,6 +106,10 @@ export function reducer(state: UiState, action: UiAction): UiState {
       return state.setupActive === action.active ? state : { ...state, setupActive: action.active };
     case 'focusComposer':
       return { ...state, focusToken: state.focusToken + 1, focusText: action.text };
+    case 'returnText':
+      return { ...state, returnedText: [state.returnedText, action.text].filter(Boolean).join('\n\n') };
+    case 'returnTaken':
+      return { ...state, returnedText: '' };
     case 'fileSuggestions':
       return { ...state, fileSuggestions: { requestId: action.requestId, items: action.items } };
     case 'directoryListing':

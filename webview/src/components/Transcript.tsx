@@ -604,7 +604,7 @@ function CommandResult({ callId, display }: { callId: string; display: Extract<T
  * keyboard focus. Retry lives there, as an icon, because regenerating a response is a rare move.
  */
 const TASK_STATUS: Record<TaskState['status'], string> = {
-  running: 'In progress', completed: 'Completed', cancelled: 'Stopped',
+  running: 'In progress', completed: 'Completed', continued: 'Continued in your next message', cancelled: 'Stopped',
   max_iterations: 'Step limit reached', error: 'Stopped with an error', interrupted: 'Interrupted',
 };
 

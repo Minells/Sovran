@@ -383,19 +383,71 @@ describe('surfaces', () => {
     }
   });
 
-  it('refuses a second message in a chat that is still working', async () => {
-    const run = controller.handle({ type: 'send', text: 'edit a' });
-    await vi.waitFor(() => expect(approvalsOf(sidebar)).toHaveLength(1));
-    await controller.handle({ type: 'send', text: 'edit b' });
-    expect(sidebar).toContainEqual(
-      expect.objectContaining({
-        type: 'notice',
-        message: expect.stringMatching(/still working in this chat/),
-      }),
-    );
-    controller.cancel();
-    await run;
-    expect(latest(sidebar, 'run')).toBeNull();
+  describe('a message written while the chat works', () => {
+    const messages = () => latest(sidebar, 'session')!.messages;
+    const approve = async () => controller.handle({ type: 'approval', id: approvalsOf(sidebar)[0]!.id, approved: true });
+    const returned = () => sidebar.flatMap((m) => (m.type === 'returnText' ? [m.text] : []));
+    /** Starts "edit a"; `ready` when it asks for approval. */
+    const start = () => {
+      const run = controller.handle({ type: 'send', text: 'edit a' });
+      return { run, ready: vi.waitFor(() => expect(approvalsOf(sidebar)).toHaveLength(1)) };
+    };
+
+    it('is sent at the next step, as a message with its own changes to undo', async () => {
+      const { run, ready } = start();
+      await ready;
+      await controller.handle({ type: 'send', text: 'edit b' });
+      await controller.handle({ type: 'send', text: 'and be quick' });
+      expect(latest(sidebar, 'waiting')).toEqual({ text: 'edit b\n\nand be quick', files: 0 });
+      expect(messages().filter((m) => m.role === 'user')).toHaveLength(1);
+      await approve();
+      await vi.waitFor(() => expect(approvalsOf(sidebar)[0]?.title).toBe('b.txt'));
+      expect(latest(sidebar, 'waiting')).toBeNull();
+      await approve();
+      await run;
+      const saved = (await repo.load(sessionOf(sidebar)!))!.messages;
+      expect(saved.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user', 'assistant', 'tool', 'assistant']);
+      const users = saved.filter((m) => m.role === 'user');
+      expect(users.map((m) => m.task?.status)).toEqual(['continued', 'completed']);
+      expect(users.map((m) => m.checkpoint?.files)).toEqual([['a.txt'], ['b.txt']]);
+      expect(workspace.get('b.txt')).toBe('ONE\n');
+      expect(returned()).toEqual([]);
+    });
+
+    it('goes back in the input when the run is stopped, and can be edited or removed before', async () => {
+      const { run, ready } = start();
+      await ready;
+      await controller.handle({ type: 'send', text: 'edit b' });
+      await controller.handle({ type: 'editWaiting' });
+      expect(returned()).toEqual(['edit b']);
+      await controller.handle({ type: 'send', text: 'edit b again' });
+      await controller.handle({ type: 'removeWaiting' });
+      expect(latest(sidebar, 'waiting')).toBeNull();
+      await controller.handle({ type: 'attachImage', data: Buffer.from(makePng(2, 2)).toString('base64') });
+      await controller.handle({ type: 'send', text: 'look at this' });
+      expect(latest(sidebar, 'waiting')).toEqual({ text: 'look at this', files: 1 });
+      expect(latest(sidebar, 'context')?.attachments).toHaveLength(0);
+      controller.cancel();
+      await run;
+      expect(returned()).toEqual(['edit b', 'look at this']);
+      expect(latest(sidebar, 'context')?.attachments).toHaveLength(1);
+      expect(latest(sidebar, 'waiting')).toBeNull();
+      expect(latest(sidebar, 'run')).toBeNull();
+      expect(messages().filter((m) => m.role === 'user')).toHaveLength(1);
+    });
+
+    it('waits for its chat to be shown again when the run was stopped out of sight', async () => {
+      const { run, ready } = start();
+      await ready;
+      const id = sessionOf(sidebar)!;
+      await controller.handle({ type: 'send', text: 'edit b' });
+      await controller.handle({ type: 'newSession' });
+      controller.cancel(id);
+      await run;
+      expect(returned()).toEqual([]);
+      await controller.handle({ type: 'openSession', id });
+      expect(returned()).toEqual(['edit b']);
+    });
   });
 
   it('moves the view chat into an editor tab, and a chat lives in one place only', async () => {
