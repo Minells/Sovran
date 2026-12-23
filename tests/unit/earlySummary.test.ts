@@ -129,6 +129,21 @@ describe('summarizing before anything is left out', () => {
     expect(t.session.compaction!.summarizedCount).toBe(kept);
   });
 
+  it('keeps summarizing when a large output reserve leaves room for little more than one step', async () => {
+    // Five files of 14 000 characters in each step: the newest step alone is more than 80% of the 30 000 tokens left.
+    const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`src/f${i}.ts`, `// file ${i}\n${'q'.repeat(18_500)}`]));
+    const t = setup(
+      new Model((n) => (n < 8 ? Array.from({ length: 5 }, (_, k) => call(k, 'read_file', { path: `src/f${n * 5 + k}.ts` }, `c${n}-${k}`)) : [text('done')])),
+      [user('u1', 'Audit src')],
+      { files },
+    );
+    const model = { id: 'm', contextWindow: 130_000, maxOutputTokens: 100_000 };
+    expect((await t.run({ model })).reason).toBe('completed');
+    // Every step but the first finds the step before it summarized.
+    expect(t.provider.summaries).toHaveLength(7);
+    expect(t.provider.main.filter(removed)).toEqual([]);
+  });
+
   it('starts at the percentage the user chose', async () => {
     const messages = [...Array.from({ length: 15 }, (_, i) => exchange(i, 1)).flat(), user('last')];
     const at80 = setup(new Model(() => [text('ok')]), structuredClone(messages));

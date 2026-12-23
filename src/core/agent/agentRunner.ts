@@ -169,7 +169,7 @@ interface RunState {
   visionRefused: boolean;
   /** A request was sent again after the server found it too long for the window. */
   overflowRetried: boolean;
-  /** Automatic compaction is over for this run: it ran (small windows), failed, or did not free enough. */
+  /** Automatic compaction is over for this run: it failed or, for a small window, it ran. */
   compacted: boolean;
   /** Optional request fields left out for the rest of the run, because the server may have refused them. */
   withheld: Set<RequestOption>;
@@ -507,7 +507,9 @@ export class AgentRunner {
         this.prepareToolUnits(o);
         built = this.buildRequest(o, state, toolMode, vision, targeted);
       }
-      state.compacted = !early || !done || due();
+      // When the newest step alone is still too much, the next steps may be summarized after it. A summary that would
+      // free too little is never planned (COMPACT_MIN_SHARE), so this cannot repeat without progress.
+      state.compacted = !early || !done;
       if (o.signal.aborted) return undefined;
     }
     if (built.droppedTurns > 0) {

@@ -175,8 +175,9 @@ server.
 
 ## 4. Secondo prompt: la chat lunga
 
-In **Settings → Models** aprire il provider e portare per pochi minuti il campo **Context** del modello a 130000: con il
-valore vero servirebbero centinaia di migliaia di token. Aprire una chat nuova e incollare:
+In **Settings → Models** aprire il provider e portare per pochi minuti il campo **Context** del modello a 130000 più il
+valore di **Max output**, che Sovran tiene libero per la risposta: con il valore vero servirebbero centinaia di migliaia
+di token. Aprire una chat nuova e incollare:
 
 ```text
 Prova della chat lunga. Nella cartella chapters ci sono 40 file, da 01.md a 40.md. Leggili tutti per intero con read_file,
