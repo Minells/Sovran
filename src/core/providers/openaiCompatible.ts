@@ -79,7 +79,7 @@ export class OpenAICompatibleProvider implements ChatProvider {
   }
 
   private get timeoutMs(): number {
-    return Math.max(5, this.options.config.timeoutSeconds ?? 120) * 1000;
+    return Math.max(5, this.options.config.timeoutSeconds ?? 300) * 1000;
   }
 
   private async headers(json: boolean): Promise<{ headers: Record<string, string>; secret?: string; auth: AuthSent }> {

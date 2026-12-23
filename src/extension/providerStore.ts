@@ -23,6 +23,7 @@ import type {
   ProviderView,
   SelectedModel,
 } from '../shared/protocol';
+import { providerFetch } from './adapters/ProviderTransport';
 import {
   readConfigFileEnabled,
   readDefaultModel,
@@ -516,6 +517,7 @@ export class ProviderStore {
   createProvider(config: ProviderConfig) {
     return new OpenAICompatibleProvider({
       config,
+      fetch: providerFetch,
       getApiKey: async () => {
         const key = await this.deps.secrets.get(config.id);
         this.deps.logger.addSecret(key);

@@ -105,8 +105,10 @@ type ProviderEvent =
 - The SSE parser tolerates `\r\n`, multi-line `data:`, comments, `[DONE]` and a missing `[DONE]`.
 - Reasoning can arrive as `delta.reasoning_content` or `delta.reasoning`. Inline `<think>` tags are split by
   the agent's tagged-stream parser.
-- Timeouts: a connect/first-byte timeout plus an **idle** timeout between chunks. Local servers
-  may need a minute to load a model, so the default is 120 s and it is configurable per provider.
+- Timeouts: a connect/first-byte timeout plus an **idle** timeout between chunks. A server may need minutes to load a
+  model or to read a long chat, so the default is 300 s and each provider can set its own, up to 1800 s.
+- The host passes `providerFetch` (`adapters/ProviderTransport.ts`) as `fetch`: the built-in one ends any wait at 300 s
+  (ADR-039).
 - Errors are normalized to `ProviderError{kind, status, message, hint}`. The kinds are `auth`, `not_found`,
   `rate_limit`, `context_length`, `tools_unsupported`, `bad_request`, `server`, `network`, `tls`,
   `timeout`, `cancelled` and `invalid_response`. Messages are redacted. Hints are actionable (for example

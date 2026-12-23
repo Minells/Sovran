@@ -196,7 +196,7 @@ export function errorFromException(e: unknown, ctx: ErrorContext & { timedOut?: 
     return new ProviderError(
       'timeout',
       `No response from ${origin(ctx.url)} within the timeout.`,
-      'Large local models can take a while to load. Increase timeoutSeconds for this provider.',
+      'A large model can take minutes to load, or to read a long chat. Raise Timeout for this provider in Settings → Models.',
     );
   }
   if (e instanceof Error && e.name === 'AbortError') return new ProviderError('cancelled', 'Request cancelled.');

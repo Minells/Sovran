@@ -116,7 +116,7 @@ export function ProviderForm({ initial, onDone }: { initial: Partial<ProviderInp
       />
       <div className="sv-field">
         <label htmlFor="sv-p-timeout">Timeout (seconds)</label>
-        <input id="sv-p-timeout" inputMode="numeric" value={timeout} placeholder="120" onChange={(e) => setTimeoutValue(e.target.value.replace(/\D/g, ''))} />
+        <input id="sv-p-timeout" inputMode="numeric" value={timeout} placeholder="300" onChange={(e) => setTimeoutValue(e.target.value.replace(/\D/g, ''))} />
         <span className="sv-field__help">Large local models can take a minute to load.</span>
       </div>
       <div className="sv-field">
