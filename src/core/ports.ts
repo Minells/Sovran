@@ -211,6 +211,8 @@ export type ApprovalDetail =
       asksFor?: string;
     }
   | { kind: 'read'; path: string; reason: string }
+  /** Not an approval: the model asks, and the answer is text. It waits in the same queue. */
+  | ({ kind: 'question' } & Question)
   | {
       kind: 'mcp';
       serverId: string;
@@ -228,6 +230,11 @@ export type ApprovalDetail =
 /** Server hints are claims, not guarantees. managed-write is Sovran's reviewed classification. */
 export type McpToolHint = 'read-only' | 'destructive' | 'open-world' | 'managed-write';
 
+export interface Question {
+  question: string;
+  options: { label: string; detail?: string }[];
+}
+
 export interface ApprovalRequest {
   id: string;
   callId: string;
@@ -243,6 +250,8 @@ export interface ApprovalResponse {
   /** Grant that applies to the rest of the session. */
   grant?: 'session-edits';
   feedback?: string;
+  /** The answer to a question. */
+  answer?: string;
 }
 
 export interface ApprovalPort {

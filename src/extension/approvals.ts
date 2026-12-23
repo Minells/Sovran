@@ -115,7 +115,9 @@ export class ApprovalCoordinator {
                         hints: d.hints,
                         ...(d.requiresApproval ? { requiresApproval: true } : {}),
                       }
-                    : { kind: 'read', path: d.path, reason: d.reason },
+                    : d.kind === 'question'
+                      ? { kind: 'question', question: d.question, options: d.options.map((o) => ({ ...o })) }
+                      : { kind: 'read', path: d.path, reason: d.reason },
         ...(request.reason ? { reason: request.reason } : {}),
       };
       const cleanup = () => {
@@ -148,7 +150,7 @@ export class ApprovalCoordinator {
       // Nobody sees the request: the view is collapsed, or the chat's tab is closed or behind another tab.
       if (!this.host.visible(sessionId)) {
         void vscode.window
-          .showInformationMessage(`Sovran needs your approval: ${request.title}`, 'Review')
+          .showInformationMessage(d.kind === 'question' ? `Sovran has a question: ${request.title}` : `Sovran needs your approval: ${request.title}`, d.kind === 'question' ? 'Answer' : 'Review')
           .then((c) => {
             if (c) this.host.reveal(sessionId);
           });

@@ -1137,6 +1137,57 @@ a {
   font-weight: 600;
 }
 
+/* A question from the model, with ready answers. */
+.sv-question__head {
+  display: flex;
+  gap: var(--sv-s2);
+}
+
+.sv-answers {
+  display: grid;
+  gap: var(--sv-s1);
+}
+
+.sv-answer {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--sv-s2);
+  align-items: baseline;
+  padding: 5px var(--sv-s2);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius);
+  background: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.sv-answer[data-active] {
+  border-color: var(--sv-focus);
+  background: var(--sv-hover);
+}
+
+.sv-answer strong {
+  display: block;
+  font-weight: 500;
+}
+
+.sv-answer small {
+  display: block;
+}
+
+.sv-answer small,
+.sv-question__foot {
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+}
+
+.sv-question__foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sv-s2);
+}
+
 /* A message written while Sovran works, waiting for the next step. */
 .sv-queued {
   display: flex;

@@ -61,7 +61,7 @@ type RowStatus = 'queued' | 'awaiting' | 'running' | 'success' | 'error' | 'deni
 
 const STATUS_ICON: Record<RowStatus, { name: string; spin?: boolean; label: string }> = {
   queued: { name: 'circle-outline', label: 'Queued' },
-  awaiting: { name: 'circle-filled', label: 'Waiting for approval' },
+  awaiting: { name: 'circle-filled', label: 'Waiting for you' },
   running: { name: 'loading', spin: true, label: 'Running' },
   success: { name: 'check', label: 'Done' },
   error: { name: 'error', label: 'Failed' },
@@ -103,7 +103,8 @@ export const ToolRow = memo(function ToolRow({
           : 'cancelled';
   const [open, setOpen] = useState<boolean | null>(null);
   // A pending approval always shows its detail: the bar above links to it, so it must not be folded away.
-  const expanded = status === 'awaiting' || (open ?? (status === 'running' && call.name === 'execute_terminal'));
+  const question = approval?.detail.kind === 'question';
+  const expanded = !question && status === 'awaiting' || (open ?? (status === 'running' && call.name === 'execute_terminal'));
   const target =
     toolTarget(call.name, call.arguments) || result?.summary || (isMcpTool(call.name) ? (approval?.title ?? mcpToolLabel(call.name, servers)) : '');
   const display = result?.display;

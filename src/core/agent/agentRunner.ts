@@ -66,6 +66,8 @@ import {
 } from '../tools/loading';
 import type { ToolRegistry } from '../tools/registry';
 import { routeToolUnits, type RoutingHints } from '../tools/routing';
+import { MAX_QUESTIONS } from '../tools/builtin/chatTools';
+import { ASK_USER } from '../tools/groups';
 import { ToolError, type AnyTool, type PreparedAction, type ToolContext, type ToolSettings } from '../tools/types';
 import type { AgentEvent, RunOutcome, ToolLoadReason } from './events';
 import { parseJsonLenient, parseToolCallBlock, renderToolInstructions } from './promptedTools';
@@ -1121,7 +1123,7 @@ export class AgentRunner {
     const batch: ToolCall[] = [];
     for (const call of calls.slice(start)) {
       const tool = call.name === LOAD_TOOLS ? undefined : this.deps.registry.get(call.name);
-      if (!tool || tool.risk !== 'read' || tool.mcpPolicy || offered.get(call.name) !== tool) break;
+      if (!tool || tool.risk !== 'read' || tool.mcpPolicy || call.name === ASK_USER || offered.get(call.name) !== tool) break;
       batch.push(call);
     }
     return batch;
@@ -1134,6 +1136,9 @@ export class AgentRunner {
    */
   /** Files read or edited so far in one request. */
   private readonly recentFiles = new WeakMap<RunOptions, Map<string, readonly string[]>>();
+
+  /** Questions asked so far in one request. */
+  private readonly questions = new WeakMap<RunOptions, number>();
 
   private recentFilesOf(o: RunOptions): Map<string, readonly string[]> {
     let files = this.recentFiles.get(o);
@@ -1287,6 +1292,17 @@ export class AgentRunner {
         }).action === 'allow',
       ...(this.deps.documents ? { documents: this.deps.documents } : {}),
       ...(this.deps.web ? { web: this.deps.web } : {}),
+      ask: async (question) => {
+        const asked = this.questions.get(o) ?? 0;
+        if (asked >= MAX_QUESTIONS) return 'limit';
+        this.questions.set(o, asked + 1);
+        o.emit({ type: 'tool_phase', callId: call.id, toolName: tool.name, label, phase: 'awaiting_approval' });
+        const response = await this.deps.approvals.request(
+          { id: this.newId(), callId: call.id, toolName: tool.name, title: question.question, detail: { kind: 'question', ...question } },
+          o.signal,
+        );
+        return response.approved && response.answer?.trim() ? response.answer.trim() : undefined;
+      },
     };
 
     let prepared;

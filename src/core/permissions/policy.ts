@@ -1,3 +1,4 @@
+import { CHAT_TOOLS } from '../tools/groups';
 import picomatch from 'picomatch';
 import { askingParts, commandGuardrails, matchesAllowList, type AlwaysAskCommand, type CommandPartCheck } from './commands';
 
@@ -88,7 +89,7 @@ export function decide(input: PolicyInput): PolicyDecision {
   if (!input.mcp && input.toolName && settings.disabledTools?.includes(input.toolName)) {
     return { action: 'deny', reason: `${input.toolName} is disabled in Sovran's tool settings.` };
   }
-  if (!input.mcp && input.toolName && settings.forceAskTools?.includes(input.toolName)) {
+  if (!input.mcp && input.toolName && !CHAT_TOOLS.includes(input.toolName) && settings.forceAskTools?.includes(input.toolName)) {
     return { action: 'ask', reason: `You chose to always review ${input.toolName}.` };
   }
   if (input.network) return { action: 'ask', reason: 'Public Web access requires approval for each URL.' };

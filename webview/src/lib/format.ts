@@ -21,6 +21,7 @@ const TOOLS: Record<string, ToolInfo> = {
   edit_file: { icon: 'edit', done: 'Edited', doing: 'Editing' },
   apply_diff: { icon: 'diff', done: 'Edited', doing: 'Editing' },
   execute_terminal: { icon: 'terminal', done: 'Ran', doing: 'Running' },
+  ask_user: { icon: 'question', done: 'Asked', doing: 'Asking' },
   load_tools: { icon: 'extensions', done: 'Loaded', doing: 'Loading' },
 };
 
@@ -78,6 +79,8 @@ export function toolTarget(name: string, rawArgs: string): string {
       return pick('query');
     case 'execute_terminal':
       return pick('command');
+    case 'ask_user':
+      return pick('question');
     case 'get_workspace_info':
       return 'workspace';
     case 'get_active_editor_context':

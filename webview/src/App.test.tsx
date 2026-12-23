@@ -2339,6 +2339,57 @@ describe('approval shortcuts', () => {
     ]);
   });
 
+  const question = () =>
+    editApproval({
+      approvals: [
+        {
+          id: 'q',
+          callId: 'c1',
+          toolName: 'ask_user',
+          title: 'Where?',
+          detail: { kind: 'question', question: 'Where?', options: [{ label: 'Env', detail: 'At start' }, { label: 'Table' }] },
+        },
+      ],
+    });
+
+  it('answers a question with a number, the arrows and Enter, or Escape to skip', async () => {
+    mount(question());
+    expect(screen.getByRole('region', { name: 'Question from Sovran' })).toHaveTextContent('Where?');
+    expect(screen.getByText(/Sovran asks: Where\? 1, Env\. 2, Table\./)).toBeInTheDocument();
+    fireEvent.keyDown(composer(), { key: '2' });
+    expect(decisions()).toEqual([]);
+    await arm();
+    fireEvent.keyDown(composer(), { key: '3' });
+    expect(decisions()).toEqual([]);
+    fireEvent.keyDown(composer(), { key: '2' });
+    fireEvent.keyDown(composer(), { key: 'ArrowUp' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    fireEvent.keyDown(composer(), { key: 'ArrowDown' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(decisions()).toEqual([
+      { type: 'approval', id: 'q', approved: true, answer: 'Table' },
+      { type: 'approval', id: 'q', approved: true, answer: 'Table' },
+      { type: 'approval', id: 'q', approved: true, answer: 'Env' },
+      { type: 'approval', id: 'q', approved: false },
+    ]);
+  });
+
+  it('answers a question with typed text, and leaves numbers in the text alone', async () => {
+    mount(question());
+    await arm();
+    fireEvent.change(composer(), { target: { value: 'use ' } });
+    fireEvent.keyDown(composer(), { key: '1' });
+    expect(decisions()).toEqual([]);
+    fireEvent.change(composer(), { target: { value: 'use both' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(decisions()).toEqual([{ type: 'approval', id: 'q', approved: true, answer: 'use both' }]);
+    expect(composer()).toHaveValue('');
+    fireEvent.change(composer(), { target: { value: '/compact now' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(sent).toContainEqual({ type: 'send', text: '/compact now' });
+  });
+
   it('shows what the keys do in the input hint and announces them', () => {
     mount(editApproval());
     expect(screen.getByText('approve').closest('.sv-composer__keys')).toHaveTextContent('↵ approve');
@@ -3445,7 +3496,7 @@ describe('transcript updates of unchanged turns', () => {
         ],
       },
     });
-    expect(within(row()).getByRole('img', { name: 'Waiting for approval' })).toBeInTheDocument();
+    expect(within(row()).getByRole('img', { name: 'Waiting for you' })).toBeInTheDocument();
   });
 
   it('keeps an earlier row open while a later reply streams', async () => {

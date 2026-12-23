@@ -129,6 +129,7 @@ describe('tool units', () => {
       'edit_file',
       'apply_diff',
       'execute_terminal',
+      'ask_user',
     ]);
   });
 
@@ -252,6 +253,7 @@ describe('on-demand loading in the agent loop', () => {
       'edit_file',
       'apply_diff',
       'execute_terminal',
+      'ask_user',
       LOAD_TOOLS,
     ]);
     const load = request?.tools?.at(-1)?.function.parameters as { properties: { units: { items: { enum: string[] } } } };

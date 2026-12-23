@@ -136,6 +136,7 @@ export type ApprovalDetailView =
       asksFor?: string;
     }
   | { kind: 'read'; path: string; reason: string }
+  | { kind: 'question'; question: string; options: { label: string; detail?: string }[] }
   | {
       kind: 'mcp';
       server: string;
@@ -580,6 +581,8 @@ export const webviewMessageSchema = z.discriminatedUnion('type', [
     approved: z.boolean(),
     grant: z.literal('session-edits').optional(),
     feedback: z.string().max(4000).optional(),
+    /** The answer to a question. */
+    answer: z.string().max(200_000).optional(),
     /** Adds this prefix to the allowed commands before running (the host checks it matches the command). */
     allowCommand: allowEntry.optional(),
     /** Runs the MCP tool and stops asking for it ("Always allow"). */

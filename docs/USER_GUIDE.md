@@ -50,7 +50,8 @@ Core workspace tools include:
 | `write_file` | Creates a new file or replaces one |
 | `edit_file` | Replaces one piece of text in a file. Small differences in how it was copied (indentation, spaces at the end of a line, typographic quotes) are tolerated when only one place matches |
 | `apply_diff` | Applies several edits of this kind to one file at once |
-| `execute_terminal` | Runs a shell command after you approve it |
+| `execute_terminal` | Runs a shell command after you approve it, or directly when it only reads |
+| `ask_user` | Asks you a question with ready answers |
 
 **Semantic navigation.** In a trusted workspace, Plan and Act can list named symbols in a file with
 `list_document_symbols`, locate a definition with `go_to_definition`, and find usages with `find_references`.
@@ -178,6 +179,10 @@ what will be allowed, and **Reject with feedback…** tells Sovran what to do in
 as a message of its own with its own **Undo changes**. Edit or remove it while it waits; more text joins it. If you stop
 the run, or it fails, the text and its files go back to the input. **Stop** is in the status line, and
 <kbd>Esc</kbd> stops too.
+
+**Questions with ready answers.** When a choice is yours, the model can ask, at most three times per request. Press
+<kbd>1</kbd> to <kbd>5</kbd>, use the arrows and <kbd>Enter</kbd>, or type another answer. <kbd>Esc</kbd> skips: Sovran
+then decides and says what it assumed. Turn it off in **Settings → Tools → Built-in tools → Questions to you**.
 
 The current mode is always visible in the composer and the status bar.
 

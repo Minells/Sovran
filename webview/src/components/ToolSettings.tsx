@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type RefObject } from 'react';
-import { TOOL_GROUP_LABELS } from '../../../src/core/tools/groups';
+import { CHAT_TOOLS, TOOL_GROUP_LABELS } from '../../../src/core/tools/groups';
 import type { AppState, NativeToolSetting, NativeToolView } from '../../../src/shared/protocol';
 import { useStore } from '../state/store';
 import { post } from '../vscode';
@@ -205,11 +205,13 @@ function NativeTool({ tool, disabled, ask }: { tool: NativeToolView; disabled: b
           checked={!disabled}
           onChange={(enabled) => setNativeToolOverride('tools.disabled', tool.name, !enabled)}
         />
-        <CheckRow
-          label="Always ask"
-          checked={ask}
-          onChange={(checked) => setNativeToolOverride('tools.forceAsk', tool.name, checked)}
-        />
+        {CHAT_TOOLS.includes(tool.name) ? null : (
+          <CheckRow
+            label="Always ask"
+            checked={ask}
+            onChange={(checked) => setNativeToolOverride('tools.forceAsk', tool.name, checked)}
+          />
+        )}
       </div>
       {tool.unavailable && !disabled ? <p className="sv-field__note">{tool.unavailable}</p> : null}
     </div>

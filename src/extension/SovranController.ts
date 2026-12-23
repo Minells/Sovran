@@ -490,7 +490,7 @@ export class SovranController implements vscode.Disposable {
         case 'approval':
           return await this.approvals.resolve(
             msg.id,
-            { approved: msg.approved, grant: msg.grant, feedback: msg.feedback },
+            { approved: msg.approved, grant: msg.grant, feedback: msg.feedback, answer: msg.answer },
             msg.allowCommand,
             msg.allowTool,
           );

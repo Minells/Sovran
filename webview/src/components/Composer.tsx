@@ -291,6 +291,8 @@ export function ContextMeter({ buttonRef, open, onToggle }: { buttonRef: RefObje
 type Trigger =
   { kind: 'mention'; start: number; end: number; query: string } | { kind: 'command'; query: string } | null;
 
+const detectCommand = (text: string) => /^\/([\w-]+)/.exec(text.trim())?.[1];
+
 function detectTrigger(text: string, caret: number): Trigger {
   const before = text.slice(0, caret);
   const cmd = /^\/([\w-]*)$/.exec(before);
@@ -326,6 +328,7 @@ export function Composer() {
   const running = !!app.run;
   // While a decision is pending, Enter and Escape in the empty input answer it (see ApprovalBar).
   const awaiting = app.approvals.length > 0;
+  const question = app.approvals[0]?.detail.kind === 'question' ? app.approvals[0] : undefined;
   const effective = app.mode === 'plan' && app.planModel ? app.planModel : app.selected;
   const provider = app.providers.find((p) => p.id === effective?.providerId);
   const model = provider?.models.find((m) => m.id === effective?.modelId);
@@ -421,7 +424,10 @@ export function Composer() {
 
   const submit = () => {
     if (!canSend) return;
-    post({ type: 'send', text: text.trim() });
+    // A question waits: the text is its answer, unless it is a command.
+    const command = detectCommand(text) && app.commands.some((c) => c.name === detectCommand(text));
+    if (question && !command) post({ type: 'approval', id: question.id, approved: true, answer: text.trim() });
+    else post({ type: 'send', text: text.trim() });
     setText('');
     setCaret(0);
   };
@@ -444,7 +450,7 @@ export function Composer() {
       setDismissed(triggerKey);
       return;
     }
-    if (awaiting && !text.trim() && (e.key === 'Enter' || e.key === 'Escape')) {
+    if (awaiting && !text.trim() && (e.key === 'Enter' || e.key === 'Escape' || (question && /^(?:[1-5]|Arrow(?:Up|Down))$/.test(e.key)))) {
       // Left to the approval bar: Enter approves, Escape rejects. Stopping the whole run stays on the Stop button.
       return;
     }
@@ -489,6 +495,8 @@ export function Composer() {
   const editor = app.context.editor;
   const placeholder = !app.selected
     ? 'Add a model provider to start'
+    : question
+      ? 'Type another answer'
     : running
       ? 'Add something for the next step'
     : app.mode === 'plan'
@@ -501,7 +509,14 @@ export function Composer() {
   const suggesting = open && (items.length > 0 || trigger?.kind === 'mention');
   // One line, always there (no jump on focus), and it says what the keys do right now.
   const hints: Array<[string, string]> =
-    awaiting && !text.trim()
+    question
+      ? text.trim()
+        ? [['↵', 'answer']]
+        : [
+            [`1-${question.detail.kind === 'question' ? question.detail.options.length : 5}`, 'choose'],
+            ['Esc', 'skip'],
+          ]
+      : awaiting && !text.trim()
       ? [
           ['↵', 'approve'],
           ['Esc', 'reject'],

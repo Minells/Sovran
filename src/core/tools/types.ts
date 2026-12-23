@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import type { DocumentReader } from '../documents/reader';
-import type { ApprovalDetail, ProcessPort, WorkspacePort } from '../ports';
+import type { ApprovalDetail, Question, ProcessPort, WorkspacePort } from '../ports';
 import type { CommandPartCheck } from '../permissions/commands';
 import type { ToolRisk } from '../permissions/policy';
 import type { ContextSource, ToolDisplay } from '../sessions/model';
@@ -30,6 +30,8 @@ export interface ToolContext {
   /** Files read or edited in this request: absolute path and the paths its protection depends on. */
   recentFiles?: Map<string, readonly string[]>;
   web?: WebFetchPort;
+  /** Asks the user a question: the answer, undefined when skipped, `limit` when too many were asked. */
+  ask?: (question: Question) => Promise<string | undefined | 'limit'>;
 }
 
 export interface PreparedAction {

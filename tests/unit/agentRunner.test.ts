@@ -568,6 +568,41 @@ describe('AgentRunner context overflow', () => {
   });
 });
 
+describe('AgentRunner questions', () => {
+  const ask = (n = 0) => call(n, 'ask_user', { question: `Where ${n}?`, options: [{ label: 'Env', detail: 'At start' }, { label: 'Table' }] });
+
+  it('shows the question once and gives the model the answer, in every mode', async () => {
+    const approvals = new ScriptedApprovals(() => ({ approved: true, answer: ' Both, please ' }));
+    // "Always ask" has nothing to approve here: the question itself is what the user sees.
+    const policy = { ...settings.policy, forceAskTools: ['ask_user'] };
+    const t = setup([[ask()], [text('ok')]], { approvals });
+    await t.run({ mode: 'plan', settings: { ...settings, policy } });
+    expect(approvals.requests).toHaveLength(1);
+    expect(approvals.requests[0]).toMatchObject({ title: 'Where 0?', detail: { kind: 'question', options: [{ label: 'Env', detail: 'At start' }, { label: 'Table' }] } });
+    expect(toolMsgs(t.session)[0]).toMatchObject({ status: 'success', content: 'The user answered: Both, please', summary: 'Both, please' });
+  });
+
+  it('tells the model to decide when the user skips, and after three questions', async () => {
+    const approvals = new ScriptedApprovals(() => ({ approved: false }));
+    const t = setup([[ask(0), ask(1)], [ask(2), ask(3)], [text('ok')]], { approvals });
+    const outcome = await t.run();
+    expect(outcome.reason).toBe('completed');
+    expect(approvals.requests.map((r) => r.title)).toEqual(['Where 0?', 'Where 1?', 'Where 2?']);
+    const results = toolMsgs(t.session);
+    expect(results.map((m) => m.status)).toEqual(['success', 'success', 'success', 'success']);
+    expect(results[0]!.content).toMatch(/skipped the question.*state the assumption/);
+    expect(results[3]!.content).toMatch(/already asked 3 questions/);
+  });
+
+  it('ends with the run when it is stopped while the question waits', async () => {
+    const abort = new AbortController();
+    const approvals = new ScriptedApprovals(() => { abort.abort(); throw new Error('cancelled'); });
+    const t = setup([[ask()], [text('ok')]], { approvals });
+    expect((await t.run({ signal: abort.signal })).reason).toBe('cancelled');
+    expect(toolMsgs(t.session)[0]!.status).toBe('cancelled');
+  });
+});
+
 describe('AgentRunner commands that only read', () => {
   const files = { 'src/a.ts': 'const a = 1;\n', '.env': 'TOKEN=1\n' };
   const readOnly = { ...settings, policy: { ...settings.policy, allowReadOnlyCommands: true } };

@@ -734,7 +734,25 @@ function baseState(): AppState {
                 activity: { phase: 'thinking', label: 'Thinking', since: now - 34_000, tokens: 128_400 },
               }
             : null,
-    approvals: awaitingEdit
+    approvals: params.get('question') === '1'
+      ? [
+          {
+            id: 'q1',
+            callId: 'q1',
+            toolName: 'ask_user',
+            title: 'Where should the session lifetime be set?',
+            detail: {
+              kind: 'question',
+              question: 'Where should the session lifetime be set?',
+              options: [
+                { label: 'Environment variable', detail: 'Read SESSION_TTL at start, 3600 if unset' },
+                { label: 'Settings table', detail: 'Change it at run time, one query per login' },
+                { label: 'Both', detail: 'The variable is the default, the table wins' },
+              ],
+            },
+          },
+        ]
+      : awaitingEdit
       ? [
           {
             id: 'ap1',
