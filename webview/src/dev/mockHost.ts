@@ -180,6 +180,22 @@ const configFile: AppState['configFile'] =
 const mcpParam = params.get('mcp');
 const mcpServers: McpServerView[] = [
   {
+    id: 'browser',
+    name: 'Playwright MCP',
+    enabled: true,
+    transport: 'stdio',
+    command: 'node',
+    auth: { type: 'none' },
+    hasToken: false,
+    insecure: false,
+    timeoutSeconds: 60,
+    managed: { id: 'playwright', profile: 'isolated', version: '0.0.70' },
+    status: 'error',
+    error: 'This connection was saved with another version.',
+    toolTokens: 0,
+    tools: [],
+  },
+  {
     id: 'github',
     name: 'GitHub',
     enabled: true,
@@ -189,6 +205,7 @@ const mcpServers: McpServerView[] = [
     hasToken: true,
     insecure: false,
     timeoutSeconds: 60,
+    managed: { id: 'github', profile: 'collaboration', version: 'hosted-v1' },
     status: 'connected',
     server: { name: 'github-mcp-server', version: '1.4.2' },
     toolTokens: 2140,
@@ -203,9 +220,9 @@ const mcpServers: McpServerView[] = [
           'Search issues and pull requests across GitHub repositories using the GitHub search syntax.',
       },
       {
-        name: 'get_pull_request',
+        name: 'pull_request_read',
         title: 'Get pull request',
-        modelName: 'mcp__github__get_pull_request',
+        modelName: 'mcp__github__pull_request_read',
         policy: 'ask',
         hints: ['read-only'],
         description: 'Get the details of a pull request: title, body, state, reviewers and checks.',

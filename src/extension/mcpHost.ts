@@ -15,6 +15,7 @@ import {
   integrationConnection,
   integrationProfileLabel,
   integrationProfileRequiresApproval,
+  integrationToolReads,
   integrationToolRequiresApproval,
   normalizeGitLabInstance,
   outdatedIntegration,
@@ -509,6 +510,20 @@ export class McpHost implements vscode.Disposable {
             },
       );
       return { servers: next, result: true };
+    });
+  }
+
+  /** Allows the tools of a managed integration that Sovran knows as reads. A tool the user turned off stays off. */
+  async allowReadTools(id: string): Promise<void> {
+    const offered = this.hub.states().find((state) => state.config.id === id)?.tools ?? [];
+    await this.mutate((servers) => {
+      const current = servers.find((s) => s.id === id);
+      const reads = offered
+        .map((tool) => tool.name)
+        .filter((tool) => integrationToolReads(current?.managed, tool) && !current!.disabledTools.includes(tool));
+      if (!current || !reads.length) return undefined;
+      const allowedTools = [...new Set([...current.allowedTools, ...reads])];
+      return { servers: servers.map((s) => (s.id === id ? { ...s, allowedTools } : s)), result: true };
     });
   }
 

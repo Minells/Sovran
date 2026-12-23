@@ -540,7 +540,8 @@ and request timeout are under **Advanced connection settings**.
 Open **Tool permissions** on a connected server to see what the server says about each tool (*read-only*,
 *can change data*) and choose **Off** (excluded from model requests), **Ask** (the default) or **Allow**
 (runs without asking). You can also choose **Always allow** from the approval card, which shows the tool,
-its server and the exact arguments. MCP tools are named `mcp__<server>__<tool>` and offered only in Act mode.
+its server and the exact arguments. For a managed integration, **Allow all read-only tools** allows the tools that Sovran
+itself knows as reads; what a server says about its own tools does not count, and tools set to Off stay off. MCP tools are named `mcp__<server>__<tool>` and offered only in Act mode.
 See **Tools for this chat** for the estimated context cost of the selected groups.
 
 The same list is the `sovran.mcp.servers` user setting:

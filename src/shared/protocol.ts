@@ -672,6 +672,7 @@ export const webviewMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('installMcpIntegration'), integration: z.enum(INTEGRATION_IDS) }),
   z.object({ type: z.literal('updateMcpIntegration'), id: mcpId }),
+  z.object({ type: z.literal('allowMcpReadTools'), id: mcpId }),
   z.object({ type: z.literal('installMcpPlaywrightBrowser'), id: mcpId }),
   z.object({
     type: z.literal('setMcpBrowserConnection'),

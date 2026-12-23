@@ -477,6 +477,22 @@ describe('integration catalog host lifecycle', () => {
     await mcp.updateIntegration('browser');
     expect(install).toHaveBeenCalledTimes(2);
   });
+  it('allows in one step the tools Sovran knows as reads, whatever the server says of the others', async () => {
+    const managed = { id: 'github', profile: 'collaboration', version: 'hosted-v1' };
+    h.config['sovran.mcp.servers'] = [...servers(), { id: 'gh', name: 'GH', enabled: false, command: 'node', managed, allowedTools: ['get_me'], disabledTools: ['search_issues'] }];
+    for (const listener of h.configListeners) await listener({ affectsConfiguration: () => true });
+    const hub = (mcp as unknown as { hub: { states: () => unknown[] } }).hub;
+    const tools = ['get_me', 'issue_read', 'search_issues', 'issue_write', 'merge_pull_request', 'made_up'];
+    const states = vi.spyOn(hub, 'states').mockReturnValue(
+      ['gh', 'notes'].map((id) => ({ config: { id }, tools: tools.map((name) => ({ name, hints: ['read-only'] })) })),
+    );
+    await mcp.allowReadTools('gh').finally(() => states.mockRestore());
+    expect(servers().find((s) => s.id === 'gh')).toMatchObject({ allowedTools: ['get_me', 'issue_read'], disabledTools: ['search_issues'] });
+    const before = structuredClone(servers());
+    states.mockReturnValue([{ config: { id: 'notes' }, tools: [{ name: 'issue_read', hints: ['read-only'] }] }]);
+    await mcp.allowReadTools('notes').finally(() => states.mockRestore());
+    expect(servers()).toEqual(before);
+  });
   it('blocks installation in Restricted Mode before requesting install approval', async () => {
     h.trusted = false;
     await expect(mcp.installIntegration('playwright')).rejects.toThrow(/Trust/);

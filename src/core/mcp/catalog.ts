@@ -627,6 +627,8 @@ const GRAFANA_READ_TOOLS = [
   'query_loki_logs',
   'query_loki_stats',
 ];
+const GRAFANA_DASHBOARD_READS = ['get_dashboard_by_uid', 'get_annotations', 'get_annotation_tags'];
+const TERRAFORM_APPLY_READS = ['get_apply_details', 'get_apply_logs'];
 const TERRAFORM_REGISTRY_TOOLS = [
   'search_provider_docs',
   'get_provider_details',
@@ -652,7 +654,7 @@ const terraformTools = (profile: IntegrationProfile) =>
         ...TERRAFORM_REGISTRY_TOOLS,
         ...TERRAFORM_HCP_READ_TOOLS,
         ...(profile === 'hcp-operations'
-          ? ['get_apply_details', 'get_apply_logs', ...integrationWriteTools('terraform', profile)]
+          ? [...TERRAFORM_APPLY_READS, ...integrationWriteTools('terraform', profile)]
           : []),
       ]
     : TERRAFORM_REGISTRY_TOOLS;
@@ -703,7 +705,7 @@ export function integrationToolAllowed(managed: ManagedIntegration | undefined, 
       return [
         ...GRAFANA_READ_TOOLS,
         ...(managed.profile === 'collaboration'
-          ? ['get_dashboard_by_uid', 'get_annotations', 'get_annotation_tags']
+          ? GRAFANA_DASHBOARD_READS
           : []),
         ...integrationWriteTools(managed.id, managed.profile),
       ].includes(tool);
@@ -714,6 +716,40 @@ export function integrationToolAllowed(managed: ManagedIntegration | undefined, 
     case 'sentry':
       return false;
   }
+}
+
+const BROWSER_READ_TOOLS = [
+  'browser_snapshot',
+  'browser_find',
+  'browser_console_messages',
+  'browser_network_requests',
+  'list_pages',
+  'take_snapshot',
+  'list_console_messages',
+  'get_console_message',
+  'list_network_requests',
+  'get_network_request',
+  'performance_analyze_insight',
+];
+const KNOWN_READS: Partial<Record<IntegrationId, readonly string[]>> = {
+  playwright: BROWSER_READ_TOOLS,
+  devtools: BROWSER_READ_TOOLS,
+  context7: Object.keys(CONTEXT7_TOOLS),
+  github: [...GITHUB_READ_TOOLS, ...GITHUB_DEVELOPER_READ],
+  gitlab: GITLAB_READ_TOOLS,
+  grafana: [...GRAFANA_READ_TOOLS, ...GRAFANA_DASHBOARD_READS],
+  terraform: [...TERRAFORM_REGISTRY_TOOLS, ...TERRAFORM_HCP_READ_TOOLS, ...TERRAFORM_APPLY_READS],
+  opensearch: OPENSEARCH_READ_TOOLS,
+};
+
+/** Tools Sovran itself knows as reads. What a server says about its own tools is not enough (ADR-031). */
+export function integrationToolReads(managed: ManagedIntegration | undefined, tool: string): boolean {
+  return (
+    !!managed &&
+    integrationToolAllowed(managed, tool) &&
+    !integrationToolRequiresApproval(managed, tool) &&
+    !!KNOWN_READS[managed.id]?.includes(tool)
+  );
 }
 
 export function reviewedToolDescription(

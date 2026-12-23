@@ -24,6 +24,7 @@ import {
   type IntegrationId,
   integrationProfileLabel,
   integrationProfileRequiresApproval,
+  integrationToolReads,
   localCdpPort,
   normalizeCdpEndpoint,
   outdatedIntegration,
@@ -156,6 +157,7 @@ function PolicyChoice({ server, tool }: { server: McpServerView; tool: McpToolVi
 }
 
 function ToolList({ server }: { server: McpServerView }) {
+  const reads = server.tools.filter((t) => t.policy === 'ask' && integrationToolReads(server.managed, t.name));
   const offered = server.tools.filter((t) => t.policy !== 'off').length;
   const allowed = server.tools.filter((t) => t.policy === 'allow').length;
   const status = [`${offered} enabled`, ...(allowed ? [`${allowed} without asking`] : [])].join(' · ');
@@ -164,6 +166,17 @@ function ToolList({ server }: { server: McpServerView }) {
       <p className="sv-field__help">
         Ask requires approval for each use. Allow lets the tool run without asking in Act mode.
       </p>
+      {reads.length ? (
+        <div className="sv-approval__actions">
+          <Button
+            icon="eye"
+            title={`${reads.map((t) => t.name).join(', ')}. The list is Sovran's, not the server's.`}
+            onClick={() => post({ type: 'allowMcpReadTools', id: server.id })}
+          >
+            Allow all read-only tools ({reads.length})
+          </Button>
+        </div>
+      ) : null}
       <ul className="sv-mcp-tools__list" aria-label={`Tools of ${server.name}`}>
         {server.tools.map((t) => (
           <li key={t.name} className="sv-mcp-tool" data-policy={t.policy}>

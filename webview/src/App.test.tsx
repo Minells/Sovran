@@ -2974,6 +2974,22 @@ describe('MCP servers', () => {
     expect(sent).toContainEqual({ type: 'addMcpIntegration', integration: 'grafana', profile: 'readonly' });
   });
 
+  it('offers to allow the known reads of a managed integration, never by what the server says', async () => {
+    const tool = (name: string): McpServerView['tools'][number] => ({ name, modelName: name, policy: 'ask', hints: ['read-only'] });
+    const tools = [tool('issue_read'), tool('get_me'), tool('issue_write')];
+    await open([
+      { ...github, managed: { id: 'github', profile: 'collaboration', version: 'hosted-v1' }, tools },
+      { ...github, id: 'own', name: 'Own', tools },
+    ]);
+    const card = screen.getByRole('region', { name: 'GitHub' });
+    await userEvent.click(within(card).getByText('Tool permissions'));
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow all read-only tools (2)' }));
+    expect(sent).toContainEqual({ type: 'allowMcpReadTools', id: 'github' });
+    const own = screen.getByRole('region', { name: 'Own' });
+    await userEvent.click(within(own).getByText('Tool permissions'));
+    expect(within(own).queryByRole('button', { name: /Allow all/ })).not.toBeInTheDocument();
+  });
+
   it('offers an update for a connection saved with another version, instead of connecting or trying again', async () => {
     await open([
       {
