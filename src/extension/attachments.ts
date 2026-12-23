@@ -12,6 +12,7 @@ import {
   type TextEncodingName,
 } from '../core/documents/detect';
 import { DocumentReader } from '../core/documents/reader';
+import { legacyText } from '../core/documents/text';
 import { DOCUMENT_LIMITS, DocumentError, type DocumentResult } from '../core/documents/types';
 import { imageId } from '../core/images/imageId';
 import { IMAGE_LIMITS, imageInfo, type ImageInfo, type ImageMime } from '../core/images/images';
@@ -251,10 +252,11 @@ export class AttachmentService {
         }
         // UTF-8 goes through the workspace, which prefers the unsaved text of an open editor.
         const encoding = content.encoding ?? 'utf-8';
-        const text =
+        let text =
           encoding === 'utf-8'
             ? await this.deps.workspace.readFile(a.absolute)
             : decodeText(await fs.readFile(a.absolute), encoding);
+        text = (await legacyText(text, a.absolute, this.deps.workspace)) ?? text;
         out.push({
           kind: 'file',
           path: a.path,

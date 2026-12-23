@@ -38,7 +38,7 @@ i prototipi in `.artifacts/`, cartella esclusa da Git: ora anche ESLint la ignor
 | 5.3 Manutenzione del catalogo | in corso | Una versione nuova nel catalogo disattivava le integrazioni salvate, da aggiungere da capo | Pulsante **Update**: installa, poi cambia versione conservando profilo, connessione e permessi; GitLab in sola lettura lo chiede anche al server; Grafana "2.3.0 or later" | Provato con l'installatore simulato: se l'installazione fallisce non cambia nulla. Le connessioni GitLab salvate prima restano valide. **Manca** il passaggio a Playwright MCP 0.0.88 e DevTools MCP 1.17.0: serve un download, chiesto a Luca il 2026-12-23 |
 | 5.4 Permessi in un clic | fatta | Una scelta per ogni tool | **Allow all read-only tools**: un clic consente le letture del *nostro* elenco | Le annotazioni del server non contano, e un tool su Off resta Off (prova con un server che dichiara tutto in sola lettura). Vale solo per le integrazioni gestite. Visto a 260 e 360 px |
 | 5.5 Kubernetes | da fare | | | |
-| 6.1 Codifiche | da fare | | | |
+| 6.1 Codifiche | fatta | Lettere accentate perse in un file Windows-1252 | `read_file` e gli allegati lo leggono come Windows-1252; il modello sa che non può modificarlo | La modifica resta rifiutata come prima (prove in `hardening.test.ts`). Il ripiego sta nella lettura e non in `detect.ts`: gli altri usi del testo non cambiano |
 | 6.2 Notebook | da fare | | | |
 | 6.3 AGENTS.md | da fare | | | |
 | 6.4 Documentazione | da fare | | | |

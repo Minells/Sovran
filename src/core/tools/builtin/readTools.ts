@@ -2,6 +2,7 @@ import { z } from 'zod';
 import * as path from 'node:path';
 import { policyPaths, resolveAndVerify, resolveWorkspacePath } from '../../security/paths';
 import { decodeText, describeDocumentError, sniffFile } from '../../documents/detect';
+import { legacyText } from '../../documents/text';
 import { DOCUMENT_LIMITS, DocumentError, FORMAT_LABELS } from '../../documents/types';
 import { dimensions, IMAGE_LABELS, imageInfo } from '../../images/images';
 import { isProbablyBinary } from '../edits';
@@ -32,6 +33,8 @@ interface ReadText {
   text: string;
   /** Set for a converted document: what it was ("PDF document, 12 pages"), shown in the result's header. */
   source?: string;
+  /** What to know of a file read in another way than usual, for the result's header. */
+  note?: string;
   /** The conversion stopped before the end of the document. */
   cut?: boolean;
 }
@@ -49,7 +52,10 @@ async function readText(absolute: string, relative: string, size: number, ctx: T
   const text = size <= MAX_READ_BYTES ? await ctx.workspace.readFile(absolute) : undefined;
   // A PDF or ZIP with no NUL in its first bytes would otherwise read as (useless) text.
   const suspicious = text === undefined || isProbablyBinary(text) || text.startsWith('%PDF-') || text.startsWith('PK\u0003\u0004');
-  if (!suspicious) return { text };
+  if (!suspicious) {
+    const legacy = await legacyText(text, absolute, ctx.workspace);
+    return legacy === undefined ? { text } : { text: legacy, note: 'not UTF-8, read as Windows-1252, cannot be edited; ' };
+  }
   // Without a document reader, read_file behaves exactly as before documents were supported.
   if (!readBytes || !documents) {
     if (text === undefined) throw new ToolError(`${relative} is too large (${Math.round(size / 1024)} KB) to read.`);
@@ -115,7 +121,7 @@ export const readFileTool = defineTool({
       throw new ToolError(`${resolved.relative} is too large (${Math.round(stat.size / 1024)} KB) to read.`);
     }
     ctx.recentFiles?.set(resolved.absolute, prepared.paths);
-    const { text, source, cut } = await readText(resolved.absolute, resolved.relative, stat.size, ctx);
+    const { text, source, note = '', cut } = await readText(resolved.absolute, resolved.relative, stat.size, ctx);
 
     const lines = text.split(/\r?\n/);
     const total = lines.length;
@@ -135,7 +141,7 @@ export const readFileTool = defineTool({
     }
     const body = lines.slice(start - 1, end).join('\n');
     const partial = start > 1 || end < total;
-    const what = source ? `${source}, converted to Markdown without images or layout; ` : '';
+    const what = source ? `${source}, converted to Markdown without images or layout; ` : note;
     const header = partial ? `${resolved.relative} (${what}lines ${start}-${end} of ${total})` : `${resolved.relative} (${what}${total} lines)`;
     const more = end < total ? `\n\n[Showing lines ${start}-${end} of ${total}. Use start_line=${end + 1} to continue.]` : '';
     const stop = cut && end >= total ? '\n\n[The conversion stops here: the rest of the document is longer than Sovran converts at once.]' : '';

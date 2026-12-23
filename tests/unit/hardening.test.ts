@@ -152,6 +152,18 @@ describe('content fidelity', () => {
     await expect(editFileTool.prepare!({ path: 'ok.txt', old_string: 'a', new_string: 'A', replace_all: false }, toolContext(ws))).resolves.toBeTruthy();
   });
 
+  it('reads text that is not UTF-8 without losing characters, and says that it cannot be edited', async () => {
+    const ws = new MemoryWorkspace();
+    ws.setBytes('legacy.txt', Uint8Array.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x80, 0x0a])); // "café €" in Windows-1252
+    const read = async (path: string) => {
+      const ctx = toolContext(ws);
+      return (await readFileTool.execute({ path }, ctx, await readFileTool.prepare!({ path }, ctx))).content;
+    };
+    expect(await read('legacy.txt')).toBe('legacy.txt (not UTF-8, read as Windows-1252, cannot be edited; 2 lines)\ncafé €\n');
+    ws.set('ok.txt', 'a \uFFFD b\n');
+    expect(await read('ok.txt')).toBe('ok.txt (2 lines)\na \uFFFD b\n');
+  });
+
   it('a checkpoint records what the file holds after the write (format on save)', async () => {
     class Formatting extends MemoryWorkspace {
       override async writeFile(abs: string, content: string) {
