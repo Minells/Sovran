@@ -260,8 +260,11 @@ function partTargets(part: CommandPart): Reads {
   if (part.words[0]!.glob) return null;
   if (args.length === 1 && args[0]!.text === '--version' && VERSIONED.has(name)) return NOTHING;
   if (name === 'command') return args.length === 2 && args[0]!.text === '-v' ? NOTHING : null;
-  // Every word counts, options and their values included: `--files0-from=x` opens x.
+  // Every word counts, options and their values included.
   const every = () => args.flatMap((w) => [w, ...(w.text.includes('=') ? [{ ...w, text: w.text.slice(w.text.indexOf('=') + 1) }] : [])]);
+  // GNU `du` and `wc` take file names from inside a file (`--files0-from`, which may be shortened) and print those they
+  // do not find, so its text. An expanded `*` could be a file called like that option.
+  if ((name === 'du' || name === 'wc') && args.some((w) => w.text.startsWith('--f') || (w.glob && /^[*-]/.test(w.text)))) return null;
   if (HARMLESS_NAMES.has(name)) return names(every());
   if (HARMLESS_CONTENT.has(name)) return content(every());
   // From here on an expanded `*` could turn a file called `-delete` into an option.

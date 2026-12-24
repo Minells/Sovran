@@ -19,7 +19,7 @@ function setup(files: Record<string, string>, over: Partial<ToolContext> = {}, s
     fileErrors:
       service ??
       (async (paths: readonly string[], o: { changed: boolean }) => {
-        asked.push({ files: paths.map((p) => p.split('/').pop()!), changed: o.changed });
+        asked.push({ files: paths.map((p) => p.split(/[\\/]/).pop()!), changed: o.changed });
         return paths.map((path) => {
           const text = ws.files.get(path) ?? '';
           const broken = text.includes("from './a'") && !ws.get('src/a.ts')?.includes('keep');

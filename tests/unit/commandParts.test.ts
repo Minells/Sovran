@@ -84,6 +84,7 @@ const READS = [
   'node --version && command -v git',
   'tail -n 5 notes.txt; diff -u notes.txt package.json',
   'cd src || exit 1; cat a.ts',
+  'du -sh src && wc -l src/*.ts',
   'cd src || exit\nls',
   'cd nowhere 2>/dev/null || true; cat package.json',
   'cd src && cd deep && cat b.ts',
@@ -106,7 +107,7 @@ const MUST_ASK: Record<string, string[]> = {
   'reads what is protected': [
     'cat .env', 'cat .e*', 'cat .en?', 'cat .[e]nv', 'cat ".e"nv', "cat .e''nv", 'cat .e\\nv', 'cat ./src/../.env', 'cat src/deep/link.txt', 'cat src/deep/*', 'head -1 config/prod.tfvars', 'cat config/*.tfvars', 'cat config/*', 'grep -rn TOKEN .', 'grep -rn token config', 'grep -r key .aws',
     "grep -rn TOKEN . --include='.env'", "grep -rn TOKEN . --include='*'", 'grep -R const src', 'grep -f .env notes.txt', 'rg --hidden TOKEN', 'rg -uu TOKEN', 'rg -. TOKEN', "rg -g '*' TOKEN", "rg -g '.env' TOKEN", 'rg token', 'rg -L x', 'cd .aws && cat credentials', 'cd config && cat prod.tfvars', 'cd src || cat .env', 'cd nowhere; cat .env', 'cd nowhere || true; cat .env', 'cd src && cat linked/../prod.tfvars', 'cd src/linked && cat ../prod.tfvars', 'cat src/linked/../prod.tfvars', 'grep -r token src/linked/..', 'cd src | cat .env', 'cd nowhere || exit | cat .env', 'cd nowhere || exit && cat .env', 'grep .*', 'cat .*', 'grep * x', 'jq * x', 'cat */credentials',
-    'git show HEAD:.env', 'git show', 'git diff', 'git log -p', 'git log --patch', 'git grep TOKEN', 'git cat-file -p HEAD:.env', 'git blame .env', 'git remote -v', 'git config --list', 'jq -R . .env', 'jq -n env', "jq -n '$ENV'", 'jq -n --rawfile a .env x', 'sort --files0-from=.env', 'wc --files0-from=../outside.txt', 'diff -r . src', 'diff . src', 'paste notes.txt .env',
+    'git show HEAD:.env', 'git show', 'git diff', 'git log -p', 'git log --patch', 'git grep TOKEN', 'git cat-file -p HEAD:.env', 'git blame .env', 'git remote -v', 'git config --list', 'jq -R . .env', 'jq -n env', "jq -n '$ENV'", 'jq -n --rawfile a .env x', 'sort --files0-from=.env', 'wc --files0-from=../outside.txt', 'wc --files0-from=.env', 'du --files0-from=.env', 'du --files0 .env', 'du --f=src/a.ts', 'cat notes.txt | wc --files0-from=-', 'du *', 'wc -l *', 'diff -r . src', 'diff . src', 'paste notes.txt .env',
   ],
   'leaves the workspace': ['cat ../outside.txt', 'cat "."./outside.txt', 'cat ~/x', 'ls ~', 'cat ~root/x', 'grep --file=~/x y', 'ls a:~/x', 'cat /etc/hosts', 'ls ..', 'cd .. && ls', 'find / -name x', 'find -L . -name x', 'echo $HOME', 'cat *.txt ../*.txt'],
 };
