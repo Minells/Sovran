@@ -18,9 +18,11 @@ import { parseMcpSnippet, type McpDraft } from '../../../src/shared/mcpImport';
 import {
   BROWSER_CONNECTIONS,
   DEFAULT_CDP_ENDPOINT,
+  INTEGRATION_CATEGORIES,
   INTEGRATIONS,
   integration,
   integrationMigrationProblem,
+  type IntegrationCategory,
   type IntegrationId,
   integrationProfileLabel,
   integrationProfileRequiresApproval,
@@ -766,7 +768,7 @@ function ServerForm({
 }: {
   initial: FormValues;
   hasToken: boolean;
-  onDone: () => void;
+  onDone: (saved?: boolean) => void;
 }) {
   const [v, setV] = useState(initial);
   const [notes, setNotes] = useState<string[]>([]);
@@ -801,7 +803,7 @@ function ServerForm({
     setTouched(true);
     if (!input) return;
     post({ type: 'saveMcpServer', server: input });
-    onDone();
+    onDone(true);
   };
 
   return (
@@ -1066,7 +1068,7 @@ function ServerForm({
         <Button type="submit" variant="primary">
           {v.id ? 'Save server' : 'Add server'}
         </Button>
-        <Button variant="ghost" onClick={onDone}>
+        <Button variant="ghost" onClick={() => onDone()}>
           Cancel
         </Button>
       </div>
@@ -1200,7 +1202,14 @@ function CatalogEntry({
   );
 }
 
-function IntegrationCatalog({ onDone }: { onDone: () => void }) {
+type Category = IntegrationCategory | 'custom';
+const CATEGORIES = Object.entries({ ...INTEGRATION_CATEGORIES, custom: 'Custom servers' }) as Array<
+  [Category, string]
+>;
+const categoryOf = (server: McpServerView): Category =>
+  server.managed ? integration(server.managed.id).category : 'custom';
+
+function IntegrationCatalog({ onDone }: { onDone: (category?: Category) => void }) {
   const {
     app: { mcp },
   } = useStore();
@@ -1216,22 +1225,35 @@ function IntegrationCatalog({ onDone }: { onDone: () => void }) {
         <h3 ref={heading} tabIndex={-1}>
           MCP catalog
         </h3>
-        <Button variant="ghost" icon="arrow-left" onClick={onDone}>
+        <Button variant="ghost" icon="arrow-left" onClick={() => onDone()}>
           Back
         </Button>
       </div>
-      <ul className="sv-mcp-catalog" aria-label="Integration catalog">
-        {INTEGRATIONS.map((item) => (
-          <CatalogEntry
-            key={item.id}
-            item={item}
-            servers={mcp.servers.filter((server) => server.managed?.id === item.id)}
-            installation={mcp.catalog?.entries.find((entry) => entry.id === item.id)}
-            remoteHost={mcp.catalog?.remote}
-            onDone={onDone}
-          />
-        ))}
-      </ul>
+      <div role="group" aria-label="Integration catalog">
+        {CATEGORIES.map(([category, label]) => {
+          const items = INTEGRATIONS.filter((item) => item.category === category);
+          return items.length ? (
+            <SettingsDisclosure
+              key={category}
+              title={label}
+              description={items.map((item) => item.name.replace(/ MCP$/, '')).join(', ')}
+            >
+              <ul className="sv-mcp-catalog" aria-label={label}>
+                {items.map((item) => (
+                  <CatalogEntry
+                    key={item.id}
+                    item={item}
+                    servers={mcp.servers.filter((server) => server.managed?.id === item.id)}
+                    installation={mcp.catalog?.entries.find((entry) => entry.id === item.id)}
+                    remoteHost={mcp.catalog?.remote}
+                    onDone={() => onDone(category)}
+                  />
+                ))}
+              </ul>
+            </SettingsDisclosure>
+          ) : null;
+        })}
+      </div>
     </section>
   );
 }
@@ -1242,6 +1264,9 @@ export function McpArea() {
   } = useStore();
   const [editing, setEditing] = useState<{ key: string; values: FormValues; hasToken: boolean } | null>(null);
   const [browsing, setBrowsing] = useState(false);
+  const [openCategories, setOpenCategories] = useState<Partial<Record<Category, boolean>>>({});
+  const setCategory = (category: Category, open: boolean) =>
+    setOpenCategories((current) => ({ ...current, [category]: open }));
   const list = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
 
@@ -1259,21 +1284,24 @@ export function McpArea() {
   }, [editing, browsing]);
 
   const installations = new Map(mcp.catalog?.entries.map((entry) => [entry.id, entry]));
-  const connected = mcp.servers.filter((server) => server.status === 'connected').length;
-  const attention = mcp.servers.filter(
-    (server) =>
-      server.status === 'error' ||
-      server.insecure ||
-      (server.enabled &&
-        server.auth.type !== 'none' &&
-        !server.hasToken &&
-        (!server.managed || integration(server.managed.id).remote?.token !== 'optional')) ||
-      (server.managed && installations.get(server.managed.id)?.error),
-  ).length;
+  const connectedIn = (servers: McpServerView[]) =>
+    servers.filter((server) => server.status === 'connected').length;
+  const attentionIn = (servers: McpServerView[]) =>
+    servers.filter(
+      (server) =>
+        server.status === 'error' ||
+        server.insecure ||
+        (server.enabled &&
+          server.auth.type !== 'none' &&
+          !server.hasToken &&
+          (!server.managed || integration(server.managed.id).remote?.token !== 'optional')) ||
+        (server.managed && installations.get(server.managed.id)?.error),
+    ).length;
+  const attention = attentionIn(mcp.servers);
   const status = !mcp.active
     ? 'Restricted Mode'
     : mcp.servers.length
-      ? `${connected} connected`
+      ? `${connectedIn(mcp.servers)} connected`
       : 'None configured';
 
   return (
@@ -1318,25 +1346,58 @@ export function McpArea() {
               Custom MCP Server
             </Button>
           </div>
-          {mcp.servers.map((server) => (
-            <ServerCard
-              key={server.id}
-              server={server}
-              onEdit={(button) => edit(server, button)}
-              active={mcp.active}
-              host={mcp.catalog?.host}
-              installation={server.managed ? installations.get(server.managed.id) : undefined}
-            />
-          ))}
+          <div>
+            {CATEGORIES.map(([category, label]) => {
+              const servers = mcp.servers.filter((server) => categoryOf(server) === category);
+              if (!servers.length) return null;
+              const problems = mcp.active ? attentionIn(servers) : 0;
+              return (
+                <SettingsDisclosure
+                  key={category}
+                  title={label}
+                  status={`${connectedIn(servers)} of ${servers.length} connected`}
+                  description={`${servers.map((server) => server.name).join(', ')}${
+                    problems ? ` · ${problems} ${problems === 1 ? 'needs' : 'need'} attention` : ''
+                  }`}
+                  warning={problems > 0}
+                  open={!!openCategories[category]}
+                  onOpenChange={(open) => setCategory(category, open)}
+                >
+                  {servers.map((server) => (
+                    <ServerCard
+                      key={server.id}
+                      server={server}
+                      onEdit={(button) => edit(server, button)}
+                      active={mcp.active}
+                      host={mcp.catalog?.host}
+                      installation={server.managed ? installations.get(server.managed.id) : undefined}
+                    />
+                  ))}
+                </SettingsDisclosure>
+              );
+            })}
+          </div>
         </div>
       </div>
-      {browsing ? <IntegrationCatalog onDone={() => setBrowsing(false)} /> : null}
+      {browsing ? (
+        <IntegrationCatalog
+          onDone={(category) => {
+            setBrowsing(false);
+            // What was just configured is in sight, not behind a closed category.
+            if (category) setCategory(category, true);
+          }}
+        />
+      ) : null}
       {editing ? (
         <ServerForm
           key={editing.key}
           initial={editing.values}
           hasToken={editing.hasToken}
-          onDone={() => setEditing(null)}
+          onDone={(saved) => {
+            setEditing(null);
+            // Whatever this form saves is a custom server.
+            if (saved) setCategory('custom', true);
+          }}
         />
       ) : null}
     </SettingsDisclosure>

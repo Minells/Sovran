@@ -207,7 +207,7 @@ Errors tell you what went wrong and how to fix it.
 - **A start page for every chat:** the model and where it runs, the current mode, starters built from the active file or selection, your latest chats and a tip.
 - **Settings in the panel.** The gear in the view title opens Sovran Settings: Act and Plan models, providers, approvals, allowed commands, protected files, limits and context options, without editing JSON.
 
-**Context you can see.** The active file or selection is attached as a chip you can toggle. Files outside the workspace and protected files are never attached automatically, and their chip says so. The paperclip opens the **attach menu**: search the workspace, pick a suggested file (the active editor and open tabs), browse folders from the workspace root, or **upload from your computer** through the system file dialog. Protected files ask before they are attached. Large files are paged and long conversations are trimmed to the model's context window.
+**Context you can see.** The active file or selection is attached as a chip. Its **X** leaves the active editor out of that chat, whichever file you open next; to bring a file back, pick it in the attach menu, or run **Ask Sovran About Selection**. **Settings → Context → Attach the active file** turns it off for every chat. Files outside the workspace and protected files are never attached automatically, and their chip says so. The paperclip opens the **attach menu**: search the workspace, pick a suggested file (the active editor and open tabs), browse folders from the workspace root, or **upload from your computer** through the system file dialog. Protected files ask before they are attached. Large files are paged and long conversations are trimmed to the model's context window.
 
 **Documents, not just code.** Attach a **PDF**, **Word**, **Excel** or **PowerPoint** file, an **OpenDocument** file (`.odt`, `.ods`, `.odp`) or a **ZIP** archive and Sovran sends the model its text as Markdown: headings, lists, tables, links, every sheet and slide, speaker notes and Excel dates as dates. A ZIP is listed, not extracted. The conversion runs on your machine, in a separate thread with memory and time limits, and nothing is uploaded anywhere. Files are recognized by their content, not their name, and UTF-16 text (what Windows PowerShell writes with `>`) is read too. The chip shows what Sovran found (*PDF document, 12 pages*). The agent reads documents in the workspace the same way: `read_file` returns a PDF or an Office file as Markdown and pages through it. Audio, video and old binary Office files (`.doc`, `.xls`, `.ppt`) are refused with a message that says what to do instead.
 
@@ -571,7 +571,8 @@ you supply a replacement.
 
 ### Optional managed integrations
 
-In **Browse Catalog**, each entry shows where it runs, what it requires, and its configuration state. **Configure**
+**Browse Catalog** groups the entries in categories, such as *Browsers* and *Infrastructure*: open one to see them. Your
+servers are grouped the same way, with your own under *Custom servers*. Each entry shows where it runs, what it requires, and its configuration state. **Configure**
 saves it disconnected. For browser integrations, **Install dependencies** downloads a locked package with npm scripts
 disabled after confirmation. **Connect** starts the server or opens its remote connection. Sovran shows **Connected**
 after MCP initialization and tool discovery complete.
