@@ -3,6 +3,9 @@
  * approval card with "Always allow", tokens kept out of every message to the webview, and Restricted Mode. The MCP
  * server is the SDK's own, connected in memory; a real HTTP server plays the model.
  */
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState, HostMessage } from '../../src/shared/protocol';
 import { integration } from '../../src/core/mcp/catalog';
@@ -16,6 +19,8 @@ const h = vi.hoisted(() => ({
   warningAnswer: undefined as string | undefined,
   inputAnswer: undefined as string | undefined,
   inputAnswers: [] as Array<string | undefined>,
+  picks: [] as string[],
+  openFile: undefined as string | undefined,
   configListeners: [] as Array<(e: { affectsConfiguration: (k: string) => boolean }) => unknown>,
   trustListeners: [] as Array<() => unknown>,
 }));
@@ -71,6 +76,11 @@ vi.mock('vscode', async () => {
       onDidChangeTextEditorSelection: event(),
       showInformationMessage: async () => undefined,
       showWarningMessage: async () => h.warningAnswer,
+      showQuickPick: async (items: Array<string | { label: string }>) => {
+        const wanted = h.picks.shift();
+        return items.find((item) => (typeof item === 'string' ? item : item.label) === wanted);
+      },
+      showOpenDialog: async () => (h.openFile ? [Uri.file(h.openFile)] : undefined),
       withProgress: async (_options: unknown, task: (p: unknown, c: unknown) => Promise<unknown>) =>
         task({}, { onCancellationRequested: () => ({ dispose() {} }) }),
       showInputBox: async () => (h.inputAnswers.length ? h.inputAnswers.shift() : h.inputAnswer),
@@ -378,6 +388,43 @@ describe('integration catalog host lifecycle', () => {
       status: 'disabled',
     });
     expect(JSON.stringify(servers())).not.toContain('ghp_catalog_fixture');
+  });
+  it('adds Kubernetes with the chosen kubeconfig and context, disconnected, without copying credentials', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sovran-kube-'));
+    const file = path.join(dir, 'config');
+    const entry = (name: string) =>
+      `- name: ${name}\n  context: {cluster: c, user: u, namespace: shop}\n`;
+    await fs.writeFile(
+      file,
+      `clusters:\n- name: c\n  cluster: {server: https://127.0.0.1:1}\nusers:\n- name: u\n  user: {token: KUBE-TOKEN}\ncontexts:\n${entry('prod')}${entry('staging')}current-context: prod\n`,
+    );
+    vi.stubEnv('KUBECONFIG', file);
+    const add = () =>
+      controller.handle({ type: 'addMcpIntegration', integration: 'kubernetes', profile: 'readonly' });
+    try {
+      const before = servers().length;
+      h.picks = [file];
+      await add();
+      expect(servers()).toHaveLength(before);
+      h.picks = [file, 'staging'];
+      await add();
+      expect(servers().at(-1)).toMatchObject({
+        name: 'Kubernetes MCP · staging',
+        enabled: false,
+        command: 'node',
+        managed: { id: 'kubernetes', profile: 'readonly', kubeconfig: file, context: 'staging' },
+      });
+      h.openFile = file;
+      h.picks = ['Choose another file…', 'prod'];
+      await add();
+      expect(servers().at(-1)).toMatchObject({ managed: { context: 'prod' } });
+      expect(JSON.stringify([servers(), sidebar])).not.toContain('KUBE-TOKEN');
+    } finally {
+      h.openFile = undefined;
+      h.picks = [];
+      vi.unstubAllEnvs();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
   it('persists managed browser settings through the controller and asks before connecting', async () => {
     await controller.handle({ type: 'addMcpIntegration', integration: 'devtools', profile: 'isolated' });

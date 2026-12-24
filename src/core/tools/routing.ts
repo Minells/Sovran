@@ -196,6 +196,21 @@ const INTEGRATION_RULES: Readonly<Record<IntegrationId, RegExp>> = {
     'lighthouse',
     'core web vitals',
   ),
+  kubernetes: words(
+    'kubernetes',
+    'k8s',
+    'k3s',
+    'kubectl',
+    'kubeconfig',
+    'pods?',
+    'crash ?loop\\p{L}*',
+    'imagepullbackoff',
+    'oomkilled',
+    'ingress(?:es)?',
+    '(?:daemon|stateful|replica)sets?',
+    'configmaps?',
+    '(?:in|on|from|nel|sul|dal|del) (?:the |my )?cluster',
+  ),
   context7: words(
     'context7',
     '(?:latest|current|up-to-date|official) (?:docs|documentation|api)',
@@ -224,7 +239,8 @@ function hosts(text: string): { public: string[]; private: string[] } {
 
 function nameWords(server: McpServerHint): RegExp | undefined {
   const tokens = new Set(
-    `${server.id} ${server.name}`
+    // The name of a Kubernetes connection holds its context, often an ordinary word such as "default".
+    (server.integration === 'kubernetes' ? server.id : `${server.id} ${server.name}`)
       .toLowerCase()
       .split(/[^\p{L}\p{N}]+/u)
       .filter((token) => token.length >= 4 && !GENERIC_NAME_WORDS.has(token)),

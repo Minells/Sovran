@@ -16,7 +16,7 @@ describe('MCP licensing disclosures', () => {
       const script = path.join(directory, 'scripts/mcp-third-party-notices.mjs');
       const source = await fs.readFile(path.resolve('scripts/mcp-third-party-notices.mjs'), 'utf8');
       await fs.writeFile(script, source.replace(/\r?\n/g, '\r\n'));
-      for (const id of ['playwright', 'devtools']) {
+      for (const id of ['playwright', 'devtools', 'kubernetes']) {
         const destination = path.join(directory, 'resources/mcp', id);
         await fs.mkdir(destination, { recursive: true });
         await fs.copyFile(

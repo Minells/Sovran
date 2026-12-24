@@ -27,6 +27,8 @@ context as before.
   without asking. Commands Sovran does not fully understand ask as before.
 - **Allow all read-only tools** for managed MCP integrations, and **Update** when Sovran uses a newer version of one:
   profile, browser settings and permissions stay.
+- **Kubernetes MCP** in the catalog: reads workloads, events, logs and resource use of the one context you choose, with
+  kubernetes-mcp-server 0.2.0. It cannot change the cluster or read Secrets.
 - `search_files` can return the lines around each match, and does so by default from 128K tokens. Notebooks are read as cells, without the images inside.
 
 ### Changed

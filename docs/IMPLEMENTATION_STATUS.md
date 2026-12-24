@@ -23,6 +23,7 @@ Item by item, with measures and what is not verified, in the
 | Commands that only read | ✅ Implemented | 80,000 random accepted commands run for real: none wrote a file or showed a secret |
 | Messages while it works, questions, task list | ✅ Implemented | Also used by a real model. Host, agent-loop and component tests, looked at in the dev harness |
 | Managed browsers | ✅ Implemented | A purchase through Playwright MCP 0.0.84 and Chrome (opt-in integration test) |
+| Managed Kubernetes | ✅ Implemented · ⚠️ one test cluster | kubernetes-mcp-server 0.2.0 on Linux with a local k3s 1.37 cluster (opt-in integration test). Not tried on macOS, Windows, a managed cluster or with a sign-in program |
 | [Test with a real model](plans/2026-12-23-speed-and-flow-model-test.md) | ✅ Run, two defects fixed | Edits, reads, commands, question, purchase, message while it worked and a long chat (40 of 40 facts kept). The last fix, to summaries, is covered by an automated test only |
 
 ## Milestones

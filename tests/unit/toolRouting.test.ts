@@ -14,6 +14,7 @@ describe('request routing corpus', () => {
     ['grafana', 'Controlla le metriche Prometheus'],
     ['terraform', 'Read the TFE workspace runs'],
     ['opensearch', 'Cerca nei log OpenSearch'],
+    ['kubernetes', 'Perché il pod web continua a riavviarsi?'],
   ] as const)('loads a connected %s integration from its domain terms', (integration, text) => {
     expect(
       routeToolUnits(text, ['mcp:production'], {
@@ -62,6 +63,13 @@ describe('request routing', () => {
     expect(route('Committa e pusha tutto')).toEqual(['git', 'git.changes', 'git.remote']);
     expect(route('Committa e pusha tutto', ['git.changes'])).toEqual(['git.changes']);
     expect(route('Take a screenshot of the login page', NATIVE)).toEqual([]);
+  });
+
+  it('does not load Kubernetes for a word of its context name', () => {
+    const servers = [{ id: 'kubernetes-mcp', name: 'Kubernetes MCP · default', integration: 'kubernetes' }] as const;
+    const units = (text: string) => routeToolUnits(text, ['mcp:kubernetes-mcp'], { servers }).map((r) => r.unit);
+    expect(units('Set the default value to 5')).toEqual([]);
+    expect(units('Quali pod sono in errore nel cluster?')).toEqual(['mcp:kubernetes-mcp']);
   });
 
   it('explains each unit for the log', () => {

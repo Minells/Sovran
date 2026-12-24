@@ -10,6 +10,7 @@ export const ROUTING_SERVERS = [
   { id: 'playwright', name: 'Playwright MCP', integration: 'playwright' },
   { id: 'devtools', name: 'Chrome DevTools MCP', integration: 'devtools' },
   { id: 'context7', name: 'Context7 MCP', integration: 'context7' },
+  { id: 'kubernetes-mcp', name: 'Kubernetes MCP · default', integration: 'kubernetes' },
   { id: 'jira', name: 'Jira Cloud' },
 ] as const;
 
@@ -117,6 +118,15 @@ export const ROUTING_CORPUS: ReadonlyArray<readonly [string, readonly string[]]>
   ['Controlla la pipeline CI della merge request', ['mcp:gitlab']],
   ['Open a merge request for this branch on GitLab', ['git', 'mcp:gitlab']],
   ['Why did the gitlab pipeline fail?', ['mcp:gitlab']],
+
+  // Kubernetes
+  ['Perché il pod web continua a riavviarsi?', ['mcp:kubernetes-mcp']],
+  ['Show the logs of the api pods in staging', ['mcp:kubernetes-mcp']],
+  ['Quali deployment non sono pronti nel cluster?', ['mcp:kubernetes-mcp']],
+  ['Why is this container in CrashLoopBackOff?', ['mcp:kubernetes-mcp']],
+  ['List the k8s events of the last hour', ['mcp:kubernetes-mcp']],
+  ['Rename the namespace of this C# class', ['symbols']],
+  ['Set the default value of the timeout to 30', []],
 
   // Documentation and custom servers
   ['Check the latest docs for React 19 useActionState', ['mcp:context7']],

@@ -6,6 +6,7 @@
 import * as vscode from 'vscode';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
+import { defaultKubeconfigs, kubeconfigContexts } from './adapters/Kubeconfig';
 import { ManagedMcpPackages } from './adapters/ManagedMcpPackages';
 import {
   browserCdpEndpoint,
@@ -68,6 +69,9 @@ function credentialKey(server: McpServerConfig): string {
 }
 
 const MAX_DESCRIPTION_SHOWN = 2000;
+
+/** Contexts of cloud clusters are long and differ at the end, where the cluster's name is. */
+const shortContext = (context: string) => (context.length > 60 ? `…${context.slice(-59)}` : context);
 
 export interface McpHostDeps {
   managed?: { resources: string; storage: string; host: string; remote?: boolean };
@@ -411,6 +415,7 @@ export class McpHost implements vscode.Disposable {
             : item.id === 'context7'
               ? undefined
               : `${integrationProfileLabel(item.id, managed.profile)}.`,
+          managed.context ? `Context ${managed.context} from ${managed.kubeconfig}.` : undefined,
           item.security,
           integrationLegalSummary(item.id),
           MCP_DATA_DISCLOSURE,
@@ -651,6 +656,7 @@ export class McpHost implements vscode.Disposable {
       if (browserProfile === undefined) return;
       managed.browserProfile = browserProfile;
     }
+    if (id === 'kubernetes' && !(await this.chooseCluster(managed))) return;
     integrationArguments(managed);
     await this.mutate((servers) => {
       const server = fromEntry({
@@ -660,13 +666,53 @@ export class McpHost implements vscode.Disposable {
             ? `GitLab MCP · ${managed.instanceUrl.slice('https://'.length)}`.slice(0, 80)
             : managed.instanceUrl || managed.endpoint
               ? `${item.name} · ${new URL(managed.instanceUrl ?? managed.endpoint!).host}`.slice(0, 80)
-              : item.name,
+              : managed.context
+                ? `${item.name} · ${shortContext(managed.context)}`
+                : item.name,
         enabled: false,
         managed,
         ...integrationConnection(managed),
       });
       return { servers: [...servers, server], result: true };
     });
+  }
+
+  /** Asks for the kubeconfig and the context, and puts them in `managed`. False when the user cancels. */
+  private async chooseCluster(managed: ManagedIntegration): Promise<boolean> {
+    const files = await defaultKubeconfigs();
+    const other = 'Choose another file…';
+    let file = files.length
+      ? await vscode.window.showQuickPick([...files, other], {
+          title: 'Kubeconfig',
+          placeHolder: 'The file with the access to your cluster. Sovran does not copy it.',
+          ignoreFocusOut: true,
+        })
+      : other;
+    if (file === other)
+      file = (
+        await vscode.window.showOpenDialog({ title: 'Choose a kubeconfig', openLabel: 'Use this kubeconfig' })
+      )?.[0]?.fsPath;
+    if (!file) return false;
+    const contexts = await kubeconfigContexts(
+      file,
+      (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+    );
+    const choice = await vscode.window.showQuickPick(
+      contexts.map((context) => ({
+        label: context.name,
+        description: context.current ? 'current' : '',
+        detail: `Cluster ${context.cluster} · namespace ${context.namespace ?? 'default'}`,
+      })),
+      {
+        title: 'Kubernetes context',
+        placeHolder: 'The only cluster this connection can reach. Add another connection for another cluster.',
+        ignoreFocusOut: true,
+      },
+    );
+    if (!choice) return false;
+    managed.kubeconfig = file;
+    managed.context = choice.label;
+    return true;
   }
 
   private async promptIntegrationUrl(
@@ -746,7 +792,7 @@ export class McpHost implements vscode.Disposable {
   }
 
   private installDetail(item: IntegrationDefinition): string {
-    return `${item.package}@${item.version} and its locked dependencies from npm to extension storage on ${this.deps.managed?.host}. npm install scripts are disabled. No browser is downloaded.\n\n${integrationLegalSummary(item.id)}`;
+    return `${item.package}@${item.version} and its locked dependencies from npm to extension storage on ${this.deps.managed?.host}. npm install scripts are disabled.${item.id === 'kubernetes' ? '' : ' No browser is downloaded.'}\n\n${integrationLegalSummary(item.id)}`;
   }
 
   async installPlaywrightBrowser(id: string): Promise<void> {

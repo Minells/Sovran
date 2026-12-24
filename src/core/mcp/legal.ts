@@ -57,6 +57,16 @@ export const INTEGRATION_LEGAL: Readonly<Record<Exclude<IntegrationId, 'sentry'>
     permissions:
       'The operator controls cluster credentials and index/document access. Use an MCP proxy token, not cluster credentials. Your hosting provider or enterprise agreement may add terms.',
   },
+  kubernetes: {
+    license: {
+      name: 'Apache-2.0',
+      url: 'https://github.com/containers/kubernetes-mcp-server/blob/v0.2.0/LICENSE',
+    },
+    source: 'https://github.com/containers/kubernetes-mcp-server/tree/v0.2.0',
+    terms: [],
+    permissions:
+      'The server uses the access of the kubeconfig you choose, and stays on this machine. Your organization’s rules for that cluster apply.',
+  },
   github: {
     source: 'https://github.com/github/github-mcp-server',
     terms: [
