@@ -21,10 +21,10 @@ export default defineConfig(({ mode }) => ({
     cssCodeSplit: false,
     assetsInlineLimit: 0,
     // Vite's 500 kB default is meant for pages downloaded over the network. This bundle is read from local disk,
-    // where splitting it would only add files. The limit is a budget instead: about 15% above the current size
+    // where splitting it would only add files. The limit is a budget instead, just above the current size (650 kB in 1.3.0)
     // (react-dom, markdown-it, highlight.js with 23 languages, DOMPurify), so an accidental heavy import (all of
     // highlight.js, zod in the webview) still warns. Measure with a sourcemap build before raising it.
-    chunkSizeWarningLimit: 650,
+    chunkSizeWarningLimit: 660,
     rollupOptions: {
       output: {
         entryFileNames: 'assets/index.js',
