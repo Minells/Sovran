@@ -548,6 +548,72 @@ describe('surfaces', () => {
     expect(approval.id).toBeTruthy();
   });
 
+  it('asks for attention when the view that shows the chat is hidden', async () => {
+    controller.attach((m) => sidebar.push(m), () => false);
+    const run = controller.handle({ type: 'send', text: 'edit a' });
+    await vi.waitFor(() => expect(h.info).toEqual(['Sovran needs your approval: a.txt']));
+    await controller.decideProposal(false);
+    await run;
+  });
+
+  it.each([
+    ['hidden', false, 31_000, ['Sovran finished: edit a']],
+    ['hidden, but quick', false, 1_000, []],
+    ['on screen', true, 31_000, []],
+  ] as const)('says that a long run ended only when its chat is not on screen: %s', async (_name, visible, ms, expected) => {
+    let shown = true;
+    controller.attach((m) => sidebar.push(m), () => shown);
+    const run = controller.handle({ type: 'send', text: 'edit a' });
+    await vi.waitFor(() => expect(approvalsOf(sidebar)).toHaveLength(1));
+    shown = visible;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + ms);
+    try {
+      await controller.decideProposal(true);
+      await run;
+    } finally {
+      clock.mockRestore();
+    }
+    expect(h.info).toEqual(expected);
+  });
+
+  it('names a chat with the least reasoning its model allows', async () => {
+    const [provider] = h.config['sovran.providers'] as Array<{ models: unknown[] }>;
+    provider!.models = [{ id: 'm', toolMode: 'native', reasoning: { control: 'chat-template', effort: 'high' } }];
+    h.config['sovran.sessions.generateTitles'] = true;
+    for (const listener of h.configListeners) await listener({ affectsConfiguration: () => true });
+    const original = server.handler;
+    const sent: Array<Record<string, unknown>> = [];
+    server.handler = (req, res) => {
+      if (!req.url.endsWith('/chat/completions')) return original(req, res);
+      sent.push(req.body as never);
+      return sse(res, [delta({ content: 'ok' }), delta({}, 'stop')]);
+    };
+    try {
+      await controller.handle({ type: 'send', text: 'hello' });
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+    } finally {
+      server.handler = original;
+    }
+    const thinking = (title: boolean) =>
+      sent.find((b) => JSON.stringify(b.messages).includes('You name chat') === title)?.chat_template_kwargs;
+    expect(thinking(true)).toEqual({ enable_thinking: false });
+    expect(thinking(false)).toMatchObject({ enable_thinking: true });
+  });
+
+  it('says nothing about a run the user stopped', async () => {
+    let shown = true;
+    controller.attach((m) => sidebar.push(m), () => shown);
+    const run = controller.handle({ type: 'send', text: 'edit a' });
+    await vi.waitFor(() => expect(approvalsOf(sidebar)).toHaveLength(1));
+    shown = false;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    controller.cancel();
+    await run;
+    clock.mockRestore();
+    expect(h.info).toEqual([]);
+  });
+
   it('does not save a deleted chat back while its run stops', async () => {
     await controller.openInEditor();
     const run = controller.handle({ type: 'send', text: 'edit a' }, 'tab1');

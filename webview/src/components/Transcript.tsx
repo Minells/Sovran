@@ -330,7 +330,11 @@ const Reasoning = memo(function Reasoning({ message }: { message: AssistantMessa
   );
 });
 
-function ErrorBlock({ message, running }: { message: AssistantMessageView; running: boolean }) {
+/** Whether the error box offers Resume: the request had work to go on from. Without any, Retry does the same. */
+const resumesFromError = (messages: AssistantMessageView[], user: UserMessageView | undefined, isLast: boolean) =>
+  isLast && canResume(user?.task) && !!messages.at(-1)?.error && messages.some((m) => m.toolCalls?.length);
+
+function ErrorBlock({ message, running, resume }: { message: AssistantMessageView; running: boolean; resume?: string }) {
   const error = message.error!;
   return (
     <div className="sv-error" role="alert">
@@ -339,7 +343,22 @@ function ErrorBlock({ message, running }: { message: AssistantMessageView; runni
       {error.hint ? <div className="sv-error__hint">{error.hint}</div> : null}
       {!running ? (
         <div className="sv-error__actions">
-          <Button variant="ghost" icon="refresh" onClick={() => post({ type: 'retry' })}>
+          {resume ? (
+            <Button
+              variant="primary"
+              icon="debug-continue"
+              title="Go on from where it stopped. Actions that change something ask first."
+              onClick={() => post({ type: 'resumeTask', messageId: resume })}
+            >
+              Resume
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            icon="refresh"
+            title={resume ? 'Start this request again from the beginning' : undefined}
+            onClick={() => post({ type: 'retry' })}
+          >
             Retry
           </Button>
           {ERROR_ACTIONS.has(error.kind) ? (
@@ -397,7 +416,8 @@ function TurnBody({
   servers,
   run,
   compaction,
-}: Pick<TurnProps, 'messages' | 'results' | 'approvals' | 'outputs' | 'servers' | 'run' | 'compaction'>) {
+  resume,
+}: { resume?: string } & Pick<TurnProps, 'messages' | 'results' | 'approvals' | 'outputs' | 'servers' | 'run' | 'compaction'>) {
   const parts = buildParts(messages, results, compaction?.firstKeptId);
   const renderTool = (p: ToolPart | ReasoningPart) =>
     p.kind === 'reasoning' ? (
@@ -445,7 +465,7 @@ function TurnBody({
           return <CompactionDivider key={s.key} summary={compaction.summary} count={compaction.summarizedCount} />;
         }
         if (s.kind === 'reasoning') return <Reasoning key={s.key} message={s.message} />;
-        if (s.kind === 'error') return <ErrorBlock key={s.key} message={s.message} running={!!run} />;
+        if (s.kind === 'error') return <ErrorBlock key={s.key} message={s.message} running={!!run} resume={s.message === messages.at(-1) ? resume : undefined} />;
         if (s.kind === 'text') {
           return (
             <div key={s.key} className={s.message.streaming ? 'sv-streaming' : undefined}>
@@ -655,7 +675,7 @@ function actionOutcome(action: TaskAction): string {
   return action.status === 'success' ? 'Succeeded' : TASK_STATUS.cancelled;
 }
 
-function TaskSummary({ user, isLast, running }: { user: UserMessageView; isLast: boolean; running: boolean }) {
+function TaskSummary({ user, isLast, running, resumeAbove }: { user: UserMessageView; isLast: boolean; running: boolean; resumeAbove?: boolean }) {
   const task = user.task;
   if (!task || task.status === 'running') return null;
   const commands = task.actions.filter((action) => action.kind === 'terminal');
@@ -687,7 +707,7 @@ function TaskSummary({ user, isLast, running }: { user: UserMessageView; isLast:
           {commands.length || external.length ? <p>Undo changes covers checkpointed editor edits. Terminal, Git and MCP effects require separate review.</p> : null}
         </div>
       </details>
-      {isLast && !running && canResume(task) ? (
+      {isLast && !running && !resumeAbove && canResume(task) ? (
         <Button variant="ghost" icon="refresh" onClick={() => post({ type: 'resumeTask', messageId: user.id })}>
           Resume
         </Button>
@@ -736,7 +756,7 @@ function TurnFooter({
   const n = cp?.files.length ?? 0;
   return (
     <>
-    {user ? <TaskSummary user={user} isLast={isLast} running={running} /> : null}
+    {user ? <TaskSummary user={user} isLast={isLast} running={running} resumeAbove={resumesFromError(messages, user, isLast)} /> : null}
     <div className="sv-turn__footer">
       {cp && user ? (
         cp.restoredAt ? (
@@ -805,7 +825,7 @@ const Turn = memo(function Turn({ user, isLast, ...props }: TurnProps) {
         <span className="sv-wordmark">sovran</span>
         {model ? <span>{model}</span> : null}
       </div>
-      <TurnBody {...props} />
+      <TurnBody {...props} resume={resumesFromError(props.messages, user, isLast) ? user?.id : undefined} />
       <TurnFooter user={user} messages={props.messages} isLast={isLast} running={!!props.run} />
     </article>
   );

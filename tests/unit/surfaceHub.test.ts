@@ -51,6 +51,28 @@ describe('SurfaceHub', () => {
     expect(tabbed.map((m) => m.type)).toEqual(['patch', 'notice']);
   });
 
+  it('sends a long reply in larger batches, and starts again with the next reply', () => {
+    vi.useFakeTimers();
+    const inbox: HostMessage[] = [];
+    const hub = new SurfaceHub(surface(SIDEBAR, 's1', inbox));
+    const arrivesAfter = (messageId: string, chars: number) => {
+      inbox.length = 0;
+      hub.queueDelta('s1', messageId, 'content', 'x'.repeat(chars));
+      let ms = 0;
+      while (!inbox.length) vi.advanceTimersByTime((ms += 10) && 10);
+      return ms;
+    };
+    expect(arrivesAfter('m1', 2_000)).toBe(40);
+    expect(arrivesAfter('m1', 8_000)).toBe(100);
+    expect(arrivesAfter('m1', 90_000)).toBe(250);
+    expect(arrivesAfter('m2', 10)).toBe(40);
+    // What must arrive after the text sends it at once.
+    inbox.length = 0;
+    hub.queueDelta('s1', 'm1', 'content', 'y'.repeat(90_000));
+    hub.flush();
+    expect(inbox).toHaveLength(1);
+  });
+
   it('joins streamed text and output, and sends them after the batching delay or on flush', () => {
     vi.useFakeTimers();
     const inbox: HostMessage[] = [];

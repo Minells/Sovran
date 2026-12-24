@@ -223,7 +223,7 @@ Manual checks for this branch (first F5 session):
 - MCP: resources and prompts, OAuth sign-in for remote servers, the legacy SSE transport, servers in `config.yaml`,
   and the server's `instructions` in the system prompt. The SDK adds about 380 KB to the minified host bundle
   (784 KB → 1.17 MB; the whole host bundle is now about 1.36 MB); it could be loaded only when a server is configured.
-- The webview JS is about 631 KB (207 KB gzip), close to the 650 KB budget in `webview/vite.config.mts`. Measure it
+- The webview JS is about 650 KB (214 KB gzip), close to the 660 KB budget in `webview/vite.config.mts`. Measure it
   with a sourcemap build before adding webview dependencies. Lazy-loading highlight.js languages was considered and
   not done: it loads 23 chosen languages, and loading them on demand would re-render code blocks while they stream.
 - Auto-mode guardrails are heuristics, not a sandbox (see SECURITY.md). Sandboxed command execution is the next step.

@@ -6,6 +6,7 @@ import { DETAILED_SUMMARY_SYSTEM_PROMPT, planRecentCompaction, renderForSummary,
 import { buildContext } from '../../src/core/context/contextManager';
 import { scaleAgentSettings, summaryLimits } from '../../src/core/context/scaling';
 import { MemoryCapabilityStore } from '../../src/core/providers/capabilities';
+import { ProviderError } from '../../src/core/providers/errors';
 import type { ChatProvider, ChatRequest, ProviderEvent } from '../../src/core/providers/types';
 import {
   dropLostCompaction,
@@ -60,6 +61,7 @@ function setup(provider: Model, messages: SessionMessage[], opts: { window?: num
     logger: nullLogger,
     newId: () => `id${++n}`,
     now: () => 1_700_000_000_000,
+    sleep: async () => undefined,
   });
   const session: Session = { id: 's', title: 't', createdAt: 0, updatedAt: 0, mode: 'act', messages };
   const events: AgentEvent[] = [];
@@ -165,6 +167,22 @@ describe('summarizing before anything is left out', () => {
     expect(t.provider.summaries).toHaveLength(1);
     expect(t.notices()).toEqual([expect.stringContaining('The oldest tool output is left out instead')]);
     expect(removed(t.provider.main[0]!)).toBeGreaterThan(0);
+  });
+
+  it('asks for the summary again when the server was only busy, and gives up after two retries', async () => {
+    const busy = () => new ProviderError('server', 'HTTP 503: busy', undefined, 503);
+    const chat = () => [...Array.from({ length: 35 }, (_, i) => exchange(i, 1)).flat(), user('last')];
+    const once = setup(new Model(() => [text('ok')], (n) => { if (n === 0) throw busy(); return [text('## Goal and constraints\nBilling.')]; }), chat());
+    await once.run();
+    expect(once.provider.summaries).toHaveLength(2);
+    expect(once.session.compaction).toBeDefined();
+    expect(once.provider.main.filter(removed)).toEqual([]);
+    expect(once.notices()).toEqual([expect.stringMatching(/busy \(HTTP 503\)\. Retrying/)]);
+
+    const down = setup(new Model(() => [text('ok')], () => { throw busy(); }), chat());
+    expect((await down.run()).reason).toBe('completed');
+    expect(down.provider.summaries).toHaveLength(3);
+    expect(down.notices().at(-1)).toContain('The oldest tool output is left out instead');
   });
 
   it('carries the task list exactly into every summary, once and as it is now', async () => {

@@ -21,6 +21,7 @@ export function shortcutList(opts: { approvals: boolean }): Shortcut[] {
   return [
     { keys: '↵', label: 'Send the message' },
     { keys: '⇧↵', label: 'New line' },
+    { keys: '↑', label: 'Write the last message again (chat input empty)' },
     { keys: '@', label: 'Add a workspace file' },
     { keys: '/', label: 'Run a command' },
     { keys: `${alt}M`, label: 'Switch Plan / Act' },

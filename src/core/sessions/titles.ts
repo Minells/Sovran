@@ -1,4 +1,5 @@
 import { TaggedStreamParser } from '../agent/taggedStream';
+import type { ReasoningOptions } from '../providers/reasoning';
 import type { ChatProvider, ModelConfig } from '../providers/types';
 import { truncateMiddle } from '../tools/edits';
 
@@ -57,6 +58,7 @@ export async function generateTitle(
   model: ModelConfig,
   firstMessage: string,
   signal: AbortSignal,
+  reasoning?: ReasoningOptions,
 ): Promise<string | null> {
   const parser = new TaggedStreamParser({ think: 'stream' });
   let text = '';
@@ -75,6 +77,7 @@ export async function generateTitle(
       ],
       maxTokens: TITLE_MAX_TOKENS,
       temperature: 0.2,
+      ...(reasoning ? { reasoning } : {}),
     },
     signal,
   )) {

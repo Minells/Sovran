@@ -486,7 +486,14 @@ export function Composer() {
       // Left to the approval bar: Enter approves, Escape rejects. Stopping the whole run stays on the Stop button.
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'ArrowUp' && !text && !awaiting && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const last = app.session?.messages.findLast((m) => m.role === 'user');
+      if (last?.role !== 'user') return;
+      e.preventDefault();
+      const again = last.display ?? last.content;
+      setText(again);
+      setCaret(again.length);
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       submit();
     } else if (e.key === 'Escape' && running) {

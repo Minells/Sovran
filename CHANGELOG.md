@@ -30,6 +30,8 @@ context as before.
 - **Kubernetes MCP** in the catalog: reads workloads, events, logs and resource use of the one context you choose, with
   kubernetes-mcp-server 0.2.0. It cannot change the cluster or read Secrets.
 - `search_files` can return the lines around each match, and does so by default from 128K tokens. Notebooks are read as cells, without the images inside.
+- A notification when a run of 30 seconds or more ends and its chat is not on screen.
+- <kbd>↑</kbd> in the empty input writes your last message again.
 
 ### Changed
 
@@ -47,6 +49,9 @@ context as before.
 - **Playwright:** the model receives what an action changed on the page instead of whole snapshots. A test purchase on
   a page with 120 products went from about 54,000 tokens to 1,600. Definitions of the browser tools are shorter.
 - Up to 16,000 characters of `AGENTS.md` are sent from 32K tokens and 32,000 from 128K, and Sovran says when it is cut.
+- After an error in the middle of a request, **Resume** is next to **Retry**, which starts the request from the beginning.
+- Long replies are drawn in larger steps while they arrive, so the chat stays responsive.
+- Chats are named with the least reasoning the model's `reasoning` setting allows.
 - Text that is not UTF-8 is read as Windows-1252, with its accents. Editing it is still refused.
 - Existing notebooks (`.ipynb`) can no longer be edited by the agent.
 
@@ -54,6 +59,10 @@ context as before.
 
 - The first call after opening a page with Playwright was refused, because the server announces its tools again.
 - Search uses VS Code's ripgrep again in versions that moved it.
+- A connection that drops before the reply starts is retried, like a busy server, instead of ending the run.
+- A summary is retried when the server is busy or the connection drops. One such error used to end summaries for the
+  rest of the request, and older results were left out.
+- The approval notification now also appears when the Sovran view is hidden behind another view.
 
 ### Security
 
