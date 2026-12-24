@@ -147,7 +147,7 @@ function ShortcutsButton({ approvals }: { approvals: boolean }) {
 }
 
 /** The active-file chip. Files Sovran never attaches automatically say so instead of pretending to be included. */
-function EditorChip({ editor, included }: { editor: EditorContextView; included: boolean }) {
+function EditorChip({ editor }: { editor: EditorContextView }) {
   if (editor.blocked) {
     const why =
       editor.blocked === 'outside'
@@ -164,12 +164,13 @@ function EditorChip({ editor, included }: { editor: EditorContextView; included:
     <button
       type="button"
       className="sv-chip"
-      aria-pressed={included}
-      title={included ? `Including ${editor.path}. Click to exclude.` : `Click to include ${editor.path}`}
-      onClick={() => post({ type: 'setIncludeEditor', value: !included })}
+      title={`${editor.path} · active in the editor · click to remove from this chat`}
+      aria-label={`Remove ${editor.label}`}
+      onClick={() => post({ type: 'setIncludeEditor', value: false })}
     >
-      <Icon name={editor.startLine ? 'selection' : included ? 'eye' : 'eye-closed'} />
+      <Icon name={editor.startLine ? 'selection' : 'file'} />
       <span>{editor.label}</span>
+      <Icon name="close" />
     </button>
   );
 }
@@ -530,7 +531,7 @@ export function Composer() {
   }, []);
   const chatTools = hasChatTools(app);
 
-  const editor = app.context.editor;
+  const editor = app.context.includeEditor ? app.context.editor : null;
   const placeholder = !app.selected
     ? 'Add a model provider to start'
     : question
@@ -632,7 +633,7 @@ export function Composer() {
       <div className="sv-composer__box">
         {editor || app.context.attachments.length ? (
           <div className="sv-chips" aria-label="Context for the next message">
-            {editor ? <EditorChip editor={editor} included={app.context.includeEditor} /> : null}
+            {editor ? <EditorChip editor={editor} /> : null}
             {app.context.attachments.map((a) => {
               const doc = a.image ? imageDescription(a.image) : documentInfo(a.format, a.detail);
               return (

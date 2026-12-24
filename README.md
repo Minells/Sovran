@@ -172,6 +172,7 @@ your own stdio or Streamable HTTP server and import its JSON snippet from Claude
 | **Playwright** · **Chrome DevTools** | Drive and inspect web apps in an isolated session or using a Chrome debugging connection |
 | **GitHub** · **GitLab** | Work with issues, pull requests, merge requests and pipelines |
 | **Context7** | Look up current library documentation and examples |
+| **Kubernetes** | Find out why a workload fails: status, events, logs and resource use of one cluster, read-only and without Secrets |
 | **Grafana** · **Terraform** · **OpenSearch** | Query metrics, logs, workspaces and indexes on remote, operator-managed endpoints. Optional write profiles ask before every change |
 
 Every MCP tool has an **Off / Ask / Allow** switch and asks before it runs until you allow it. Tokens are kept in

@@ -1,0 +1,1 @@
+{"name":"sovran-managed-kubernetes","version":"1.0.0","private":true,"dependencies":{"kubernetes-mcp-server":"0.2.0"}}

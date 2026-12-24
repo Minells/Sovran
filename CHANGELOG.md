@@ -27,6 +27,8 @@ context as before.
   without asking. Commands Sovran does not fully understand ask as before.
 - **Allow all read-only tools** for managed MCP integrations, and **Update** when Sovran uses a newer version of one:
   profile, browser settings and permissions stay.
+- **Kubernetes MCP** in the catalog: reads workloads, events, logs and resource use of the one context you choose, with
+  kubernetes-mcp-server 0.2.0. It cannot change the cluster or read Secrets.
 - `search_files` can return the lines around each match, and does so by default from 128K tokens. Notebooks are read as cells, without the images inside.
 - A notification when a run of 30 seconds or more ends and its chat is not on screen.
 - <kbd>↑</kbd> in the empty input writes your last message again.
@@ -35,6 +37,10 @@ context as before.
 
 - The status line says what a run is waiting for and for how long, and an answer shows its time and steps.
 - The input bar keeps the model name and **Send** visible at every sidebar width.
+- The active file has an **X** like any other attachment, instead of an eye. Removing it holds for that chat; the attach
+  menu still suggests it.
+- MCP integrations, in the catalog and among your servers, are grouped in categories that open when you need them. A
+  closed one says what it holds, how many are connected and whether one needs attention.
 - A model may take longer than five minutes to answer: the provider timeout is now the only limit.
 - From 128K tokens the conversation is summarized at 80% of the window, also inside one long request, before any
   result is left out. What was already sent stays as it was, so the server's cache is reused.

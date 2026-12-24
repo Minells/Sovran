@@ -301,6 +301,8 @@ export class SovranController implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration(async (e) => {
         if (!e.affectsConfiguration('sovran')) return;
         this.settings = readSettings();
+        if (e.affectsConfiguration('sovran.context.includeActiveEditor'))
+          for (const s of this.surfaces.values()) s.includeEditor = this.settings.includeActiveEditor;
         await this.providerStore.reload();
         if (e.affectsConfiguration('sovran.configFile.enabled'))
           void this.providerStore.reloadConfigFile(readConfigFileEnabled() ? 'enable' : 'startup');
@@ -403,7 +405,11 @@ export class SovranController implements vscode.Disposable {
     const previous = surface.session;
     surface.session = session;
     surface.view = 'chat';
-    if (previous !== session) this.forget(previous);
+    if (previous !== session) {
+      this.forget(previous);
+      // Removing the active file holds for one chat.
+      surface.includeEditor = this.settings.includeActiveEditor;
+    }
     surface.panel?.setTitle(this.tabTitle(session));
     this.sendState(surface);
     this.liveSessionsChanged();
@@ -994,6 +1000,8 @@ export class SovranController implements vscode.Disposable {
   /** Starts a new chat in `surface` (the view when called from its New Chat button or the command). */
   newSession(surface: Surface = this.surfaces.sidebar) {
     if (surface.session.messages.length === 0) {
+      surface.includeEditor = this.settings.includeActiveEditor;
+      this.surfaces.patchSurface(surface, { context: this.contextView(surface) });
       void this.setView(surface, 'chat');
     } else {
       this.showSession(surface, this.blankSession());

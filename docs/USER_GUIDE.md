@@ -207,7 +207,7 @@ Errors tell you what went wrong and how to fix it.
 - **A start page for every chat:** the model and where it runs, the current mode, starters built from the active file or selection, your latest chats and a tip.
 - **Settings in the panel.** The gear in the view title opens Sovran Settings: Act and Plan models, providers, approvals, allowed commands, protected files, limits and context options, without editing JSON.
 
-**Context you can see.** The active file or selection is attached as a chip you can toggle. Files outside the workspace and protected files are never attached automatically, and their chip says so. The paperclip opens the **attach menu**: search the workspace, pick a suggested file (the active editor and open tabs), browse folders from the workspace root, or **upload from your computer** through the system file dialog. Protected files ask before they are attached. Large files are paged and long conversations are trimmed to the model's context window.
+**Context you can see.** The active file or selection is attached as a chip. Its **X** leaves the active editor out of that chat, whichever file you open next; to bring a file back, pick it in the attach menu, or run **Ask Sovran About Selection**. **Settings → Context → Attach the active file** turns it off for every chat. Files outside the workspace and protected files are never attached automatically, and their chip says so. The paperclip opens the **attach menu**: search the workspace, pick a suggested file (the active editor and open tabs), browse folders from the workspace root, or **upload from your computer** through the system file dialog. Protected files ask before they are attached. Large files are paged and long conversations are trimmed to the model's context window.
 
 **Documents, not just code.** Attach a **PDF**, **Word**, **Excel** or **PowerPoint** file, an **OpenDocument** file (`.odt`, `.ods`, `.odp`) or a **ZIP** archive and Sovran sends the model its text as Markdown: headings, lists, tables, links, every sheet and slide, speaker notes and Excel dates as dates. A ZIP is listed, not extracted. The conversion runs on your machine, in a separate thread with memory and time limits, and nothing is uploaded anywhere. Files are recognized by their content, not their name, and UTF-16 text (what Windows PowerShell writes with `>`) is read too. The chip shows what Sovran found (*PDF document, 12 pages*). The agent reads documents in the workspace the same way: `read_file` returns a PDF or an Office file as Markdown and pages through it. Audio, video and old binary Office files (`.doc`, `.xls`, `.ppt`) are refused with a message that says what to do instead.
 
@@ -576,8 +576,9 @@ you supply a replacement.
 
 ### Optional managed integrations
 
-In **Browse Catalog**, each entry shows where it runs, what it requires, and its configuration state. **Configure**
-saves it disconnected. For browser integrations, **Install dependencies** downloads a locked package with npm scripts
+**Browse Catalog** groups the entries in categories, such as *Browsers* and *Infrastructure*: open one to see them. Your
+servers are grouped the same way, with your own under *Custom servers*. Each entry shows where it runs, what it requires, and its configuration state. **Configure**
+saves it disconnected. For browser integrations and Kubernetes, **Install dependencies** downloads a locked package with npm scripts
 disabled after confirmation. **Connect** starts the server or opens its remote connection. Sovran shows **Connected**
 after MCP initialization and tool discovery complete.
 
@@ -655,6 +656,17 @@ after a confirmation and keeps the profile, the browser settings and the tool pe
   server and grant the cluster identity the required index/document permissions. A visible tool alone does
   not prove that the cluster permits writes; upstream errors remain errors in Sovran.
   [External server setup](https://github.com/opensearch-project/opensearch-mcp-server-py/blob/ec714bb377372cb66f140143d8376fb452ab7975/USER_GUIDE.md)
+- **Kubernetes MCP** reads one cluster to find out why something fails: namespaces, workloads, events, logs, and CPU and
+  memory if the cluster has Metrics Server. **Configure** asks for a kubeconfig on the extension host and one of its
+  contexts; **Install dependencies** downloads
+  [kubernetes-mcp-server](https://github.com/containers/kubernetes-mcp-server/tree/v0.2.0) 0.2.0 (about 90 MB on disk).
+  The connection can reach only that context: add another connection for another cluster. The context is in the
+  connection's name, so every approval shows it. The kubeconfig is not copied, must be outside the workspace, and may
+  start the sign-in program it names, which receives `PATH` and `HOME` but not variables such as `AWS_PROFILE`: put those
+  under `env` in the kubeconfig. No tool changes the cluster, runs commands in a pod or reads Secrets. ConfigMaps, pod
+  variables and logs can still hold confidential data, and they are sent to your model. The limit that counts is the
+  role of the kubeconfig's user: prefer one bound to `view`. **Connected** means that the server started; an unreachable
+  cluster shows as an error at the first call.
 
 Write access is opt-in: select the access mode under **Browse Catalog → Advanced settings**, then configure
 the new connection, token and **Connect**. Existing connections retain their read profiles; **Configure another**

@@ -66,6 +66,8 @@ exports.run = async function run() {
       'resources/mcp/playwright/package-lock.json',
       'resources/mcp/devtools/package.json',
       'resources/mcp/devtools/package-lock.json',
+      'resources/mcp/kubernetes/package.json',
+      'resources/mcp/kubernetes/package-lock.json',
     ])
       assert.ok(fs.statSync(path.join(ext.extensionPath, asset)).size > 0, asset);
   });

@@ -1329,11 +1329,6 @@ a {
   white-space: nowrap;
 }
 
-.sv-chip[aria-pressed='false'] {
-  color: var(--sv-muted);
-  border-style: dashed;
-}
-
 .sv-chip--static {
   cursor: default;
 }

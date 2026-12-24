@@ -869,6 +869,19 @@ describe('start page', () => {
     expect(sent.some((m) => m.type === 'send')).toBe(false);
   });
 
+  it('removes the active file with an X, like any other attachment', async () => {
+    mount(baseState());
+    const chip = screen.getByRole('button', { name: 'Remove a.ts' });
+    expect(chip.querySelector('.codicon-close')).toBeInTheDocument();
+    expect(chip.querySelector('.codicon-eye')).not.toBeInTheDocument();
+    await userEvent.click(chip);
+    expect(sent).toContainEqual({ type: 'setIncludeEditor', value: false });
+    const editor = { path: 'src/a.ts', label: 'a.ts' };
+    host({ type: 'patch', patch: { context: { editor, includeEditor: false, attachments: [] } } });
+    expect(screen.queryByText('a.ts')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Context for the next message')).not.toBeInTheDocument();
+  });
+
   it('does not offer a file Sovran will not send as a subject', () => {
     mount(
       baseState({
@@ -2832,11 +2845,31 @@ describe('MCP servers', () => {
     toolTokens: 0,
     tools: [],
   };
+  const CATEGORY_NAMES = [
+    /^Code hosting/,
+    /^Browsers/,
+    /^Documentation( \d|$)/,
+    /^Infrastructure/,
+    /^Monitoring and search/,
+    /^Custom servers/,
+  ];
   const open = async (servers: McpServerView[], over: Partial<AppState> = {}) => {
     setUiState({ draft: '', settingsArea: 'mcp' });
     const view = mount(baseState({ view: 'settings', mcp: { active: true, servers }, ...over }));
     await clickButton(/^MCP integrations/);
+    await openCategories();
     return view;
+  };
+  /** Opens every category in sight: they start closed. */
+  const openCategories = async () => {
+    for (const name of CATEGORY_NAMES) {
+      const closed = screen.queryByRole('button', { name, expanded: false });
+      if (closed) await userEvent.click(closed);
+    }
+  };
+  const browseCatalog = async () => {
+    await clickButton(/^Browse Catalog$/);
+    await openCategories();
   };
 
   it('shows each server, how it is doing and what to do when it is not connected', async () => {
@@ -2858,6 +2891,47 @@ describe('MCP servers', () => {
     expect(sent).toContainEqual({ type: 'setMcpServerEnabled', id: 'github', enabled: false });
     await userEvent.click(within(card).getByRole('button', { name: 'Remove GitHub' }));
     expect(sent).toContainEqual({ type: 'deleteMcpServer', id: 'github' });
+  });
+
+  it('groups the servers in closed categories that say what is inside and what needs attention', async () => {
+    setUiState({ draft: '', settingsArea: 'mcp' });
+    const managed = { id: 'github', profile: 'readonly', version: 'hosted-v1' } as const;
+    mount(baseState({ view: 'settings', mcp: { active: true, servers: [{ ...github, managed }, jira] } }));
+    await clickButton(/^MCP integrations/);
+    const code = screen.getByRole('button', { name: 'Code hosting 1 of 1 connected' });
+    expect(code).toHaveAttribute('aria-expanded', 'false');
+    expect(code).toHaveAccessibleDescription('GitHub');
+    const custom = screen.getByRole('button', { name: 'Custom servers 0 of 1 connected' });
+    expect(custom).toHaveAccessibleDescription('Jira · 1 needs attention');
+    // Only categories with a server are listed.
+    expect(screen.queryByRole('button', { name: /^Browsers/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'GitHub' })).not.toBeInTheDocument();
+    await userEvent.click(code);
+    expect(screen.getByRole('region', { name: 'GitHub' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Jira' })).not.toBeInTheDocument();
+    await userEvent.click(code);
+    expect(screen.getByRole('region', { name: 'GitHub', hidden: true })).not.toBeVisible();
+  });
+
+  it('keeps catalog categories closed and opens the category of what was just configured', async () => {
+    await open([]);
+    await clickButton(/^Browse Catalog$/);
+    const browsers = screen.getByRole('button', { name: 'Browsers' });
+    expect(browsers).toHaveAttribute('aria-expanded', 'false');
+    expect(browsers).toHaveAccessibleDescription('Playwright, Chrome DevTools');
+    expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+    await userEvent.click(browsers);
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    await userEvent.click(screen.getByRole('button', { name: 'Configure Playwright MCP' }));
+    const playwright: McpServerView = {
+      ...jira,
+      id: 'playwright-mcp',
+      name: 'Playwright MCP',
+      managed: { id: 'playwright', profile: 'isolated', version: '0.0.84' },
+    };
+    host({ type: 'patch', patch: { mcp: { active: true, servers: [playwright, jira] } } });
+    expect(screen.getByRole('region', { name: 'Playwright MCP' })).toBeVisible();
+    expect(screen.getByRole('button', { name: /^Custom servers/ })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('lists the tools with what the server says about them and lets the user choose what each may do', async () => {
@@ -2889,8 +2963,8 @@ describe('MCP servers', () => {
 
   it('uses native Git instead of the basic preset and preserves saved Git MCP servers', async () => {
     const { unmount } = await open([]);
-    await clickButton(/^Browse Catalog$/);
-    const presets = screen.getByRole('list', { name: 'Integration catalog' });
+    await browseCatalog();
+    const presets = screen.getByRole('group', { name: 'Integration catalog' });
     expect(within(presets).queryByRole('button', { name: /^Configure Git$/ })).not.toBeInTheDocument();
     unmount();
     await open([
@@ -2918,21 +2992,22 @@ describe('MCP servers', () => {
 
   it('shows the unified catalog and configures a preset without installing or connecting it', async () => {
     await open([]);
-    await clickButton(/^Browse Catalog$/);
-    const catalog = screen.getByRole('list', { name: 'Integration catalog' });
+    await browseCatalog();
+    const catalog = screen.getByRole('group', { name: 'Integration catalog' });
     const entries = within(catalog).getAllByRole('listitem');
     expect(entries.map((entry) => entry.getAttribute('aria-label'))).toEqual([
       'GitLab MCP',
       'GitHub MCP',
       'Playwright MCP',
-      'Context7 MCP',
       'Chrome DevTools MCP',
-      'Grafana MCP',
+      'Context7 MCP',
       'Terraform MCP',
+      'Kubernetes MCP',
+      'Grafana MCP',
       'OpenSearch MCP',
     ]);
     expect(within(catalog).getAllByText('Remote · Not configured')).toHaveLength(6);
-    expect(within(catalog).getByText(/Node\.js 20\+ with npm/)).toBeInTheDocument();
+    expect(within(catalog).getAllByText(/Node\.js 20\+ with npm/)).toHaveLength(2);
     expect(
       sent.some((message) =>
         ['installMcpIntegration', 'addMcpIntegration', 'setMcpServerEnabled', 'saveMcpServer'].includes(
@@ -2955,7 +3030,7 @@ describe('MCP servers', () => {
 
   it('selects the HCP read profile without offering a browser or dependency install', async () => {
     await open([]);
-    await clickButton(/^Browse Catalog$/);
+    await browseCatalog();
     const entry = screen.getByRole('listitem', { name: 'Terraform MCP' });
     expect(within(entry).queryByText(/No account required/)).not.toBeInTheDocument();
     expect(within(entry).getByText(/Reference server license: MPL-2.0/)).toBeVisible();
@@ -3072,7 +3147,7 @@ describe('MCP servers', () => {
     ['OpenSearch MCP', 'opensearch', 'operations'],
   ] as const)('requires explicit selection of %s write access', async (name, integration, profile) => {
     await open([]);
-    await clickButton(/^Browse Catalog$/);
+    await browseCatalog();
     const entry = screen.getByRole('listitem', { name });
     await userEvent.click(within(entry).getByRole('button', { name: 'Advanced settings' }));
     const access = within(entry).getByLabelText('Access mode');
@@ -3297,7 +3372,7 @@ describe('MCP servers', () => {
 
   it('makes existing-profile browser access and GitHub writes explicit choices', async () => {
     await open([]);
-    await clickButton(/^Browse Catalog$/);
+    await browseCatalog();
     await userEvent.click(
       within(screen.getByRole('listitem', { name: 'Playwright MCP' })).getByRole('button', {
         name: 'Advanced settings',
@@ -3311,7 +3386,7 @@ describe('MCP servers', () => {
       integration: 'playwright',
       profile: 'extension',
     });
-    await clickButton(/^Browse Catalog$/);
+    await browseCatalog();
     await userEvent.click(
       within(screen.getByRole('listitem', { name: 'GitHub MCP' })).getByRole('button', {
         name: 'Advanced settings',

@@ -307,6 +307,27 @@ describe('surfaces', () => {
     ).toEqual([]);
   });
 
+  it('leaves the active file out of one chat only, and follows its setting', async () => {
+    const included = () => latest(sidebar, 'context')?.includeEditor;
+    await controller.handle({ type: 'setIncludeEditor', value: false }, 'sidebar');
+    expect(included()).toBe(false);
+    controller.newSession();
+    expect(included()).toBe(true);
+
+    await controller.handle({ type: 'setIncludeEditor', value: false }, 'sidebar');
+    const change = async (value: boolean) => {
+      h.config['sovran.context.includeActiveEditor'] = value;
+      const affectsConfiguration = (s: string) => 'sovran.context.includeActiveEditor'.startsWith(s);
+      await Promise.all(h.configListeners.map((listener) => listener({ affectsConfiguration })));
+    };
+    await change(true);
+    expect(included()).toBe(true);
+    await change(false);
+    expect(included()).toBe(false);
+    controller.newSession();
+    expect(included()).toBe(false);
+  });
+
   it('runs chats in parallel and keeps each approval, delta and result with its own surface', async () => {
     await controller.openInEditor();
     const tab = tabs.tab1!;

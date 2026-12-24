@@ -32,6 +32,8 @@ import { ToolError, type AnyTool, type ToolResult } from '../tools/types';
 import { connectionKey, toolPolicy, transportOf, type McpServerConfig, type McpToolPolicy } from './config';
 import { commandNotFound, McpConfigError } from './launch';
 import { mcpToolName } from './naming';
+import { kubernetesArguments, kubernetesToolParameters } from './kubernetes';
+import { compactKubernetesResult } from './kubernetesResults';
 import { browserToolDescription, browserToolParameters } from './browserTools';
 import {
   FIND_RESULTS,
@@ -164,7 +166,11 @@ function parametersOf(tool: Tool, server: McpServerConfig): Record<string, unkno
   const upstream = (tool.inputSchema ?? {}) as Record<string, unknown>;
   const { $schema: _ignored, ...schema } =
     reviewedWriteParameters(server.managed, tool.name, upstream) ??
-    (isManagedBrowser(server.managed) ? browserToolParameters(upstream) : upstream);
+    (isManagedBrowser(server.managed)
+      ? browserToolParameters(upstream)
+      : server.managed?.id === 'kubernetes'
+        ? kubernetesToolParameters(upstream)
+        : upstream);
   const object = { ...schema, type: 'object', properties: (schema.properties as object | undefined) ?? {} };
   return JSON.stringify(object).length > MAX_SCHEMA_CHARS
     ? { type: 'object', properties: {}, additionalProperties: true }
@@ -622,17 +628,24 @@ export class McpHub implements ToolSource {
     if (problem) throw new ToolError(problem);
     const timeout = conn.config.timeoutSeconds * 1000;
     const playwright = conn.config.managed?.id === 'playwright';
+    const kubernetes = conn.config.managed?.id === 'kubernetes';
     try {
       const result = await conn.client.callTool(
         {
           name: tool,
-          arguments: playwright && tool === 'browser_find' ? { maxResults: FIND_RESULTS, ...args } : args,
+          arguments:
+            playwright && tool === 'browser_find'
+              ? { maxResults: FIND_RESULTS, ...args }
+              : kubernetes
+                ? kubernetesArguments(tool, args)
+                : args,
         },
         { signal, timeout, resetTimeoutOnProgress: true, maxTotalTimeout: MAX_TOTAL_MS },
       );
       const formatted = formatToolResult(result);
       if (!formatted.isError) {
         if (playwright) formatted.text = await this.followPage(conn, tool, args, formatted.text, signal);
+        else if (kubernetes) formatted.text = compactKubernetesResult(tool, formatted.text);
         else if (conn.config.managed?.id === 'devtools' && tool === 'take_snapshot')
           formatted.text = compactDevtoolsSnapshot(formatted.text);
       }

@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const sections = [];
-for (const id of ['playwright', 'devtools']) {
+for (const id of ['playwright', 'devtools', 'kubernetes']) {
   const lock = JSON.parse(
     readFileSync(new URL(`../resources/mcp/${id}/package-lock.json`, import.meta.url), 'utf8'),
   );
@@ -10,9 +10,16 @@ for (const id of ['playwright', 'devtools']) {
     .filter(([location]) => location)
     .map(([location, pkg]) => {
       const name = location.split('node_modules/').at(-1);
-      if (!pkg.version || !pkg.license || !pkg.resolved || !pkg.integrity)
+      // The programs of the Kubernetes server, one per platform, declare no license of their own: they are built from
+      // the same repository as the package that lists them.
+      const license =
+        pkg.license ??
+        (id === 'kubernetes' && name in lock.packages['node_modules/kubernetes-mcp-server'].optionalDependencies
+          ? `${lock.packages['node_modules/kubernetes-mcp-server'].license} (declared by kubernetes-mcp-server)`
+          : undefined);
+      if (!pkg.version || !license || !pkg.resolved || !pkg.integrity)
         throw new Error(`Missing provenance/license metadata: ${id}/${location}`);
-      return `| ${name} | ${pkg.version} | ${pkg.license} |\n\nSource artifact: ${pkg.resolved}\n\nIntegrity: \`${pkg.integrity}\``;
+      return `| ${name} | ${pkg.version} | ${license} |\n\nSource artifact: ${pkg.resolved}\n\nIntegrity: \`${pkg.integrity}\``;
     });
   sections.push(
     `## ${id}\n\n${rows.map((row) => `| Package | Version | Declared license |\n|---|---|---|\n${row}`).join('\n\n')}`,
