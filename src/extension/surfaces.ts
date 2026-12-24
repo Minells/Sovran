@@ -9,6 +9,12 @@ export const SIDEBAR = 'sidebar';
 
 /** Streamed text and command output are batched for this long before they go to the webview. */
 const DELTA_FLUSH_MS = 40;
+/**
+ * The webview draws the whole reply again for each batch, which takes longer as the reply grows (about 3 ms per 1,000
+ * characters): longer replies are sent in larger batches, so that it always has time left for the user.
+ */
+const MAX_DELTA_FLUSH_MS = 250;
+const flushDelay = (chars: number) => Math.min(MAX_DELTA_FLUSH_MS, Math.max(DELTA_FLUSH_MS, chars / 100));
 
 type MessageDelta = Extract<HostMessage, { type: 'messageDelta' }>;
 type ToolOutput = Extract<HostMessage, { type: 'toolOutput' }>;
@@ -39,6 +45,8 @@ export interface Surface {
   attachments: AttachedFile[];
   includeEditor: boolean;
   panel?: PanelHost;
+  /** Whether the Activity Bar view is on screen; its webview stays connected, but unloaded, while it is hidden. */
+  visible?: () => boolean;
 }
 
 /**
@@ -50,6 +58,8 @@ export class SurfaceHub {
   private lastFocused: string = SIDEBAR;
   private readonly deltas = new Map<string, MessageDelta>();
   private readonly outputs = new Map<string, ToolOutput>();
+  /** The reply each chat is streaming, and its length so far. */
+  private readonly streamed = new Map<string, { messageId: string; chars: number }>();
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(readonly sidebar: Surface) {
@@ -139,7 +149,12 @@ export class SurfaceHub {
         field,
         text,
       });
-    this.scheduleFlush();
+    // Reasoning is plain text, which is cheap to draw.
+    if (field === 'reasoning') return this.scheduleFlush();
+    const reply = this.streamed.get(sessionId);
+    const chars = (reply?.messageId === messageId ? reply.chars : 0) + text.length;
+    this.streamed.set(sessionId, { messageId, chars });
+    this.scheduleFlush(flushDelay(chars));
   }
 
   /** Output of a running command, joined with what is still waiting to be sent. */
@@ -170,8 +185,8 @@ export class SurfaceHub {
     clearTimeout(this.flushTimer);
   }
 
-  private scheduleFlush() {
+  private scheduleFlush(delay = DELTA_FLUSH_MS) {
     if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => this.flush(), DELTA_FLUSH_MS);
+    this.flushTimer = setTimeout(() => this.flush(), delay);
   }
 }

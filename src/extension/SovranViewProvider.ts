@@ -37,7 +37,7 @@ export class SovranViewProvider implements vscode.WebviewViewProvider {
       const msg = parseWebviewMessage(raw, this.logger);
       if (msg) void controller.handle(msg);
     });
-    controller.attach((m) => void view.webview.postMessage(m));
+    controller.attach((m) => void view.webview.postMessage(m), () => view.visible);
     state.detach = () => controller.detach();
   }
 

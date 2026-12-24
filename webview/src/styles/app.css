@@ -353,7 +353,7 @@ a {
   background: color-mix(in srgb, var(--sv-err) 7%, transparent);
 }
 
-.sv-error .codicon {
+.sv-error > .codicon {
   color: var(--sv-err);
   margin-top: 2px;
 }

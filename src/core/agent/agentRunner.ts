@@ -31,7 +31,7 @@ import {
   type CapabilityStore,
 } from '../providers/capabilities';
 import { effectiveLimits } from '../providers/limits';
-import { ProviderError, errorFromException } from '../providers/errors';
+import { ProviderError, errorFromException, retryDelay, retryNotice } from '../providers/errors';
 import { leastReasoning, type ReasoningOptions } from '../providers/reasoning';
 import type { ChatProvider, ChatRequest, ModelConfig, ProviderEvent, ResolvedToolMode } from '../providers/types';
 import { PathError } from '../security/paths';
@@ -225,12 +225,6 @@ const LOOP_GUARD_LIMIT = 3;
 const REFUSAL_GUARD_LIMIT = 5;
 /** Read-only calls of one reply that run at the same time (searches spawn processes; keep the machine responsive). */
 const MAX_PARALLEL_READS = 4;
-
-/** A busy or restarting server (rate limit, gateway errors) is asked again after these waits, then reported. */
-const RETRY_DELAYS_MS = [1000, 3000];
-const RETRY_STATUS = new Set([429, 502, 503, 504]);
-/** A server that asks to wait longer than this is reported instead: the user decides whether to wait. */
-const MAX_RETRY_AFTER_MS = 30_000;
 
 /** Resolves after `ms`, or at once when the run is cancelled. */
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -598,21 +592,9 @@ export class AgentRunner {
         notice: `The conversation did not fit in the context window of ${name}. Sovran now counts its size more conservatively and retried with less of it.`,
       };
     }
-    const wait = err.retryAfterMs ?? RETRY_DELAYS_MS[state.retries];
-    if (
-      err.status !== undefined &&
-      RETRY_STATUS.has(err.status) &&
-      wait !== undefined &&
-      state.retries < RETRY_DELAYS_MS.length &&
-      wait <= MAX_RETRY_AFTER_MS &&
-      unseen
-    ) {
-      state.retries++;
-      return {
-        notice: `${name} is busy (HTTP ${err.status}). Retrying in ${Math.ceil(wait / 1000)} s (attempt ${state.retries} of ${RETRY_DELAYS_MS.length}).`,
-        waitMs: wait,
-      };
-    }
+    // A tool call that was still arriving never ran: calls run only once the whole reply is here.
+    const waitMs = unseen ? retryDelay(err, state.retries) : undefined;
+    if (waitMs !== undefined) return { notice: retryNotice(err, name, waitMs, state.retries++), waitMs };
     return undefined;
   }
 
@@ -993,7 +975,9 @@ export class AgentRunner {
         sessionId: chatIdentifier(o.session),
         ...(reasoning ? { reasoning: leastReasoning(reasoning.control) } : {}),
       };
-      const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary, extra);
+      const text = await this.retrying(o, () =>
+        summarize(this.deps.provider, o.model, transcript, o.signal, summary, extra),
+      );
       const compaction = {
         summary: withTaskList(redact(text, o.secrets ?? []), o.session.tasks),
         firstKeptId: firstKept.id,
@@ -1013,6 +997,25 @@ export class AgentRunner {
         message: `Could not summarize earlier messages (${message}). ${summary.strict ? 'The oldest tool output is left out instead when the window is full.' : 'Older messages will be dropped instead.'}`,
       });
       return false;
+    }
+  }
+
+  /** Asks again when the server is busy or the connection drops. Only for requests whose reply the user does not see. */
+  private async retrying<T>(o: CompactOptions, request: () => Promise<T>): Promise<T> {
+    for (let retries = 0; ; retries++) {
+      try {
+        return await request();
+      } catch (e) {
+        const waitMs = e instanceof ProviderError && !o.signal.aborted ? retryDelay(e, retries) : undefined;
+        if (waitMs === undefined) throw e;
+        o.emit({
+          type: 'notice',
+          level: 'info',
+          message: retryNotice(e as ProviderError, o.model.name ?? o.model.id, waitMs, retries),
+        });
+        await (this.deps.sleep ?? sleep)(waitMs, o.signal);
+        if (o.signal.aborted) throw e;
+      }
     }
   }
 

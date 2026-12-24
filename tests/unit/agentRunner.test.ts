@@ -3,7 +3,8 @@ import { AgentRunner, type AgentSettings, type RunOptions } from '../../src/core
 import type { AgentEvent } from '../../src/core/agent/events';
 import { DETAILED_SUMMARY_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from '../../src/core/context/compaction';
 import { MemoryCapabilityStore } from '../../src/core/providers/capabilities';
-import { ProviderError } from '../../src/core/providers/errors';
+import { ProviderError, errorFromException } from '../../src/core/providers/errors';
+import type { ProviderEvent } from '../../src/core/providers/types';
 import { repairInterruptedSession, type Session, type ToolMessage } from '../../src/core/sessions/model';
 import { taskFacts, testOutcome, type TaskAction } from '../../src/core/sessions/task';
 import { createBuiltinRegistry } from '../../src/core/tools/builtin';
@@ -245,6 +246,46 @@ describe('AgentRunner', () => {
       expect((await t.run()).reason).toBe('error');
       expect(t.provider.requests).toHaveLength(1);
     }
+  });
+
+  it('asks again when the connection drops before the reply, and only then', async () => {
+    const dropped = () => errorFromException(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), { url: 'http://gateway/v1' });
+    const waits: number[] = [];
+    const t = setup([dropped(), [text('ok')]], { waits });
+    expect((await t.run()).reason).toBe('completed');
+    expect(waits).toEqual([1000]);
+    expect(t.events.filter((e) => e.type === 'notice')).toMatchObject([{ message: expect.stringMatching(/interrupted\. Retrying in 1 s \(attempt 1 of 2\)/) }]);
+
+    const down = setup([dropped(), dropped(), dropped(), [text('never')]], { waits: [] });
+    expect(await down.run()).toMatchObject({ reason: 'error', error: { kind: 'network' } });
+    expect(down.provider.requests).toHaveLength(3);
+
+    // A server that is not there is reported at once.
+    const refused = setup([errorFromException(Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), { url: 'http://gateway/v1' }), [text('never')]], { waits: [] });
+    expect((await refused.run()).reason).toBe('error');
+    expect(refused.provider.requests).toHaveLength(1);
+  });
+
+  it('does not ask again once part of the reply was seen, and never runs a call that did not arrive whole', async () => {
+    const dropped = errorFromException(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), { url: 'http://gateway/v1' });
+    const cutAfter = (first: ProviderEvent, then: ProviderEvent[]) => {
+      const t = setup([], { waits: [] });
+      let n = 0;
+      t.provider.streamChat = async function* () {
+        if (n++) return yield* then;
+        yield first;
+        throw dropped;
+      };
+      return { ...t, requests: () => n };
+    };
+    const seen = cutAfter(text('half'), [text('never')]);
+    expect((await seen.run()).reason).toBe('error');
+    expect(seen.requests()).toBe(1);
+
+    const calling = cutAfter(call(0, 'write_file', { path: 'b.ts', content: 'x' }), [text('ok')]);
+    expect((await calling.run()).reason).toBe('completed');
+    expect(calling.requests()).toBe(2);
+    expect(calling.workspace.writes).toEqual([]);
   });
 
   it('says when a reply was cut at the output limit', async () => {

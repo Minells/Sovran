@@ -23,8 +23,8 @@ import { estimateTokens } from '../core/context/contextManager';
 import { isProtectedPath } from '../core/permissions/policy';
 import { IMAGE_LIMITS } from '../core/images/images';
 import type { ApprovalPort, DocumentConverterPort, ImageStorePort, WorkspacePort } from '../core/ports';
-import type { CapabilityStore } from '../core/providers/capabilities';
-import { REASONING_EFFORTS } from '../core/providers/reasoning';
+import { capabilityKey, type CapabilityStore } from '../core/providers/capabilities';
+import { REASONING_EFFORTS, leastReasoning } from '../core/providers/reasoning';
 import { ProviderError, errorFromException } from '../core/providers/errors';
 import { resolveInfillModel } from '../core/providers/modelSelection';
 import { effectiveLimits, type ModelInfo } from '../core/providers/limits';
@@ -43,7 +43,7 @@ import {
 } from '../core/sessions/model';
 import { commandToType } from '../core/sessions/commandToType';
 import { generateTitle } from '../core/sessions/titles';
-import { addTaskStats, canResume, taskFacts, type TaskAction, type TaskStats } from '../core/sessions/task';
+import { addTaskStats, canResume, taskFacts, type TaskAction, type TaskState, type TaskStats } from '../core/sessions/task';
 import { redact } from '../core/security/redact';
 import { createBuiltinRegistry } from '../core/tools/builtin';
 import type { WebFetchPort } from '../core/web/types';
@@ -134,6 +134,8 @@ interface WaitingMessage {
 
 /** Editor tab titles longer than this are shortened; the full title is in the chat header. */
 const MAX_TAB_TITLE = 40;
+/** A run at least this long says when it ends, if its chat is not on screen. */
+const NOTIFY_AFTER_MS = 30_000;
 
 const APPROVAL_LABEL: Record<ApprovalMode, string> = { ask: 'Ask', edits: 'Auto-edit', auto: 'Auto' };
 
@@ -326,8 +328,9 @@ export class SovranController implements vscode.Disposable {
   // ------------------------------------------------------------------ surfaces
 
   /** Connects the Activity Bar view's webview. */
-  attach(post: (m: HostMessage) => void) {
+  attach(post: (m: HostMessage) => void, visible?: () => boolean) {
     this.surfaces.sidebar.post = post;
+    this.surfaces.sidebar.visible = visible;
   }
 
   detach() {
@@ -1420,7 +1423,8 @@ export class SovranController implements vscode.Disposable {
   /** The surface where the user can see the chat now, if any. */
   private onScreen(sessionId: string): Surface | undefined {
     const shown = this.surfaces.surfaceFor(sessionId);
-    return shown?.post && !(shown.panel && !shown.panel.visible) ? shown : undefined;
+    const visible = shown?.panel ? shown.panel.visible : (shown?.visible?.() ?? true);
+    return shown?.post && visible ? shown : undefined;
   }
 
   /** While the request goes on, or can be resumed; a finished one has nothing left to show. */
@@ -1728,7 +1732,26 @@ export class SovranController implements vscode.Disposable {
         grants: { edits: this.grantsFor(session.id).edits },
       });
     }
+    this.notifyEnd(session, task.status, Date.now() - run.view.startedAt);
     await this.sendWaiting(session, task.status === 'cancelled' || task.status === 'error' ? 'stopped' : 'done');
+  }
+
+  /** Tells the user that a long run ended while its chat was not on screen. Not when they stopped it, or it goes on. */
+  private notifyEnd(session: Session, status: TaskState['status'], durationMs: number) {
+    const ended = { completed: 'finished', error: 'stopped with an error', max_iterations: 'reached its step limit' }[status as string];
+    if (!ended || durationMs < NOTIFY_AFTER_MS || this.deleted.has(session.id) || this.onScreen(session.id)) return;
+    if (status !== 'error' && this.waiting.has(session.id)) return;
+    void vscode.window.showInformationMessage(`Sovran ${ended}: ${session.title}`, 'Open').then((choice) => {
+      if (choice) void this.revealChat(session.id);
+    });
+  }
+
+  /** Brings a chat on screen: where it is shown, or in an editor tab. */
+  private async revealChat(sessionId: string) {
+    const shown = this.surfaces.surfaceFor(sessionId);
+    if (!shown) return this.deleted.has(sessionId) ? undefined : this.openInEditor(sessionId);
+    if (!shown.panel) await this.setView(shown, 'chat');
+    await this.revealSurface(shown);
   }
 
   /**
@@ -1750,7 +1773,11 @@ export class SovranController implements vscode.Disposable {
     const timer = setTimeout(() => ac.abort(), 30_000);
     this.titleRequests.add(ac);
     try {
-      const title = await generateTitle(this.providerStore.createProvider(provider), model, text, ac.signal);
+      const control = model.reasoning?.control;
+      const refused = this.deps.capabilities.get(capabilityKey(provider.id, model.id))?.reasoningRefused;
+      // A title needs no reasoning, which would also use up its few tokens.
+      const reasoning = control && control !== refused ? leastReasoning(control) : undefined;
+      const title = await generateTitle(this.providerStore.createProvider(provider), model, text, ac.signal, reasoning);
       if (!title || session.title !== derived || !this.loaded.has(session.id)) return;
       session.title = title;
       this.sessionChanged(session);

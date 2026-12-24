@@ -251,6 +251,11 @@ review. If the run stops, choose **Resume** to continue using the existing trans
 workspace. New actions with side effects ask again in every approval mode. Session and checkpoint data added while
 `sovran.sessions.persist` is off stay in the current window.
 
+When a run stops with an error after it had begun working, the error box offers **Resume** next to **Retry**: Resume goes
+on from there, Retry starts the request again from the beginning. Sovran first asks again by itself, up to twice, when the
+server is busy or the connection drops before a reply starts. If a run of 30 seconds or more ends while its chat is not on
+screen, a notification tells you.
+
 To try the flow, ask in Act mode to fix a failing test using a file and line from its stack trace. Approve the
 edit and test command, then open the context and task summary. Stop a later run after it runs a command and
 choose **Resume**. To check the undo conflict, edit the same file yourself before choosing **Undo changes**.

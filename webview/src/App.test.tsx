@@ -541,6 +541,36 @@ describe('v0.2 recovery & productivity', () => {
     expect(sent).toContainEqual({ type: 'resumeTask', messageId: 'u1' });
   });
 
+  it.each([[true], [false]])('offers Resume in the error box when there is work to go on from: %s', async (worked) => {
+    const state = doneTurn({ task: { status: 'error', changes: [], actions: [] } } as never);
+    const messages = state.session!.messages;
+    messages.splice(1, 1,
+      ...(worked ? [
+        { role: 'assistant', id: 'a0', content: '', createdAt: 0, toolCalls: [{ id: 'c', name: 'read_file', arguments: '{"path":"a.ts"}' }] },
+        { role: 'tool', id: 't', toolCallId: 'c', toolName: 'read_file', content: 'x', status: 'success', createdAt: 0 },
+      ] as never[] : []),
+      { role: 'assistant', id: 'a1', content: '', createdAt: 0, error: { kind: 'network', message: 'Interrupted.' } } as never,
+    );
+    mount(state);
+    const box = screen.getByRole('alert');
+    expect(within(box).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(!!within(box).queryByRole('button', { name: 'Resume' })).toBe(worked);
+    // One Resume, wherever it is.
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(sent).toContainEqual({ type: 'resumeTask', messageId: 'u1' });
+  });
+
+  it('writes the last message again with the up arrow, only in an empty input', () => {
+    mount(doneTurn());
+    const input = screen.getByLabelText('Message Sovran');
+    fireEvent.change(input, { target: { value: 'new' } });
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(input).toHaveValue('new');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(input).toHaveValue('/review a.ts');
+  });
+
   it('edits and resends a previous message', async () => {
     mount(doneTurn());
     await userEvent.click(screen.getByRole('button', { name: 'Edit and resend' }));

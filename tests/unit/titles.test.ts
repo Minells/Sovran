@@ -43,6 +43,14 @@ describe('chat titles', () => {
     expect(req!.messages[1]!.content).toContain('Make the session TTL configurable');
   });
 
+  it('sends the reasoning setting it is given, and none otherwise', async () => {
+    const provider = new ScriptedProvider([[text('A')], [text('B')]]);
+    const signal = new AbortController().signal;
+    await generateTitle(provider, { id: 'm' }, 'hi', signal, { control: 'chat-template', effort: 'off' });
+    await generateTitle(provider, { id: 'm' }, 'hi', signal);
+    expect(provider.requests.map((r) => r.reasoning)).toEqual([{ control: 'chat-template', effort: 'off' }, undefined]);
+  });
+
   it('sends at most the beginning and end of a very long first message', async () => {
     const provider = new ScriptedProvider([[text('Analyze the log')]]);
     await generateTitle(

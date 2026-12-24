@@ -28,6 +28,28 @@ export class ProviderError extends Error {
   }
   /** How long the server asked to wait before another request (`Retry-After`), when it said so. */
   retryAfterMs?: number;
+  /** The server or the network closed a connection that worked: the same request may succeed on another one. */
+  interrupted?: boolean;
+}
+
+/** A busy or restarting server (rate limit, gateway errors) or a closed connection is asked again after these waits. */
+export const RETRY_DELAYS_MS: readonly number[] = [1000, 3000];
+const RETRY_STATUS = new Set([429, 502, 503, 504]);
+/** A server that asks to wait longer than this is reported instead: the user decides whether to wait. */
+const MAX_RETRY_AFTER_MS = 30_000;
+
+/** How long to wait before asking again after `retries` retries, or undefined when the error is final. */
+export function retryDelay(err: ProviderError, retries: number): number | undefined {
+  const next = RETRY_DELAYS_MS[retries];
+  if (next === undefined || !(err.interrupted || (err.status !== undefined && RETRY_STATUS.has(err.status)))) return undefined;
+  const wait = err.retryAfterMs ?? next;
+  return wait <= MAX_RETRY_AFTER_MS ? wait : undefined;
+}
+
+/** What to tell the user before that wait. */
+export function retryNotice(err: ProviderError, name: string, waitMs: number, retries: number): string {
+  const why = err.interrupted ? `The connection to ${name} was interrupted.` : `${name} is busy (HTTP ${err.status}).`;
+  return `${why} Retrying in ${Math.ceil(waitMs / 1000)} s (attempt ${retries + 1} of ${RETRY_DELAYS_MS.length}).`;
 }
 
 /** Records a `Retry-After` header given in seconds; dates and anything else are ignored. */
@@ -219,8 +241,13 @@ export function errorFromException(e: unknown, ctx: ErrorContext & { timedOut?: 
     case 'UND_ERR_CONNECT_TIMEOUT':
       return new ProviderError('timeout', `Connection to ${origin(ctx.url)} timed out.`, 'Check network access, proxy settings (http.proxy) and firewalls.');
     case 'ECONNRESET':
-    case 'UND_ERR_SOCKET':
-      return new ProviderError('network', `The connection to ${origin(ctx.url)} was interrupted.`, 'The server closed the connection. Check its logs.');
+    case 'EPIPE':
+    case 'ERR_STREAM_PREMATURE_CLOSE':
+    case 'UND_ERR_SOCKET': {
+      const error = new ProviderError('network', `The connection to ${origin(ctx.url)} was interrupted.`, 'The server closed the connection. Check its logs.');
+      error.interrupted = true;
+      return error;
+    }
   }
   return new ProviderError('network', `Request to ${origin(ctx.url)} failed: ${raw}`, 'Check the base URL and network/proxy settings.');
 }
