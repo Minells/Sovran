@@ -549,6 +549,9 @@ For the managed browsers the hub also shortens what reaches the model (ADR-046).
 definitions and leaves out parameters Sovran refuses. `pageView.ts` keeps the page of each Playwright connection: after
 an action the hub takes a snapshot itself and adds only the changes, a small page, or an outline. `outdatedIntegration`
 tells a saved connection from a catalog entry that moved to another version, which the card's **Update** resolves.
+For Kubernetes (ADR-049) `kubernetes.ts` holds the tools offered, their definitions and the server's configuration, and
+`kubernetesResults.ts` shortens events and manifests; the YAML parser stays out of the webview. `Kubeconfig.ts` reads the
+names of the contexts, and the launcher starts the program of the platform with a second kubeconfig that only selects one.
 `integrationToolReads` is Sovran's own list of reads, used by **Allow all read-only tools**; server annotations never
 count.
 

@@ -1,5 +1,6 @@
 /** Reviewed optional integrations. This metadata never starts or installs a server. */
 import type { McpAuth } from './rules';
+import { KUBERNETES_TOOLS, kubernetesCallProblem } from './kubernetes';
 import { integrationWriteTools, integrationWriteProblem, reviewedWriteDescription } from './writes';
 
 export const INTEGRATION_IDS = [
@@ -11,6 +12,7 @@ export const INTEGRATION_IDS = [
   'grafana',
   'terraform',
   'opensearch',
+  'kubernetes',
 ] as const;
 /** Retired IDs are accepted only to preserve and disable old user settings. */
 export const MANAGED_INTEGRATION_IDS = [...INTEGRATION_IDS, 'sentry'] as const;
@@ -60,6 +62,9 @@ export interface ManagedIntegration {
   cdpEndpoint?: string;
   browserUrl?: string;
   instanceUrl?: string;
+  /** Kubernetes only: the file with the access, and the one context of it to use. */
+  kubeconfig?: string;
+  context?: string;
   /** Legacy local configuration only; never executed by current catalog entries. */
   executable?: string;
   /** External MCP endpoint, distinct from the service's API URL. */
@@ -224,6 +229,23 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
       'Cluster credentials, IAM and TLS stay on the external server. Operations require approval and are restricted to explicit index/document routes; connection overrides, scripted document updates, bulk and index deletion are blocked.',
     defaultProfile: 'readonly',
     profiles: ['readonly', 'operations'],
+  },
+  {
+    id: 'kubernetes',
+    name: 'Kubernetes MCP',
+    description: 'Read workloads, events, logs and resource use of one cluster, to find out why something fails.',
+    icon: 'server-process',
+    category: 'infrastructure',
+    version: '0.2.0',
+    package: 'kubernetes-mcp-server',
+    entry: 'node_modules/kubernetes-mcp-server/bin/index.js',
+    documentation: 'https://github.com/containers/kubernetes-mcp-server',
+    requirements:
+      'Node.js 20+ with npm to install it (about 90 MB), and a kubeconfig on the extension host. CPU and memory need Metrics Server in the cluster.',
+    security:
+      'Read-only, for the context you choose. Secrets are refused, but ConfigMaps, pod variables and logs can also hold confidential data and are sent to your model. What it can read is decided by the role of the kubeconfig user: prefer one with view access. A sign-in program named in the kubeconfig is started.',
+    defaultProfile: 'readonly',
+    profiles: ['readonly'],
   },
 ];
 // A tombstone is never offered in the catalog or allowed to connect.
@@ -392,6 +414,12 @@ export function integrationArguments(managed: ManagedIntegration): string[] {
     [managed.browserConnection, managed.cdpEndpoint, managed.browserUrl].some((value) => value !== undefined)
   )
     throw new Error('This integration does not use browser connection settings.');
+  if (managed.id === 'kubernetes') {
+    // Absolute on POSIX or Windows; this file also runs in the webview, without Node's path module.
+    if (!managed.context || !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(managed.kubeconfig ?? ''))
+      throw new Error('Choose a kubeconfig and one of its contexts. Add the catalog entry again.');
+  } else if (managed.kubeconfig !== undefined || managed.context !== undefined)
+    throw new Error('This integration does not use a kubeconfig.');
   if (managed.id === 'playwright') {
     if (managed.profile === 'extension' && !/^[a-zA-Z0-9 _-]{1,80}$/.test(managed.browserProfile ?? ''))
       throw new Error('Choose an explicit local Chrome profile before using the browser extension.');
@@ -733,6 +761,8 @@ export function integrationToolAllowed(managed: ManagedIntegration | undefined, 
       return terraformTools(managed.profile).includes(tool);
     case 'opensearch':
       return [...OPENSEARCH_READ_TOOLS, ...integrationWriteTools(managed.id, managed.profile)].includes(tool);
+    case 'kubernetes':
+      return Object.hasOwn(KUBERNETES_TOOLS, tool);
     case 'sentry':
       return false;
   }
@@ -760,6 +790,7 @@ const KNOWN_READS: Partial<Record<IntegrationId, readonly string[]>> = {
   grafana: [...GRAFANA_READ_TOOLS, ...GRAFANA_DASHBOARD_READS],
   terraform: [...TERRAFORM_REGISTRY_TOOLS, ...TERRAFORM_HCP_READ_TOOLS, ...TERRAFORM_APPLY_READS],
   opensearch: OPENSEARCH_READ_TOOLS,
+  kubernetes: Object.keys(KUBERNETES_TOOLS),
 };
 
 /** Tools Sovran itself knows as reads. What a server says about its own tools is not enough (ADR-031). */
@@ -778,6 +809,7 @@ export function reviewedToolDescription(
 ): string | undefined {
   const writeDescription = reviewedWriteDescription(managed, tool);
   if (writeDescription) return writeDescription;
+  if (managed?.id === 'kubernetes' && Object.hasOwn(KUBERNETES_TOOLS, tool)) return KUBERNETES_TOOLS[tool];
   return managed?.id === 'context7' && Object.hasOwn(CONTEXT7_TOOLS, tool) ? CONTEXT7_TOOLS[tool] : undefined;
 }
 export const isManagedBrowser = (managed: ManagedIntegration | undefined) =>
@@ -794,6 +826,7 @@ export function integrationCallProblem(
     Object.keys(args).some((key) => /^(opensearch_|aws_)/i.test(key) && key !== 'opensearch_cluster_name')
   )
     return 'OpenSearch connection and credential overrides are unavailable. Configure the cluster on the external MCP server.';
+  if (managed?.id === 'kubernetes') return kubernetesCallProblem(args);
   const writeProblem = integrationWriteProblem(managed, tool, args);
   if (writeProblem) return writeProblem;
   if (
@@ -834,6 +867,7 @@ export function integrationProfileLabel(id: IntegrationId, profile: IntegrationP
       ? 'Dashboards and annotations with writes (approval required)'
       : 'Read dashboards, metrics and logs';
   if (id === 'opensearch' && profile === 'readonly') return 'Read indexes and cluster health';
+  if (id === 'kubernetes') return 'Read workloads, events and logs of one cluster';
   if (id === 'gitlab')
     return profile === 'collaboration'
       ? 'Merge requests and issues with writes'

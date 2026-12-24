@@ -124,6 +124,11 @@ separately from chats, with a best-effort eviction threshold rather than a hard 
 checks are disabled by the managed preset; a custom server has its own behavior. GitHub's default read-only filter is
 also enforced by a client allowlist; write profile selection does not grant token scopes or auto-approve tools.
 
+The Kubernetes preset offers only reads, for one context. Secrets are refused by Sovran and by the server, but this is a
+guardrail: the role of the kubeconfig's user is the boundary, and ConfigMaps, pod variables and logs can hold
+confidential data. A kubeconfig may start a sign-in program, so one inside the workspace is refused. Its credentials are
+never copied, logged or sent to the webview.
+
 Context7 receives documentation queries at its hosted endpoint. Use public library names and documentation questions
 that contain no credentials or private code. The preset offers only library resolution and documentation lookup
 with reviewed descriptions. Server schemas and returned documentation still contain untrusted data.

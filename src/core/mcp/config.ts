@@ -126,6 +126,8 @@ export const mcpServerEntrySchema = z
         cdpEndpoint: z.string().trim().max(1900).optional(),
         browserUrl: z.string().trim().max(1900).optional(),
         instanceUrl: mcpHttpUrl.optional(),
+        kubeconfig: z.string().min(1).max(1000).optional(),
+        context: z.string().min(1).max(500).optional(),
         executable: z.string().min(1).max(1000).optional(),
         endpoint: mcpHttpUrl.optional(),
       })

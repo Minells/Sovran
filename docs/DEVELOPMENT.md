@@ -122,6 +122,11 @@ installation directory and run `npx vitest run tests/integration/managedBrowsers
 Chrome headless with isolated state and localhost fixture pages; it never installs a browser or attaches to accounts.
 The two tests are deliberately skipped in ordinary CI where those optional dependencies are absent.
 
+The Kubernetes smoke test is opt-in too. On a disposable cluster with Metrics Server run
+`kubectl apply -f tests/fixtures/kubernetes-smoke.yaml`, wait until the `broken` pod has restarted, then run
+`SOVRAN_KUBERNETES_SMOKE=/path/to/kubeconfig npx vitest run tests/integration/managedKubernetes.test.ts`. It installs the
+locked server from npm in a temporary folder and only reads the current context.
+
 `npm run test:extension` always uses fresh temporary user-data/extension directories and config.yaml, then removes them.
 Use `SOVRAN_TEST_VSCODE_VERSION=1.95.0` for the declared minimum; the default is stable. Explicit versions must actually
 be available: never count a failed download or another cached version as a minimum-host pass. TLS/checksum checks stay

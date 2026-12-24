@@ -573,7 +573,7 @@ you supply a replacement.
 
 **Browse Catalog** groups the entries in categories, such as *Browsers* and *Infrastructure*: open one to see them. Your
 servers are grouped the same way, with your own under *Custom servers*. Each entry shows where it runs, what it requires, and its configuration state. **Configure**
-saves it disconnected. For browser integrations, **Install dependencies** downloads a locked package with npm scripts
+saves it disconnected. For browser integrations and Kubernetes, **Install dependencies** downloads a locked package with npm scripts
 disabled after confirmation. **Connect** starts the server or opens its remote connection. Sovran shows **Connected**
 after MCP initialization and tool discovery complete.
 
@@ -651,6 +651,17 @@ after a confirmation and keeps the profile, the browser settings and the tool pe
   server and grant the cluster identity the required index/document permissions. A visible tool alone does
   not prove that the cluster permits writes; upstream errors remain errors in Sovran.
   [External server setup](https://github.com/opensearch-project/opensearch-mcp-server-py/blob/ec714bb377372cb66f140143d8376fb452ab7975/USER_GUIDE.md)
+- **Kubernetes MCP** reads one cluster to find out why something fails: namespaces, workloads, events, logs, and CPU and
+  memory if the cluster has Metrics Server. **Configure** asks for a kubeconfig on the extension host and one of its
+  contexts; **Install dependencies** downloads
+  [kubernetes-mcp-server](https://github.com/containers/kubernetes-mcp-server/tree/v0.2.0) 0.2.0 (about 90 MB on disk).
+  The connection can reach only that context: add another connection for another cluster. The context is in the
+  connection's name, so every approval shows it. The kubeconfig is not copied, must be outside the workspace, and may
+  start the sign-in program it names, which receives `PATH` and `HOME` but not variables such as `AWS_PROFILE`: put those
+  under `env` in the kubeconfig. No tool changes the cluster, runs commands in a pod or reads Secrets. ConfigMaps, pod
+  variables and logs can still hold confidential data, and they are sent to your model. The limit that counts is the
+  role of the kubeconfig's user: prefer one bound to `view`. **Connected** means that the server started; an unreachable
+  cluster shows as an error at the first call.
 
 Write access is opt-in: select the access mode under **Browse Catalog → Advanced settings**, then configure
 the new connection, token and **Connect**. Existing connections retain their read profiles; **Configure another**

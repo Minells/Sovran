@@ -2972,11 +2972,12 @@ describe('MCP servers', () => {
       'Chrome DevTools MCP',
       'Context7 MCP',
       'Terraform MCP',
+      'Kubernetes MCP',
       'Grafana MCP',
       'OpenSearch MCP',
     ]);
     expect(within(catalog).getAllByText('Remote · Not configured')).toHaveLength(6);
-    expect(within(catalog).getByText(/Node\.js 20\+ with npm/)).toBeInTheDocument();
+    expect(within(catalog).getAllByText(/Node\.js 20\+ with npm/)).toHaveLength(2);
     expect(
       sent.some((message) =>
         ['installMcpIntegration', 'addMcpIntegration', 'setMcpServerEnabled', 'saveMcpServer'].includes(

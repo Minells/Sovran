@@ -49,9 +49,11 @@ describe('optional integration catalog contracts', () => {
       'grafana',
       'terraform',
       'opensearch',
+      'kubernetes',
     ]);
     expect(integration('playwright').version).toBe('0.0.84');
     expect(integration('devtools').version).toBe('1.12.0');
+    expect(integration('kubernetes').version).toBe('0.2.0');
     expect(INTEGRATIONS.some((item) => /latest/.test(item.version))).toBe(false);
   });
   it.each([

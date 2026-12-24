@@ -30,9 +30,9 @@ for (const name of names) {
     `Unexpected distributable entry: ${name}`,
   );
   if (name.startsWith('extension/resources/'))
-    assert.match(name, /^extension\/resources\/mcp\/(?:playwright|devtools)\/package(?:-lock)?\.json$/);
+    assert.match(name, /^extension\/resources\/mcp\/(?:playwright|devtools|kubernetes)\/package(?:-lock)?\.json$/);
 }
-for (const id of ['playwright', 'devtools']) {
+for (const id of ['playwright', 'devtools', 'kubernetes']) {
   for (const manifest of ['package.json', 'package-lock.json']) {
     const relative = `resources/mcp/${id}/${manifest}`;
     assert.equal(
@@ -51,7 +51,7 @@ for (const notice of ['THIRD_PARTY_NOTICES.md', 'MCP_THIRD_PARTY_NOTICES.md']) {
 }
 const manifest = JSON.parse(strFromU8(files['extension/package.json']));
 assert.equal(manifest.extensionKind[0], 'workspace');
-for (const dependency of ['@playwright/mcp', 'chrome-devtools-mcp', 'crawlee', 'playwright', 'puppeteer'])
+for (const dependency of ['@playwright/mcp', 'chrome-devtools-mcp', 'kubernetes-mcp-server', 'crawlee', 'playwright', 'puppeteer'])
   assert.ok(
     !manifest.dependencies[dependency],
     `Unexpected bundled server/browser dependency: ${dependency}`,

@@ -26,6 +26,8 @@ import {
 } from '../../core/mcp/catalog';
 import type { McpServerConfig } from '../../core/mcp/config';
 import { isInside } from '../../core/security/paths';
+import { kubernetesServerConfig } from '../../core/mcp/kubernetes';
+import { kubeconfigContexts } from './Kubeconfig';
 import { MCP_INHERITED_ENV } from '../../core/mcp/launch';
 import { runFileProcess } from './processExecution';
 
@@ -102,7 +104,14 @@ export class ManagedMcpPackages {
       throw new Error('The managed installation is incomplete. Install dependencies again.');
     if ((await fs.readFile(path.join(manifest.directory, 'package-lock.json'), 'utf8')) !== manifest.lock)
       throw new Error('The installed lockfile changed. Install dependencies again.');
-    const entry = await fs.realpath(path.join(manifest.directory, manifest.item.entry!));
+    // Kubernetes: the program for this platform, without the script that would only start it. npm leaves out an
+    // optional package it cannot download, and reports success.
+    const program = id === 'kubernetes' ? kubernetesProgram() : manifest.item.entry!;
+    const entry = await fs.realpath(path.join(manifest.directory, program)).catch(() => {
+      throw new Error(
+        `npm did not install ${program.split('/')[1]}. Check that your npm registry offers it, then install again.`,
+      );
+    });
     const root = await fs.realpath(manifest.directory);
     const pkg = JSON.parse(
       await fs.readFile(
@@ -342,7 +351,7 @@ export class ManagedMcpPackages {
       Object.keys(server.headers ?? {}).length
     ) {
       throw new Error(
-        'The managed browser launch configuration changed. Add the catalog entry again, or explicitly edit it as a custom server.',
+        'The managed launch configuration changed. Add the catalog entry again, or explicitly edit it as a custom server.',
       );
     }
     let installed: Awaited<ReturnType<ManagedMcpPackages['installed']>>;
@@ -353,6 +362,7 @@ export class ManagedMcpPackages {
         `Install ${integration(managed.id).name} dependencies in Sovran Settings → Tools before connecting.`,
       );
     }
+    if (managed.id === 'kubernetes') return this.launchKubernetes(server, managed, installed.entry);
     await this.nodeVersion(
       installed.record.node,
       this.options.storage,
@@ -387,6 +397,39 @@ export class ManagedMcpPackages {
         managed.id === 'devtools'
           ? { CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1', CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1' }
           : {},
+    };
+  }
+
+  /** The kubeconfig stays where it is: a second file, read first, only names the context to use. */
+  private async launchKubernetes(
+    server: McpServerConfig,
+    managed: ManagedIntegration,
+    program: string,
+  ): Promise<McpServerConfig> {
+    const contexts = await kubeconfigContexts(managed.kubeconfig!, this.options.roots());
+    if (!contexts.some((context) => context.name === managed.context))
+      throw new Error(
+        `The context "${managed.context}" is no longer in ${managed.kubeconfig}. Add Kubernetes again from the catalog.`,
+      );
+    const folder = path.join(this.options.storage, 'kubernetes', server.id);
+    const config = path.join(folder, 'config.toml');
+    const selection = path.join(folder, 'context.json');
+    await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+    await Promise.all([
+      fs.writeFile(config, kubernetesServerConfig(), { mode: 0o600 }),
+      fs.writeFile(
+        selection,
+        JSON.stringify({ apiVersion: 'v1', kind: 'Config', 'current-context': managed.context }),
+        { mode: 0o600 },
+      ),
+    ]);
+    this.options.authorize();
+    return {
+      ...server,
+      command: program,
+      args: ['--config', config],
+      cwd: folder,
+      env: { KUBECONFIG: [selection, managed.kubeconfig].join(path.delimiter) },
     };
   }
 
@@ -464,6 +507,15 @@ export class ManagedMcpPackages {
   dispose(): void {
     this.installing?.abort();
   }
+}
+
+function kubernetesProgram(): string {
+  const system = { darwin: 'darwin', linux: 'linux', win32: 'windows' }[process.platform as string];
+  const processor = { x64: 'amd64', arm64: 'arm64' }[process.arch as string];
+  if (!system || !processor)
+    throw new Error(`Kubernetes MCP is not available for ${process.platform} on ${process.arch}.`);
+  const name = `kubernetes-mcp-server-${system}-${processor}`;
+  return `node_modules/${name}/bin/${name}${system === 'windows' ? '.exe' : ''}`;
 }
 
 /** Check Chrome's discovery endpoint without following redirects or reading an unbounded response. */
