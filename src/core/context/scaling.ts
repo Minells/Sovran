@@ -78,9 +78,36 @@ export function attachmentBudgetShare(contextWindow: number | undefined): number
   return { base: 0.35, large: 0.4, xl: 0.5 }[contextTier(contextWindow)];
 }
 
-/** How long a compaction summary may be: the words asked of the model and the tokens it may write. */
-export function summaryLimits(contextWindow: number | undefined): { words: number; maxTokens: number } {
-  return contextTier(contextWindow) === 'xl' ? { words: 800, maxTokens: 2400 } : { words: 400, maxTokens: 1200 };
+/** Characters of the project's `AGENTS.md` sent with every request. */
+export function projectInstructionChars(contextWindow: number | undefined): number {
+  return { base: 8_000, large: 16_000, xl: 32_000 }[contextTier(contextWindow)];
+}
+
+/**
+ * How long a compaction summary may be: the words asked of the model and the tokens it may write. From 128 000 tokens
+ * the answer has room for the model's reasoning, and a summary that is cut or empty is refused (`strict`).
+ */
+export function summaryLimits(contextWindow: number | undefined): { words: number; maxTokens: number; strict?: true } {
+  return contextTier(contextWindow) === 'xl' ? { words: 800, maxTokens: 8000, strict: true } : { words: 400, maxTokens: 1200 };
+}
+
+/** The share of the input budget that starts a summary, when the user did not set `sovran.context.compactAtPercent`. */
+export const DEFAULT_COMPACT_AT = 0.8;
+/** The share of the input budget kept word for word when older messages are summarized early. */
+export const COMPACT_KEEP_SHARE = 0.25;
+/** The most of a conversation the model reads again to summarize it early (about 70 000 tokens), so it stays quick. */
+export const COMPACT_TRANSCRIPT_CHARS = 240_000;
+/** An early summary must free at least this share of the budget, or it would soon be needed again. */
+export const COMPACT_MIN_SHARE = 0.1;
+
+/** Whether older messages are summarized before anything is left out, also inside one long request (ADR-040). */
+export function summarizesEarly(contextWindow: number | undefined): boolean {
+  return contextTier(contextWindow) === 'xl';
+}
+
+/** Lines around each match of `search_files`: with a large window, more text now is better than another read. */
+export function defaultSearchContextLines(contextWindow: number | undefined): number {
+  return contextTier(contextWindow) === 'xl' ? 2 : 0;
 }
 
 /** How large a file the targeted context may read, and how many excerpts it may add to a request. */

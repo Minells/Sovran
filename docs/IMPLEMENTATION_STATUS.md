@@ -8,7 +8,22 @@
 This is the source of truth for progress. *Verified* means checked by an automated test or a build step that was
 actually run. Anything else is labelled.
 
-_Last updated: 2026-11-05 · version 0.1.0 (preview)_
+_Last updated: 2026-12-23 · version 1.3.0 (pre-release)_
+
+## Version 1.3: speed and flow
+
+Item by item, with measures and what is not verified, in the
+[status of the plan](plans/2026-12-23-speed-and-flow-status.md) (Italian). In short:
+
+| Area | Status | Evidence |
+|---|---|---|
+| Long waits, real token counts, cache, reasoning | ✅ Implemented · ⚠️ simulated servers only | Provider tests against local servers, also in VS Code's own Node runtime |
+| Summaries before anything is left out | ✅ Implemented | Simulated chats at 131K and 530K tokens: no result left out. Quality of the summaries not measured |
+| Tolerant edits, edit results, search context | ✅ Implemented | 2 million random edits, none applied to the wrong lines. Problems after an edit tried in VS Code 1.145 |
+| Commands that only read | ✅ Implemented | 80,000 random accepted commands run for real: none wrote a file or showed a secret |
+| Messages while it works, questions, task list | ✅ Implemented | Also used by a real model. Host, agent-loop and component tests, looked at in the dev harness |
+| Managed browsers | ✅ Implemented | A purchase through Playwright MCP 0.0.84 and Chrome (opt-in integration test) |
+| [Test with a real model](plans/2026-12-23-speed-and-flow-model-test.md) | ✅ Run, two defects fixed | Edits, reads, commands, question, purchase, message while it worked and a long chat (40 of 40 facts kept). The last fix, to summaries, is covered by an automated test only |
 
 ## Milestones
 

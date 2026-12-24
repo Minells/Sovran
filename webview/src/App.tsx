@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useState } from 'react';
 import type { HostMessage } from '../../src/shared/protocol';
-import { ApprovalBar, approvalCopy } from './components/Approval';
-import { Composer, RunStatus } from './components/Composer';
+import { ApprovalBar, QuestionBar, approvalCopy } from './components/Approval';
+import { Composer, RunStatus, TaskStrip, WaitingMessage } from './components/Composer';
 import { EmptyState } from './components/Home';
 import { HistoryView, Notices, ProvidersView, useSetupActive } from './components/Panels';
 import { Mark } from './components/primitives';
@@ -75,9 +75,13 @@ function ChatView() {
           </div>
         )}
         <Notices />
+        {app.tasks ? <TaskStrip tasks={app.tasks} /> : null}
+        {app.waiting ? <WaitingMessage waiting={app.waiting} /> : null}
         {/* A pending decision sits right above the input, where the eyes already are, and takes the place of the run
             status ("Waiting for your approval" would only repeat it). */}
-        {approval ? <ApprovalBar key={approval.id} approval={approval} /> : app.run ? <RunStatus run={app.run} /> : null}
+        {approval?.detail.kind === 'question' ? (
+          <QuestionBar key={approval.id} id={approval.id} detail={approval.detail} />
+        ) : approval ? <ApprovalBar key={approval.id} approval={approval} /> : app.run ? <RunStatus run={app.run} /> : null}
         {/* Hidden while the guided setup is on screen; an existing conversation always keeps its composer. */}
         {messages.length > 0 || !setup ? <Composer /> : null}
       </main>
@@ -89,7 +93,9 @@ function LiveAnnouncer() {
   const { app } = useStore();
   const phase = app.run?.activity.phase;
   const approval = app.approvals[0];
-  const text = approval
+  const text = approval?.detail.kind === 'question'
+    ? `Sovran asks: ${approval.detail.question} ${approval.detail.options.map((o, i) => `${i + 1}, ${o.label}.`).join(' ')} Press a number, or type another answer.`
+    : approval
     ? `Sovran is waiting for your approval: ${approvalCopy(approval).title} Press Enter to ${approvalCopy(approval).verb.toLowerCase()} or Escape to reject.`
     : !app.run
       ? ''

@@ -14,9 +14,16 @@ export class RipgrepSearch {
   /** Finds VS Code's bundled ripgrep under its app root. */
   static locate(appRoot: string): RipgrepSearch | undefined {
     const exe = process.platform === 'win32' ? 'rg.exe' : 'rg';
+    // Newer versions (seen in 1.145) ship one package with a folder for each platform.
+    const places = [
+      ['ripgrep', 'bin', exe],
+      ['ripgrep-universal', 'bin', `${process.platform}-${process.arch}`, exe],
+    ];
     for (const dir of ['node_modules', 'node_modules.asar.unpacked']) {
-      const candidate = path.join(appRoot, dir, '@vscode', 'ripgrep', 'bin', exe);
-      if (fs.existsSync(candidate)) return new RipgrepSearch(candidate);
+      for (const place of places) {
+        const candidate = path.join(appRoot, dir, '@vscode', ...place);
+        if (fs.existsSync(candidate)) return new RipgrepSearch(candidate);
+      }
     }
     return undefined;
   }
@@ -30,6 +37,7 @@ export class RipgrepSearch {
       '400',
       o.caseSensitive ? '--case-sensitive' : '--ignore-case',
       ...(o.isRegex ? [] : ['--fixed-strings']),
+      ...(o.contextLines ? ['--context', String(o.contextLines)] : []),
       // Only negative globs are passed to rg: a positive --glob would override .gitignore rules.
       ...o.excludes.flatMap((g) => ['--glob', `!${g}`]),
       '--glob',
@@ -49,6 +57,7 @@ export class RipgrepSearch {
     return new Promise((resolve, reject) => {
       const child = spawn(this.rgPath, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
       const matches: TextSearchResult['matches'] = [];
+      const context: NonNullable<TextSearchResult['context']> = [];
       let limitHit = false;
       let buffer = '';
       let stderr = '';
@@ -67,10 +76,15 @@ export class RipgrepSearch {
           if (limitHit) continue;
           try {
             const ev = JSON.parse(line) as { type: string; data?: { path?: { text?: string }; lines?: { text?: string }; line_number?: number } };
-            if (ev.type !== 'match' || !ev.data?.path?.text) continue;
+            if ((ev.type !== 'match' && ev.type !== 'context') || !ev.data?.path?.text) continue;
             const abs = path.resolve(ev.data.path.text);
             if (!included(abs)) continue;
-            matches.push({ path: abs, line: ev.data.line_number ?? 0, text: (ev.data.lines?.text ?? '').replace(/\r?\n$/, '') });
+            const found = { path: abs, line: ev.data.line_number ?? 0, text: (ev.data.lines?.text ?? '').replace(/\r?\n$/, '') };
+            if (ev.type === 'context') {
+              context.push(found);
+              continue;
+            }
+            matches.push(found);
             if (matches.length >= o.maxResults) {
               limitHit = true;
               stop();
@@ -94,7 +108,7 @@ export class RipgrepSearch {
           reject(new Error(`Search failed: ${stderr.trim().split('\n')[0] ?? 'ripgrep error'}`));
           return;
         }
-        resolve({ matches, limitHit });
+        resolve({ matches, limitHit, ...(o.contextLines ? { context } : {}) });
       });
     });
   }

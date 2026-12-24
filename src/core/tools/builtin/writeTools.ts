@@ -1,6 +1,9 @@
+import * as path from 'node:path';
+import { isNotebook } from '../../documents/notebook';
 import { z } from 'zod';
-import { policyPaths, resolveAndVerify, type ResolvedPath } from '../../security/paths';
-import { applySearchReplace, contentHash, isProbablyBinary, isValidUtf8, makeDiff } from '../edits';
+import { isInside, policyPaths, resolveAndVerify, type ResolvedPath } from '../../security/paths';
+import { applySearchReplace, contentHash, isProbablyBinary, isValidUtf8, makeDiff, type SearchReplace } from '../edits';
+import { describeProblems, numberedDiff, writeAndCheck } from '../editOutcome';
 import { ToolError, defineTool, type PreparedAction, type ToolContext, type ToolResult } from '../types';
 
 interface EditState {
@@ -14,6 +17,9 @@ async function readExisting(ctx: ToolContext, resolved: ResolvedPath): Promise<{
   const stat = await ctx.workspace.stat(resolved.absolute);
   if (!stat) return { exists: false, text: '' };
   if (stat.type === 'directory') throw new ToolError(`${resolved.relative} is a directory.`);
+  // read_file shows its cells, not the JSON an edit would have to match and keep valid.
+  if (isNotebook(resolved.absolute))
+    throw new ToolError(`${resolved.relative} is a Jupyter notebook: Sovran reads notebooks but does not edit them. Tell the user what to change in which cell.`);
   const text = await ctx.workspace.readFile(resolved.absolute);
   if (isProbablyBinary(text)) throw new ToolError(`${resolved.relative} is a binary file and cannot be edited.`);
   // Text in another encoding (Windows-1252, Shift JIS…) reads as UTF-8 with U+FFFD in place of what could not be
@@ -25,6 +31,17 @@ async function readExisting(ctx: ToolContext, resolved: ResolvedPath): Promise<{
     );
   }
   return { exists: true, text };
+}
+
+/** The edits applied, or an error that shows the closest lines if `read_file` could open the file without asking. */
+async function edited(ctx: ToolContext, resolved: ResolvedPath, text: string, edits: readonly SearchReplace[]): Promise<string> {
+  try {
+    return applySearchReplace(text, edits);
+  } catch (e) {
+    if (!(e instanceof ToolError) || !e.excerpt) throw e;
+    if (!ctx.mayRead?.(await policyPaths(resolved, ctx.workspace))) throw e;
+    throw new ToolError(`${e.message}\n${e.excerpt}`);
+  }
 }
 
 async function proposal(
@@ -55,6 +72,15 @@ async function proposal(
   };
 }
 
+/** A path as the model writes it; in a workspace with several folders it starts with the folder's name. */
+function shownPath(absolute: string, ctx: ToolContext): string {
+  const roots = ctx.workspace.roots();
+  const root = roots.find((r) => isInside(r.path, absolute));
+  if (!root) return absolute;
+  const local = path.relative(root.path, absolute).split(path.sep).join('/');
+  return roots.length > 1 ? `${root.name}/${local}` : local;
+}
+
 async function commit(ctx: ToolContext, prepared: PreparedAction): Promise<ToolResult> {
   const state = prepared.state as EditState;
   const current = await readExisting(ctx, state.resolved);
@@ -62,15 +88,30 @@ async function commit(ctx: ToolContext, prepared: PreparedAction): Promise<ToolR
   if (current.exists !== state.exists || contentHash(current.text) !== state.originalHash) {
     throw new ToolError(`${state.resolved.relative} changed while the edit was awaiting approval. Re-read it and propose the change again.`);
   }
-  await ctx.workspace.writeFile(state.resolved.absolute, state.proposed);
   const approval = prepared.approval;
   const stats = approval?.kind === 'edit' ? approval : undefined;
+  const file = state.resolved.absolute;
+  // A protected file was approved for this change, not for reading what is around it.
+  const report = ctx.mayRead?.(prepared.paths) ?? false;
+  const problems = await writeAndCheck(
+    ctx,
+    { path: file, exists: state.exists, diff: stats?.diff ?? '', report },
+    () => ctx.workspace.writeFile(file, state.proposed),
+  );
+  ctx.recentFiles?.set(file, prepared.paths);
   const added = stats?.added ?? 0;
   const removed = stats?.removed ?? 0;
   return {
-    content: `${state.exists ? 'Updated' : 'Created'} ${state.resolved.relative} (+${added} −${removed} lines).`,
+    content: [
+      `${state.exists ? 'Updated' : 'Created'} ${state.resolved.relative} (+${added} −${removed} lines).`,
+      // The model has just written all of a new file.
+      report && state.exists && stats ? numberedDiff(stats.diff) : '',
+      describeProblems(problems, (p) => shownPath(p, ctx)),
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
     summary: `+${added} −${removed}`,
-    display: stats ? { kind: 'diff', path: stats.path, diff: stats.diff, added, removed, isNew: stats.isNew } : undefined,
+    display: stats ? { kind: 'diff', path: stats.path, diff: stats.diff, added, removed, isNew: stats.isNew, ...(problems.length ? { newProblems: problems.length } : {}) } : undefined,
   };
 }
 
@@ -108,7 +149,7 @@ export const editFileTool = defineTool({
     const resolved = await resolveAndVerify(a.path, ctx.workspace);
     const existing = await readExisting(ctx, resolved);
     if (!existing.exists) throw new ToolError(`File not found: ${resolved.relative}. Use write_file to create it.`);
-    const next = applySearchReplace(existing.text, [{ search: a.old_string, replace: a.new_string, replaceAll: a.replace_all }]);
+    const next = await edited(ctx, resolved, existing.text, [{ search: a.old_string, replace: a.new_string, replaceAll: a.replace_all }]);
     return proposal(ctx, resolved, true, existing.text, next);
   },
   execute: (_a, ctx, prepared) => commit(ctx, prepared),
@@ -132,7 +173,7 @@ export const applyDiffTool = defineTool({
     const resolved = await resolveAndVerify(a.path, ctx.workspace);
     const existing = await readExisting(ctx, resolved);
     if (!existing.exists) throw new ToolError(`File not found: ${resolved.relative}. Use write_file to create it.`);
-    const next = applySearchReplace(existing.text, a.edits);
+    const next = await edited(ctx, resolved, existing.text, a.edits);
     return proposal(ctx, resolved, true, existing.text, next);
   },
   execute: (_a, ctx, prepared) => commit(ctx, prepared),

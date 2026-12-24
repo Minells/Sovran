@@ -105,8 +105,10 @@ type ProviderEvent =
 - The SSE parser tolerates `\r\n`, multi-line `data:`, comments, `[DONE]` and a missing `[DONE]`.
 - Reasoning can arrive as `delta.reasoning_content` or `delta.reasoning`. Inline `<think>` tags are split by
   the agent's tagged-stream parser.
-- Timeouts: a connect/first-byte timeout plus an **idle** timeout between chunks. Local servers
-  may need a minute to load a model, so the default is 120 s and it is configurable per provider.
+- Timeouts: a connect/first-byte timeout plus an **idle** timeout between chunks. A server may need minutes to load a
+  model or to read a long chat, so the default is 300 s and each provider can set its own, up to 1800 s.
+- The host passes `providerFetch` (`adapters/ProviderTransport.ts`) as `fetch`: the built-in one ends any wait at 300 s
+  (ADR-039).
 - Errors are normalized to `ProviderError{kind, status, message, hint}`. The kinds are `auth`, `not_found`,
   `rate_limit`, `context_length`, `tools_unsupported`, `bad_request`, `server`, `network`, `tls`,
   `timeout`, `cancelled` and `invalid_response`. Messages are redacted. Hints are actionable (for example
@@ -203,6 +205,8 @@ interface ToolResult { content: string; display?: ToolDisplay; isError?: boolean
 | `write_file` | write | Create or overwrite. The diff is computed in `prepare` |
 | `edit_file` | write | Exact `old_string` → `new_string`. Must be unique unless `replace_all` |
 | `apply_diff` | write | N search/replace blocks applied atomically. All of them must match uniquely |
+| `update_tasks` | read | Replaces the chat's task list (≤ 12 steps). Offered from 32,768 tokens of known window; appended as it is to every summary |
+| `ask_user` | read | One question with 2–5 options, through the approval queue as its own kind. At most 3 per request |
 | `execute_terminal` | execute | `cwd` confined to the workspace. Timeout, abort, output cap, process-tree kill |
 
 **Edit engine.** Matching normalizes CRLF → LF and writes back using the file's original EOL style. A
@@ -277,7 +281,12 @@ Act mode is unavailable when the workspace is untrusted (Restricted Mode).
   image a text label (`<image name=… type=… size=…/>`) and an `image_url` part with a data URL, then the text. When
   the model does not take images, or an image is gone from the store, only the label is sent, with a `note` saying
   why. Image parts count in the budget by an estimate from their size (`estimateImageTokens`, at most 1 600).
-- **Over budget:**
+- **Early summary** (windows of 128 000 tokens or more, ADR-040). When the request reaches
+  `context.compactAtPercent` of the budget (80%), everything but the newest quarter of the budget is summarized, as often
+  as a run needs. The cut falls at a user message when one is near, otherwise before an assistant message, and
+  `messagesForModel` then still sends the user message that opened the request.
+- **Over budget** (from 128 000 tokens: only when summaries are off, failed or not enough; the oldest results and turns
+  then go in steps of a fifth of the budget, and the newest quarter keeps its results):
   1. Elide old tool results outside the last two turns.
   2. Drop the oldest whole turns, never splitting an assistant tool-call message from its tool results.
   3. Middle-truncate the largest remaining tool results.
@@ -535,6 +544,13 @@ methods and options; arbitrary endpoints/headers/connection overrides stay block
 types, manual apply and no workspace auto-apply. OAuth and other datasource groups remain outside these presets.
 See the [implementation and validation plan](plans/2026-11-18-mcp-observability-terraform.md).
 Write contracts and validation are recorded in the [write profile plan](plans/2026-11-18-mcp-write-profiles.md).
+
+For the managed browsers the hub also shortens what reaches the model (ADR-046). `browserTools.ts` rewrites the
+definitions and leaves out parameters Sovran refuses. `pageView.ts` keeps the page of each Playwright connection: after
+an action the hub takes a snapshot itself and adds only the changes, a small page, or an outline. `outdatedIntegration`
+tells a saved connection from a catalog entry that moved to another version, which the card's **Update** resolves.
+`integrationToolReads` is Sovran's own list of reads, used by **Allow all read-only tools**; server annotations never
+count.
 
 Tool discovery and transport stay behind the hub. A future tool lookup or Code Mode can use the existing registry and
 controlled dispatch boundary, including live workspace trust, approvals, group exclusions and cancellation. The

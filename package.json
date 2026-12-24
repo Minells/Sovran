@@ -2,7 +2,7 @@
   "name": "sovran",
   "displayName": "Sovran",
   "description": "Own your intelligence. An agentic AI coding assistant for the models you run: local, self-hosted or behind your company gateway. No backend, no telemetry.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "publisher": "minells",
   "license": "MIT",
   "private": true,
@@ -382,6 +382,11 @@
                   "maximum": 1800,
                   "default": 120
                 },
+                "sessionHeader": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9-]+$",
+                  "description": "Header that carries a random identifier of the chat, for gateways that use it to keep a chat on one replica and its cache. Not sent unless set."
+                },
                 "models": {
                   "type": "array",
                   "items": {
@@ -422,6 +427,39 @@
                       "vision": {
                         "type": "boolean",
                         "markdownDescription": "Whether the model accepts images. `true` always sends attached images, `false` sends only their names. Leave it unset and Sovran sends them, and stops if the server refuses."
+                      },
+                      "reasoning": {
+                        "type": "object",
+                        "required": [
+                          "control"
+                        ],
+                        "additionalProperties": false,
+                        "markdownDescription": "For models that reason. Unset, nothing about reasoning is sent.",
+                        "properties": {
+                          "control": {
+                            "type": "string",
+                            "enum": [
+                              "chat-template",
+                              "openai"
+                            ],
+                            "markdownDescription": "`chat-template` sends `chat_template_kwargs` (vLLM, SGLang), `openai` sends `reasoning_effort`."
+                          },
+                          "effort": {
+                            "type": "string",
+                            "enum": [
+                              "off",
+                              "low",
+                              "medium",
+                              "high",
+                              "max"
+                            ],
+                            "markdownDescription": "`off`, `high` or `max` with `chat-template`; `low`, `medium` or `high` with `openai`."
+                          },
+                          "preserve": {
+                            "type": "boolean",
+                            "markdownDescription": "Sends the model its own earlier reasoning back while it works with tools."
+                          }
+                        }
                       },
                       "fim": {
                         "type": "string",
@@ -506,7 +544,14 @@
               "type": "string"
             },
             "default": [],
-            "markdownDescription": "Commands that run without approval when the requested command equals an entry or starts with it followed by a space (e.g. `npm test`). Commands containing shell operators (`; & | $ > <` \u2026) and risky commands (delete, push, publish, `sudo`, network, paths outside the workspace) always ask. Add entries from an approval card with **Always allow**.",
+            "markdownDescription": "Commands that run without approval when the requested command equals an entry or starts with it followed by a space (e.g. `npm test`). They also apply inside a longer command whose other parts only read (see `#sovran.approvals.allowReadOnlyCommands#`). Other shell operators and risky commands (delete, push, publish, `sudo`, network, paths outside the workspace) always ask. Add entries from an approval card with **Always allow**.",
+            "order": 2
+          },
+          "sovran.approvals.allowReadOnlyCommands": {
+            "type": "boolean",
+            "scope": "application",
+            "default": true,
+            "markdownDescription": "Run commands that only read (such as `git status`, `ls` or `grep`, also joined with `|` and `&&`) without asking. Sovran must understand the whole command, and every file it opens must be one the agent may read without asking: protected files, paths outside the workspace and risky commands still ask. Only with sh, bash, zsh, dash and ksh, not on Windows.",
             "order": 2
           },
           "sovran.approvals.alwaysAskCommands": {
@@ -900,7 +945,15 @@
           "sovran.context.autoCompact": {
             "type": "boolean",
             "default": true,
-            "description": "When the context window is full, summarize older messages instead of dropping them.",
+            "description": "When the context window is full, summarize older messages instead of dropping them. Models with a window of 128K tokens or more are summarized earlier: see Compact At Percent.",
+            "order": 2
+          },
+          "sovran.context.compactAtPercent": {
+            "type": "integer",
+            "default": 80,
+            "minimum": 50,
+            "maximum": 95,
+            "description": "How full the context may get, in percent, before older messages are summarized. Only for models whose context window Sovran knows to be 128K tokens or more; smaller ones are summarized when older messages no longer fit.",
             "order": 2
           },
           "sovran.context.projectInstructions": {

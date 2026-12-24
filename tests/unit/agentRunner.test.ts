@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AgentRunner, type AgentSettings, type RunOptions } from '../../src/core/agent/agentRunner';
 import type { AgentEvent } from '../../src/core/agent/events';
-import { SUMMARY_SYSTEM_PROMPT } from '../../src/core/context/compaction';
+import { DETAILED_SUMMARY_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from '../../src/core/context/compaction';
 import { MemoryCapabilityStore } from '../../src/core/providers/capabilities';
 import { ProviderError } from '../../src/core/providers/errors';
 import { repairInterruptedSession, type Session, type ToolMessage } from '../../src/core/sessions/model';
@@ -508,8 +508,8 @@ describe('AgentRunner context overflow', () => {
   /** Earlier exchanges that fit the budget by Sovran's estimate. */
   const history = (session: Session) => {
     const earlier = [1, 2, 3].flatMap((n) => [
-      { role: 'user' as const, id: `q${n}`, content: `question ${n} ${'x'.repeat(1800)}`, createdAt: 0 },
-      { role: 'assistant' as const, id: `a${n}`, content: `answer ${n} ${'y'.repeat(1800)}`, createdAt: 0 },
+      { role: 'user' as const, id: `q${n}`, content: `question ${n} ${'x'.repeat(1750)}`, createdAt: 0 },
+      { role: 'assistant' as const, id: `a${n}`, content: `answer ${n} ${'y'.repeat(1750)}`, createdAt: 0 },
     ]);
     session.messages.unshift(...earlier);
   };
@@ -555,9 +555,8 @@ describe('AgentRunner context overflow', () => {
     expect(small.maxTokens).toBe(1200);
     expect(small.system).toBe(SUMMARY_SYSTEM_PROMPT);
     const large = await summaryRequest(131_072);
-    expect(large.maxTokens).toBe(2400);
-    expect(large.system).toContain('at most 800 words.');
-    expect(large.system).not.toContain('400 words');
+    expect(large.maxTokens).toBe(8000);
+    expect(large.system).toBe(DETAILED_SUMMARY_SYSTEM_PROMPT);
   });
 
   it('reports a second refusal in the same run', async () => {
@@ -566,6 +565,115 @@ describe('AgentRunner context overflow', () => {
     const outcome = await t.run({ model });
     expect(outcome).toMatchObject({ reason: 'error', error: { kind: 'context_length', hint: 'Start a new chat' } });
     expect(t.provider.requests).toHaveLength(2);
+  });
+});
+
+describe('AgentRunner questions', () => {
+  const ask = (n = 0) => call(n, 'ask_user', { question: `Where ${n}?`, options: [{ label: 'Env', detail: 'At start' }, { label: 'Table' }] });
+
+  it('shows the question once and gives the model the answer, in every mode', async () => {
+    const approvals = new ScriptedApprovals(() => ({ approved: true, answer: ' Both, please ' }));
+    // "Always ask" has nothing to approve here: the question itself is what the user sees.
+    const policy = { ...settings.policy, forceAskTools: ['ask_user'] };
+    const t = setup([[ask()], [text('ok')]], { approvals });
+    await t.run({ mode: 'plan', settings: { ...settings, policy } });
+    expect(approvals.requests).toHaveLength(1);
+    expect(approvals.requests[0]).toMatchObject({ title: 'Where 0?', detail: { kind: 'question', options: [{ label: 'Env', detail: 'At start' }, { label: 'Table' }] } });
+    expect(toolMsgs(t.session)[0]).toMatchObject({ status: 'success', content: 'The user answered: Both, please', summary: 'Both, please' });
+  });
+
+  it('tells the model to decide when the user skips, and after three questions', async () => {
+    const approvals = new ScriptedApprovals(() => ({ approved: false }));
+    const t = setup([[ask(0), ask(1)], [ask(2), ask(3)], [text('ok')]], { approvals });
+    const outcome = await t.run();
+    expect(outcome.reason).toBe('completed');
+    expect(approvals.requests.map((r) => r.title)).toEqual(['Where 0?', 'Where 1?', 'Where 2?']);
+    const results = toolMsgs(t.session);
+    expect(results.map((m) => m.status)).toEqual(['success', 'success', 'success', 'success']);
+    expect(results[0]!.content).toMatch(/skipped the question.*state the assumption/);
+    expect(results[3]!.content).toMatch(/already asked 3 questions/);
+  });
+
+  it('ends with the run when it is stopped while the question waits', async () => {
+    const abort = new AbortController();
+    const approvals = new ScriptedApprovals(() => { abort.abort(); throw new Error('cancelled'); });
+    const t = setup([[ask()], [text('ok')]], { approvals });
+    expect((await t.run({ signal: abort.signal })).reason).toBe('cancelled');
+    expect(toolMsgs(t.session)[0]!.status).toBe('cancelled');
+  });
+});
+
+describe('AgentRunner commands that only read', () => {
+  const files = { 'src/a.ts': 'const a = 1;\n', '.env': 'TOKEN=1\n' };
+  const readOnly = { ...settings, policy: { ...settings.policy, allowReadOnlyCommands: true } };
+  /** Runs one command and says whether it asked, and with what. */
+  const attempt = async (command: string, policy: Partial<AgentSettings['policy']> = {}, over: Partial<RunOptions> = {}) => {
+    const process = new FakeProcess();
+    process.findsPrograms = async () => true;
+    const t = setup([[call(0, 'execute_terminal', { command })], [text('ok')]], { files, process });
+    await t.run({ settings: { ...readOnly, policy: { ...readOnly.policy, ...policy } }, ...over });
+    const [request] = t.approvals.requests;
+    return { process, asked: !!request, detail: request?.detail, result: toolMsgs(t.session)[0]! };
+  };
+
+  it('runs them without asking and says so', async () => {
+    const r = await attempt('ls src && cat src/a.ts | head -5');
+    expect(r.asked).toBe(false);
+    expect(r.result).toMatchObject({ status: 'success', autoApproved: 'Ran without asking (it only reads).' });
+    expect(r.process.readOnly).toEqual([true]);
+  });
+
+  it('runs an allowed command inside a longer one, and names the part that asks', async () => {
+    const allowed = await attempt('npm test 2>&1 | tail -20');
+    expect(allowed.result.autoApproved).toContain('in your allowed commands');
+    expect(allowed.process.readOnly).toEqual([false]);
+    const asks = await attempt('npm run build 2>&1 | tail -20');
+    expect(asks.detail).toMatchObject({ kind: 'command', asksFor: 'npm run build' });
+    // Two different parts, or one fed by a pipe: there is no single command to allow.
+    expect((await attempt('npm run a && npm run b')).detail).not.toHaveProperty('asksFor');
+    expect((await attempt('cat src/a.ts | npm run a')).detail).not.toHaveProperty('asksFor');
+  });
+
+  it('still asks for everything that asked before for a reason', async () => {
+    for (const command of ['cat .env', 'cat .e*', 'grep -r TOKEN .', 'cat ../x', 'ls > out.txt', 'git push && ls'])
+      expect((await attempt(command)).asked, command).toBe(true);
+    expect((await attempt('ls src', { alwaysAskCommands: [{ command: 'ls' }] })).asked).toBe(true);
+    expect((await attempt('ls src', { forceAskTools: ['execute_terminal'] })).asked).toBe(true);
+    // Someone who reviews every read reviews these too.
+    expect((await attempt('cat src/a.ts', { forceAskTools: ['read_file'] })).asked).toBe(true);
+    expect((await attempt('ls src', { allowReadOnlyCommands: false })).asked).toBe(true);
+    expect((await attempt('npm test | tail -5', { allowReadOnlyCommands: false })).asked).toBe(true);
+    expect((await attempt('ls src', {}, { mode: 'plan' })).result.status).toBe('denied');
+  });
+
+  it('asks when the shell or the programs are not known', async () => {
+    const t = setup([[call(0, 'execute_terminal', { command: 'ls src' })], [text('ok')]], { files });
+    await t.run({ settings: readOnly });
+    expect(t.approvals.requests).toHaveLength(1);
+  });
+});
+
+describe('AgentRunner edits that do not match', () => {
+  const attempt = (path: string): ConstructorParameters<typeof ScriptedProvider>[0] => [
+    [call(0, 'edit_file', { path, old_string: 'token = "guess"', new_string: 'x' })],
+    [text('ok')],
+  ];
+  const files = { 'src/a.ts': 'token = "abc";\n', '.env': 'token = "secret-value"\n' };
+
+  it('shows the closest lines, so the model corrects the call without another read', async () => {
+    const t = setup(attempt('src/a.ts'), { files });
+    await t.run();
+    expect(toolMsgs(t.session)[0]).toMatchObject({ status: 'error', content: expect.stringContaining('1: token = "abc";') });
+  });
+
+  it('never shows lines the model could not read without asking', async () => {
+    const t = setup(attempt('.env'), { files });
+    await t.run();
+    expect(toolMsgs(t.session)[0]!.content).toContain('was not found');
+    expect(toolMsgs(t.session)[0]!.content).not.toContain('secret-value');
+    const review = setup(attempt('src/a.ts'), { files });
+    await review.run({ settings: { ...settings, policy: { ...settings.policy, forceAskTools: ['read_file'] } } });
+    expect(toolMsgs(review.session)[0]!.content).not.toContain('abc');
   });
 });
 

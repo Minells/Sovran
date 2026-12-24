@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { planCompaction, renderForSummary, summarize } from '../context/compaction';
+import { createHash, randomUUID } from 'node:crypto';
+import { planCompaction, planRecentCompaction, renderForSummary, summarize, withTaskList, withoutTaskList } from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
 import {
   buildContext,
@@ -8,11 +8,22 @@ import {
   estimateTokens,
   overflowCharsPerToken,
 } from '../context/contextManager';
-import { knownContextWindow, resultBudgetShare, summaryLimits, targetedContextLimits } from '../context/scaling';
+import {
+  COMPACT_KEEP_SHARE,
+  COMPACT_MIN_SHARE,
+  COMPACT_TRANSCRIPT_CHARS,
+  DEFAULT_COMPACT_AT,
+  knownContextWindow,
+  resultBudgetShare,
+  summarizesEarly,
+  defaultSearchContextLines,
+  summaryLimits,
+  targetedContextLimits,
+} from '../context/scaling';
 import { automaticFile, selectTargetedContext, type ExcludedFile } from '../context/targetedContext';
-import { commandPathRisks } from '../permissions/commands';
+import { askingParts, commandGuardrails, commandPathRisks } from '../permissions/commands';
 import { decide, type AgentMode, type PolicySettings, type SessionGrants } from '../permissions/policy';
-import type { ApprovalPort, Logger, ProcessPort, WorkspacePort } from '../ports';
+import type { ApprovalDetail, ApprovalPort, Logger, ProcessPort, WorkspacePort } from '../ports';
 import {
   capabilityKey,
   resolveToolMode,
@@ -21,12 +32,14 @@ import {
 } from '../providers/capabilities';
 import { effectiveLimits } from '../providers/limits';
 import { ProviderError, errorFromException } from '../providers/errors';
-import type { ChatProvider, ModelConfig, ResolvedToolMode } from '../providers/types';
+import { leastReasoning, type ReasoningOptions } from '../providers/reasoning';
+import type { ChatProvider, ChatRequest, ModelConfig, ProviderEvent, ResolvedToolMode } from '../providers/types';
 import { PathError } from '../security/paths';
 import { redact, redactKnown } from '../security/redact';
 import { finishTaskAction, type TaskAction } from '../sessions/task';
 import {
   messagesForModel,
+  setCompaction,
   type AssistantMessage,
   type ContextAttachment,
   type ContextSource,
@@ -53,7 +66,9 @@ import {
 } from '../tools/loading';
 import type { ToolRegistry } from '../tools/registry';
 import { routeToolUnits, type RoutingHints } from '../tools/routing';
-import { ToolError, type AnyTool, type ToolContext, type ToolSettings } from '../tools/types';
+import { MAX_QUESTIONS } from '../tools/builtin/chatTools';
+import { ASK_USER } from '../tools/groups';
+import { ToolError, type AnyTool, type PreparedAction, type ToolContext, type ToolSettings } from '../tools/types';
 import type { AgentEvent, RunOutcome, ToolLoadReason } from './events';
 import { parseJsonLenient, parseToolCallBlock, renderToolInstructions } from './promptedTools';
 import { buildSystemPrompt } from './systemPrompt';
@@ -78,6 +93,8 @@ export interface AgentSettings {
   toolLoading?: ToolLoadingMode;
   /** Limits the user left unset: they scale with the model's context window (see `scaleAgentSettings`). */
   adaptive?: { maxIterations?: boolean; maxToolResultChars?: boolean };
+  /** The share of the input budget (0 to 1) from which a large window is summarized (default DEFAULT_COMPACT_AT). */
+  compactAt?: number;
 }
 
 export interface AgentDeps {
@@ -104,6 +121,8 @@ export interface RunOptions {
   mode: AgentMode;
   settings: AgentSettings;
   grants: SessionGrants;
+  /** Asked between two steps: true ends the run there, with `continued`. */
+  yieldNow?: () => boolean;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
   /** The user's instructions from Sovran's settings, sent in the system prompt of every request. */
@@ -136,6 +155,12 @@ export type CompactOptions = Pick<
 
 type ToolResultFactory = (status: ToolStatus, content: string, extra?: Partial<ToolMessage>) => ToolMessage;
 
+/** The automatic context of one request: for the user's message, and for the results of failed commands by call id. */
+interface TargetedContext {
+  message?: { messageId: string; attachments: readonly ContextAttachment[] };
+  excerpts: ReadonlyMap<string, readonly ContextAttachment[]>;
+}
+
 /** What a run keeps across its steps: the recoveries already used and the failures the loop guard counts. */
 interface RunState {
   /** Native tool calling was refused, and the model switched to prompted tools. */
@@ -144,8 +169,12 @@ interface RunState {
   visionRefused: boolean;
   /** A request was sent again after the server found it too long for the window. */
   overflowRetried: boolean;
-  /** Automatic compaction already ran. */
+  /** Automatic compaction is over for this run: it failed or, for a small window, it ran. */
   compacted: boolean;
+  /** Optional request fields left out for the rest of the run, because the server may have refused them. */
+  withheld: Set<RequestOption>;
+  /** The field left out last without the server naming it: the next answer shows that it was the one refused. */
+  suspect?: RequestOption;
   /** Retries of the current step after a busy server. */
   retries: number;
   /** Failed calls by name and canonical arguments. */
@@ -154,18 +183,26 @@ interface RunState {
   refusals: Map<string, number>;
 }
 
+/** Request fields only some servers accept. They are sent until one is refused, and the refusal is remembered. */
+type RequestOption = 'tokenCounts' | 'reasoning';
+const OPTION_NAMES: Record<RequestOption, RegExp> = {
+  tokenCounts: /stream_options|include_usage/i,
+  reasoning: /chat_template_kwargs|reasoning|thinking/i,
+};
+
 /** The step a provider error ended. */
 interface FailedStep {
   assistant: AssistantMessage;
   toolMode: ResolvedToolMode;
   vision: boolean;
   /** The request sent, as estimated, and the budget it was fitted to; undefined when none was built. */
-  sent?: { estimatedTokens: number; budgetTokens: number };
+  sent?: { estimatedTokens: number; budgetTokens: number; request: ChatRequest };
 }
 
 /** A provider error the run recovers from: the step is sent again after the notice (and the wait, when there is one). */
 interface Recovery {
-  notice: string;
+  /** Undefined for a retry the user has nothing to learn from: it is only logged. */
+  notice?: string;
   waitMs?: number;
 }
 
@@ -231,6 +268,12 @@ async function settleLimited<T, R>(
   return settled;
 }
 
+/** The chat's identifier for `sessionHeader`: random, the same for the whole chat, and not the id of its file. */
+const chatIdentifier = (session: Session) => createHash('sha256').update(`sovran:${session.id}`).digest('hex').slice(0, 32);
+
+/** The characters-per-token ratio last measured in each chat, for the model it was measured with. Never saved. */
+const measuredRatios = new WeakMap<Session, { model: string; ratio: number }>();
+
 /**
  * The agent loop: context → model → tool calls → validation → policy → approval → execution → repeat.
  * Pure orchestration over ports; owns no I/O of its own.
@@ -240,8 +283,8 @@ export class AgentRunner {
   private readonly now: () => number;
   /**
    * Characters per token for the context estimates of the current run. It starts at CHARS_PER_TOKEN and moves towards
-   * what the server counts, when it reports usage; it is never kept between runs. Tool loading decisions keep the
-   * fixed ratio, so the units offered do not change in the middle of a run.
+   * what the server counts, when it reports usage; between runs it is kept in memory only (see measuredRatios). Tool
+   * loading decisions keep the fixed ratio, so the units offered do not change in the middle of a run.
    */
   private charsPerToken = CHARS_PER_TOKEN;
   /** Results of calls that never ran: malformed, unknown, or refused before dispatch (see REFUSAL_GUARD_LIMIT). */
@@ -253,13 +296,17 @@ export class AgentRunner {
   }
 
   async run(o: RunOptions): Promise<RunOutcome> {
-    this.charsPerToken = CHARS_PER_TOKEN;
+    // A large window starts from the ratio measured last in this chat with this model; smaller ones from the fixed one.
+    const measured = measuredRatios.get(o.session);
+    const remembers = summarizesEarly(this.inputBudget(o).knownWindow);
+    this.charsPerToken = remembers && measured?.model === `${o.providerId}/${o.model.id}` ? measured.ratio : CHARS_PER_TOKEN;
     const key = capabilityKey(o.providerId, o.model.id);
     const state: RunState = {
       downgraded: false,
       visionRefused: false,
       overflowRetried: false,
       compacted: false,
+      withheld: new Set(),
       retries: 0,
       failures: new Map(),
       refusals: new Map(),
@@ -313,24 +360,53 @@ export class AgentRunner {
       },
     }).catch(() => []) : Promise.resolve([]);
     let selected = await collect(failed?.error);
+    // In a large window the excerpts for a failed command follow its result, so what was sent before stays as it is.
+    const besideResult = summarizesEarly(this.inputBudget(o).knownWindow);
+    const answered = new Set(o.session.messages.flatMap((m) => (m.role === 'tool' ? [m.id] : [])));
+    const storeExcerpts = async () => {
+      const failure = o.session.messages.findLast(
+        (m): m is ToolMessage =>
+          m.role === 'tool' && m.toolName === 'execute_terminal' && m.status === 'error' && !answered.has(m.id),
+      );
+      if (!failure) return;
+      answered.add(failure.id);
+      const key = (a: ContextAttachment) => `${a.path}:${a.startLine}-${a.endLine}\n${a.content}`;
+      const sent = new Set(
+        [...selected, ...messagesForModel(o.session).flatMap((m) => (m.role === 'tool' ? (m.excerpts ?? []) : []))].map(key),
+      );
+      const excerpts = (await collect(failure.content))
+        .map((a) => ({ ...a, content: redactKnown(a.content, o.secrets) }))
+        .filter((a) => !sent.has(key(a)));
+      if (excerpts.length) failure.excerpts = excerpts;
+    };
     /** The targeted context of the next request: selected again after a newer command failed, each file checked again. */
-    const targetedFor = async () => {
+    const targetedFor = async (): Promise<TargetedContext> => {
       const failure = lastFailure();
-      if (failure !== failed) {
+      if (besideResult) await storeExcerpts();
+      else if (failure !== failed) {
         failed = failure;
         selected = await collect(failed?.error);
       }
-      const checked: ContextAttachment[] = [];
-      if (target && allowed('read_file') && this.deps.workspace.isTrusted()) {
+      const check = async (attachments: readonly ContextAttachment[]) => {
+        const checked: ContextAttachment[] = [];
+        if (!target || !this.deps.workspace.isTrusted()) return checked;
         const policy = o.policy?.() ?? o.settings.policy;
-        for (const attachment of selected) {
+        for (const attachment of attachments) {
           if (o.signal.aborted || !allowed('read_file')) break;
           if (await automaticFile(attachment.path, this.deps.workspace, policy.protectedPaths, target.excluded)) {
             checked.push(attachment);
           }
         }
+        return checked;
+      };
+      const excerpts = new Map<string, ContextAttachment[]>();
+      if (besideResult) {
+        for (const m of messagesForModel(o.session)) {
+          if (m.role === 'tool' && m.excerpts?.length) excerpts.set(m.toolCallId, await check(m.excerpts));
+        }
       }
-      return latest && checked.length ? { messageId: latest.id, attachments: checked } : undefined;
+      const checked = await check(selected);
+      return { excerpts, ...(latest && checked.length ? { message: { messageId: latest.id, attachments: checked } } : {}) };
     };
 
     while (iteration < o.settings.maxIterations) {
@@ -365,16 +441,21 @@ export class AgentRunner {
         if (!recovery) return this.failTurn(o, assistant, err);
         // The step is sent again: what was started of it goes, and the iteration keeps its number.
         this.removeMessage(o, assistant.id);
-        o.emit({ type: 'notice', level: 'info', message: recovery.notice });
+        if (recovery.notice) o.emit({ type: 'notice', level: 'info', message: recovery.notice });
         if (recovery.waitMs !== undefined) await (this.deps.sleep ?? sleep)(recovery.waitMs, o.signal);
         iteration--;
         continue;
       }
 
       state.retries = 0;
+      if (state.suspect) {
+        this.learnRefusal(key, state.suspect, o.model);
+        state.suspect = undefined;
+      }
       // Images are estimated apart from text, so a request that carries any cannot calibrate the ratio.
       if (!built.request.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'))) {
         this.charsPerToken = calibrateCharsPerToken(this.charsPerToken, built.estimatedTokens, turn.promptTokens);
+        measuredRatios.set(o.session, { model: key, ratio: this.charsPerToken });
       }
       assistant.streaming = undefined;
       assistant.content = turn.text;
@@ -390,6 +471,8 @@ export class AgentRunner {
 
       const stopped = await this.runCalls(o, turn.calls, built.offered, built.loadable, state);
       if (stopped) return stopped;
+      // Every call has its result: the chat is ready for another message.
+      if (o.yieldNow?.()) return { reason: 'continued' };
     }
 
     o.emit({
@@ -401,24 +484,32 @@ export class AgentRunner {
   }
 
   /**
-   * Builds the next request, compacting the conversation first (once per run, when automatic compaction is on) if it
-   * no longer fits, and reports the context it fills. Undefined when the run was cancelled meanwhile.
+   * Builds the next request, compacting the conversation first when automatic compaction is on and it is time, and
+   * reports the context it fills. Undefined when the run was cancelled meanwhile. A small window is compacted once per
+   * run, when whole turns no longer fit; one of 128 000 tokens or more as often as needed, before anything is left out.
    */
   private async prepareRequest(
     o: RunOptions,
     state: RunState,
     toolMode: ResolvedToolMode,
     vision: boolean,
-    targeted: { messageId: string; attachments: readonly ContextAttachment[] } | undefined,
+    targeted: TargetedContext,
   ) {
-    let built = this.buildRequest(o, toolMode, vision, targeted);
-    if (built.droppedTurns > 0 && o.autoCompact && !state.compacted) {
-      state.compacted = true;
-      if (await this.compact(o)) {
+    let built = this.buildRequest(o, state, toolMode, vision, targeted);
+    const early = summarizesEarly(this.inputBudget(o).knownWindow);
+    const compactAt = o.settings.compactAt ?? DEFAULT_COMPACT_AT;
+    const due = () => (early ? built.rawTokens > built.budgetTokens * compactAt : built.droppedTurns > 0);
+    const plan = o.autoCompact && !state.compacted && due() ? this.compactionPlan(o, early ? undefined : 2) : null;
+    if (plan) {
+      const done = await this.compactAt(o, plan);
+      if (done) {
         // The prompt changed from the start: a good moment to drop tools the conversation no longer uses.
         this.prepareToolUnits(o);
-        built = this.buildRequest(o, toolMode, vision, targeted);
+        built = this.buildRequest(o, state, toolMode, vision, targeted);
       }
+      // When the newest step alone is still too much, the next steps may be summarized after it. A summary that would
+      // free too little is never planned (COMPACT_MIN_SHARE), so this cannot repeat without progress.
+      state.compacted = !early || !done;
       if (o.signal.aborted) return undefined;
     }
     if (built.droppedTurns > 0) {
@@ -434,6 +525,7 @@ export class AgentRunner {
       budgetTokens: built.budgetTokens,
       contextWindow: built.contextWindow,
       breakdown: built.breakdown,
+      ...(built.elidedResults ? { resultsLeftOut: built.elidedResults } : {}),
       sources: [
         ...(o.userInstructions?.trim()
           ? [{ path: 'sovran.agent.customInstructions', origin: 'user-instructions' as const, external: true }]
@@ -460,6 +552,16 @@ export class AgentRunner {
     const name = o.model.name ?? o.model.id;
     // Nothing of the reply arrived: sending the step again does not repeat text the user already saw.
     const unseen = !step.assistant.content && !step.assistant.reasoning && !o.signal.aborted;
+    const refused = unseen && step.sent ? this.refusedOption(err, step.sent.request) : undefined;
+    if (refused) {
+      state.withheld.add(refused.option);
+      state.suspect = refused.named ? undefined : refused.option;
+      if (refused.named) this.learnRefusal(key, refused.option, o.model);
+      this.deps.logger.info(`${name} answered HTTP ${err.status}: retrying without ${refused.option}.`);
+      return refused.option === 'reasoning'
+        ? { notice: `${name} refused the reasoning setting. Sovran retried without it. Check "reasoning" for this model.` }
+        : {};
+    }
     // Like tools: an unconfigured model that refuses images is remembered as text-only, and the step is retried with
     // each image's name in its place. A model configured with `vision: true` reports the error instead.
     if (err.kind === 'vision_unsupported' && step.vision && o.model.vision === undefined && !state.visionRefused) {
@@ -512,6 +614,30 @@ export class AgentRunner {
       };
     }
     return undefined;
+  }
+
+  /**
+   * The optional field to leave out after a refused request: the one the server names or, when it only says that the
+   * request is wrong, the first one sent.
+   */
+  private refusedOption(err: ProviderError, request: ChatRequest): { option: RequestOption; named: boolean } | undefined {
+    if (err.status !== 400 && err.status !== 422) return undefined;
+    const sent = (Object.keys(OPTION_NAMES) as RequestOption[]).filter((option) => request[option]);
+    const named = sent.find((option) => OPTION_NAMES[option].test(err.message));
+    if (named) return { option: named, named: true };
+    return err.kind === 'bad_request' && sent[0] ? { option: sent[0], named: false } : undefined;
+  }
+
+  private learnRefusal(key: string, option: RequestOption, model: ModelConfig) {
+    const learned =
+      option === 'reasoning' ? { reasoningRefused: model.reasoning?.control } : { tokenCounts: false as const };
+    this.deps.capabilities.set(key, { ...this.deps.capabilities.get(key), ...learned, updatedAt: this.now() });
+  }
+
+  /** The model's reasoning option, unless its server refused it. */
+  private reasoningFor(key: string, model: ModelConfig, state?: RunState): ReasoningOptions | undefined {
+    if (state?.withheld.has('reasoning')) return undefined;
+    return this.deps.capabilities.get(key)?.reasoningRefused === model.reasoning?.control ? undefined : model.reasoning;
   }
 
   /** Ends the run on a provider error it does not recover from, keeping what arrived of the reply with the error. */
@@ -597,9 +723,12 @@ export class AgentRunner {
   }
 
   private buildRequest(
-    o: RunOptions, toolMode: ResolvedToolMode, vision: boolean,
-    targeted?: { messageId: string; attachments: readonly ContextAttachment[] },
+    o: RunOptions, state: RunState, toolMode: ResolvedToolMode, vision: boolean,
+    targeted: TargetedContext,
   ) {
+    const key = capabilityKey(o.providerId, o.model.id);
+    const learned = this.deps.capabilities.get(key);
+    const reasoning = this.reasoningFor(key, o.model, state);
     const available = toolMode === 'none' ? [] : this.availableTools(o);
     const offer =
       o.settings.toolLoading === 'auto'
@@ -635,7 +764,9 @@ export class AgentRunner {
         : 0;
     const messages = messagesForModel(o.session);
     const resume = o.resume;
-    const anchor = resume ? messages.findIndex((m) => m.id === resume.afterMessageId) : -1;
+    let anchor = resume ? messages.findIndex((m) => m.id === resume.afterMessageId) : -1;
+    // The point the run resumed from is in the summary: its facts take the place of the request that opened the turn.
+    if (resume && anchor < 0 && o.session.compaction && o.session.messages.some((m) => m.id === resume.afterMessageId)) anchor = 0;
     const original = anchor >= 0 ? messages.slice(0, anchor + 1).findLast((m) => m.role === 'user') : undefined;
     const continueId = resume && anchor >= 0 ? `${resume.afterMessageId}-resume` : undefined;
     const ctx = buildContext({
@@ -658,7 +789,9 @@ export class AgentRunner {
       summary: o.session.compaction?.summary,
       images: o.images,
       vision,
-      targeted: targeted && continueId ? { ...targeted, messageId: continueId } : targeted,
+      targeted: targeted.message && continueId ? { ...targeted.message, messageId: continueId } : targeted.message,
+      excerpts: targeted.excerpts,
+      reasoningOf: reasoning?.preserve ? { providerId: o.providerId, modelId: o.model.id } : undefined,
       secrets: o.secrets,
       charsPerToken: this.charsPerToken,
       contextWindow: knownWindow,
@@ -672,8 +805,13 @@ export class AgentRunner {
         tools: toolMode === 'native' && schemas.length ? schemas : undefined,
         temperature: o.model.temperature,
         maxTokens: o.model.maxOutputTokens,
+        ...(learned?.tokenCounts !== false && !state.withheld.has('tokenCounts') ? { tokenCounts: true } : {}),
+        ...(reasoning ? { reasoning } : {}),
+        sessionId: chatIdentifier(o.session),
       },
       droppedTurns: ctx.droppedTurns,
+      elidedResults: ctx.elidedResults,
+      rawTokens: ctx.rawTokens,
       estimatedTokens: ctx.estimatedTokens,
       breakdown: {
         system: Math.max(0, ctx.breakdown.system - promptedToolTokens),
@@ -692,7 +830,7 @@ export class AgentRunner {
       ...(o.policy?.() ?? o.settings.policy),
       excludedToolGroups: o.session.excludedToolGroups,
       workspaceTrusted: this.deps.workspace.isTrusted(),
-    });
+    }).filter((tool) => !tool.minContextWindow || (this.inputBudget(o).knownWindow ?? 0) >= tool.minContextWindow);
   }
 
   private tokensOf(tool: AnyTool): number {
@@ -707,7 +845,7 @@ export class AgentRunner {
     const { budgetTokens, knownWindow } = this.inputBudget(o);
     const cap = Math.floor(budgetTokens * resultBudgetShare(knownWindow) * this.charsPerToken);
     const maxToolResultChars = Math.min(o.settings.tools.maxToolResultChars, Math.max(MIN_RESULT_CHARS, cap));
-    return { ...o.settings.tools, maxToolResultChars };
+    return { ...o.settings.tools, maxToolResultChars, searchContextLines: defaultSearchContextLines(knownWindow) };
   }
 
   /**
@@ -805,26 +943,64 @@ export class AgentRunner {
    * Returns false when there is nothing to compact or summarization failed (the caller then falls back to dropping turns).
    */
   async compact(o: CompactOptions, keepTurns = 2): Promise<boolean> {
+    const plan = this.compactionPlan(o, keepTurns);
+    return !!plan && this.compactAt(o, plan);
+  }
+
+  /** Whether `compact` has something to summarize. */
+  canCompact(o: Pick<CompactOptions, 'session' | 'model' | 'settings'>, keepTurns = 2): boolean {
+    return !!this.compactionPlan(o, keepTurns);
+  }
+
+  /**
+   * What to summarize: everything before the last `keepTurns` user turns or, for a large window, without `keepTurns` or
+   * when there are not enough turns, everything but the newest quarter of the budget.
+   */
+  private compactionPlan(o: Pick<CompactOptions, 'session' | 'model' | 'settings'>, keepTurns?: number) {
     const visible = messagesForModel(o.session);
-    const plan = planCompaction(visible, keepTurns);
-    const firstKept = plan ? visible[plan.firstKeptIndex] : undefined;
-    if (!plan || !firstKept) return false;
+    const byTurns = keepTurns === undefined ? null : planCompaction(visible, keepTurns);
+    const { budgetTokens, knownWindow } = this.inputBudget(o);
+    if (byTurns || !summarizesEarly(knownWindow)) return byTurns;
+    return planRecentCompaction(visible, {
+      keepChars: budgetTokens * COMPACT_KEEP_SHARE * this.charsPerToken,
+      minChars: budgetTokens * COMPACT_MIN_SHARE * this.charsPerToken,
+      maxResultChars: this.toolSettings(o).maxToolResultChars,
+      withReasoning: o.model.reasoning?.preserve,
+    });
+  }
+
+  private async compactAt(o: CompactOptions, plan: { firstKeptIndex: number }): Promise<boolean> {
+    const visible = messagesForModel(o.session);
+    const firstKept = visible[plan.firstKeptIndex];
+    if (!firstKept) return false;
     o.emit({ type: 'compaction_started' });
     const limits = effectiveLimits(o.model, o.model.serverLimits, defaultsOf(o.settings));
     const summary = summaryLimits(knownContextWindow(limits));
     // The transcript leaves room for the summary and the prompt around it (1 500 tokens for the default summary).
-    const maxChars = Math.floor(Math.max(2048, limits.contextWindow - summary.maxTokens - 300) * 3.5 * 0.85);
+    const room = Math.max(2048, limits.contextWindow - summary.maxTokens - 300);
+    const maxChars = summary.strict
+      ? Math.min(COMPACT_TRANSCRIPT_CHARS, Math.floor(room * this.charsPerToken * 0.85))
+      : Math.floor(room * 3.5 * 0.85);
     const previous = o.session.compaction;
+    // The request that opens the visible messages may be there only for the ones after it (see messagesForModel), and
+    // then the previous summary has counted it.
+    const recounted = previous && visible[0]?.id !== previous.firstKeptId ? 1 : 0;
     try {
-      const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), previous?.summary, maxChars);
-      const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary);
+      const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), withoutTaskList(previous?.summary), maxChars, summary.strict);
+      // A large window's summary needs its tokens for the text: the model reasons as little as its control allows.
+      const reasoning = summary.strict && this.reasoningFor(capabilityKey(this.deps.provider.id, o.model.id), o.model);
+      const extra = {
+        sessionId: chatIdentifier(o.session),
+        ...(reasoning ? { reasoning: leastReasoning(reasoning.control) } : {}),
+      };
+      const text = await summarize(this.deps.provider, o.model, transcript, o.signal, summary, extra);
       const compaction = {
-        summary: redact(text, o.secrets ?? []),
+        summary: withTaskList(redact(text, o.secrets ?? []), o.session.tasks),
         firstKeptId: firstKept.id,
-        summarizedCount: (previous?.summarizedCount ?? 0) + plan.firstKeptIndex,
+        summarizedCount: (previous?.summarizedCount ?? 0) + plan.firstKeptIndex - recounted,
         createdAt: this.now(),
       };
-      o.session.compaction = compaction;
+      setCompaction(o.session, compaction);
       o.emit({ type: 'compacted', compaction: { ...compaction } });
       return true;
     } catch (e) {
@@ -834,7 +1010,7 @@ export class AgentRunner {
       o.emit({
         type: 'notice',
         level: 'warning',
-        message: `Could not summarize earlier messages (${message}). Older messages will be dropped instead.`,
+        message: `Could not summarize earlier messages (${message}). ${summary.strict ? 'The oldest tool output is left out instead when the window is full.' : 'Older messages will be dropped instead.'}`,
       });
       return false;
     }
@@ -852,7 +1028,7 @@ export class AgentRunner {
     let text = '';
     let reasoning = '';
     let finishReason: string | null = null;
-    let promptTokens: number | undefined;
+    let usage: Extract<ProviderEvent, { type: 'usage' }> | undefined;
 
     const onSegments = (segments: { kind: string; text: string }[]) => {
       for (const s of segments) {
@@ -895,8 +1071,8 @@ export class AgentRunner {
           break;
         }
         case 'usage':
-          if (ev.promptTokens) promptTokens = ev.promptTokens;
-          o.emit({ type: 'usage', promptTokens: ev.promptTokens, completionTokens: ev.completionTokens });
+          // Some servers report running totals with every chunk: the last report counts.
+          usage = { ...usage, ...ev };
           break;
         case 'finish':
           finishReason = ev.reason ?? finishReason;
@@ -906,6 +1082,8 @@ export class AgentRunner {
       }
     }
     onSegments(parser.flush());
+    if (usage) o.emit(usage);
+    const promptTokens = usage?.promptTokens;
     // A reply cut at the output limit looks complete, and a tool call cut there fails as invalid JSON: say why.
     if (finishReason === 'length') {
       o.emit({
@@ -947,7 +1125,7 @@ export class AgentRunner {
     const batch: ToolCall[] = [];
     for (const call of calls.slice(start)) {
       const tool = call.name === LOAD_TOOLS ? undefined : this.deps.registry.get(call.name);
-      if (!tool || tool.risk !== 'read' || tool.mcpPolicy || offered.get(call.name) !== tool) break;
+      if (!tool || tool.risk !== 'read' || tool.mcpPolicy || call.name === ASK_USER || offered.get(call.name) !== tool) break;
       batch.push(call);
     }
     return batch;
@@ -958,6 +1136,18 @@ export class AgentRunner {
    * approval (a protected path, a Web URL) does not ask from here: it runs afterwards, on its own and in order, as if
    * the calls ran one by one. Returns the results in the order of the calls.
    */
+  /** Files read or edited so far in one request. */
+  private readonly recentFiles = new WeakMap<RunOptions, Map<string, readonly string[]>>();
+
+  /** Questions asked so far in one request. */
+  private readonly questions = new WeakMap<RunOptions, number>();
+
+  private recentFilesOf(o: RunOptions): Map<string, readonly string[]> {
+    let files = this.recentFiles.get(o);
+    if (!files) this.recentFiles.set(o, (files = new Map()));
+    return files;
+  }
+
   private async executeReads(
     calls: readonly ToolCall[],
     o: RunOptions,
@@ -1091,8 +1281,34 @@ export class AgentRunner {
       signal: o.signal,
       settings: { ...this.toolSettings(o), protectedPaths: (o.policy?.() ?? o.settings.policy).protectedPaths },
       onOutput: (chunk) => o.emit({ type: 'tool_output', callId: call.id, chunk }),
+      recentFiles: this.recentFilesOf(o),
+      mayRead: (paths) =>
+        decide({
+          toolName: 'read_file',
+          risk: 'read',
+          mode: o.mode,
+          workspaceTrusted: this.deps.workspace.isTrusted(),
+          paths,
+          settings: o.policy?.() ?? o.settings.policy,
+          grants: o.grants,
+        }).action === 'allow',
       ...(this.deps.documents ? { documents: this.deps.documents } : {}),
       ...(this.deps.web ? { web: this.deps.web } : {}),
+      setTasks: (tasks) => {
+        o.session.tasks = tasks.map((t) => ({ ...t, text: redactKnown(t.text, o.secrets ?? []) }));
+        o.emit({ type: 'tasks' });
+      },
+      ask: async (question) => {
+        const asked = this.questions.get(o) ?? 0;
+        if (asked >= MAX_QUESTIONS) return 'limit';
+        this.questions.set(o, asked + 1);
+        o.emit({ type: 'tool_phase', callId: call.id, toolName: tool.name, label, phase: 'awaiting_approval' });
+        const response = await this.deps.approvals.request(
+          { id: this.newId(), callId: call.id, toolName: tool.name, title: question.question, detail: { kind: 'question', ...question } },
+          o.signal,
+        );
+        return response.approved && response.answer?.trim() ? response.answer.trim() : undefined;
+      },
     };
 
     let prepared;
@@ -1107,6 +1323,7 @@ export class AgentRunner {
     const preparedUnavailable = unavailable();
     if (preparedUnavailable) return refuse('denied', preparedUnavailable, { summary: label });
 
+    const checkedWith = ctx.settings.protectedPaths;
     const evaluate = (policy = o.policy?.() ?? o.settings.policy) => {
       const mcp = tool.mcpPolicy?.() ?? prepared.mcp;
       const commandRisks =
@@ -1123,6 +1340,8 @@ export class AgentRunner {
         workspaceTrusted: this.deps.workspace.isTrusted(),
         paths: prepared.paths,
         command: prepared.command,
+        // They were read with the protected paths of that moment.
+        commandParts: samePaths(policy.protectedPaths, checkedWith) ? prepared.commandParts : undefined,
         risks: [...(prepared.risks ?? []), ...commandRisks],
         mcp,
         network: prepared.network,
@@ -1142,7 +1361,7 @@ export class AgentRunner {
     if (decision.action === 'ask') {
       if (deferApproval) return undefined;
       o.emit({ type: 'tool_phase', callId: call.id, toolName: tool.name, label, phase: 'awaiting_approval' });
-      const detail = prepared.approval ?? {
+      const detail = (prepared.approval?.kind === 'command' ? withAskingPart(prepared.approval, prepared, o.policy?.() ?? o.settings.policy) : prepared.approval) ?? {
         kind: 'read' as const,
         path: prepared.paths[0] ?? label,
         reason: decision.reason,
@@ -1329,6 +1548,22 @@ export function canonicalArguments(raw: string): string {
           )
         : v;
   return JSON.stringify(sort(parsed.value));
+}
+
+const samePaths = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((p, i) => p === b[i]);
+
+/** Names the only part of a longer command that asks, so that the user can allow just that. */
+function withAskingPart(
+  detail: Extract<ApprovalDetail, { kind: 'command' }>,
+  prepared: PreparedAction,
+  policy: PolicySettings,
+): ApprovalDetail {
+  const parts = prepared.commandParts;
+  if (!policy.allowReadOnlyCommands || !parts || parts.length < 2 || prepared.risks?.length) return detail;
+  if (commandGuardrails(detail.command, policy.alwaysAskCommands).length) return detail;
+  const asking = askingParts(parts, policy.allowedCommands);
+  const texts = new Set(asking.map((p) => p.text));
+  return texts.size === 1 && asking.every((p) => p.allowable) ? { ...detail, asksFor: asking[0]!.text } : detail;
 }
 
 function describeToolFailure(e: unknown): string {

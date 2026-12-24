@@ -1,15 +1,17 @@
-import { ChatToolMenu } from './ToolSettings';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { EditorContextView, RunView } from '../../../src/shared/protocol';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import type { AppState, EditorContextView, RunView } from '../../../src/shared/protocol';
+import { taskProgress, type TaskItem } from '../../../src/shared/taskList';
 import { APPROVAL_OPTIONS, approvalOption, nextApprovalMode } from '../lib/approvals';
-import { documentInfo, elapsed, imageDescription, toolInfo } from '../lib/format';
+import { documentInfo, elapsed, fmtTokens, imageDescription, toolInfo } from '../lib/format';
 import { pastedImages, toBase64 } from '../lib/paste';
 import { IMAGE_LIMITS } from '../../../src/core/images/images';
 import { altLabel, shortcutList } from '../lib/keys';
 import { useStore } from '../state/store';
 import { getUiState, post, setUiState } from '../vscode';
 import { AttachMenu } from './AttachMenu';
-import { Icon, MenuButton } from './primitives';
+import { ContextPanel } from './ContextPanel';
+import { Icon, IconButton, MenuButton } from './primitives';
+import { ChatToolPanel, hasChatTools } from './ToolSettings';
 
 export function ModeToggle() {
   const { app } = useStore();
@@ -172,6 +174,12 @@ function EditorChip({ editor, included }: { editor: EditorContextView; included:
   );
 }
 
+/** Below this size a request is read at once, and saying so would only flicker. */
+const READING_TOKENS = 8_000;
+const SHOW_TIME_AFTER_MS = 3_000;
+const SLOW_READING_MS = 60_000;
+
+/** What Sovran is doing or waiting for, and for how long; then the step and the total time, where they fit. */
 export function RunStatus({ run }: { run: RunView }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -179,61 +187,131 @@ export function RunStatus({ run }: { run: RunView }) {
     return () => clearInterval(t);
   }, []);
   const a = run.activity;
-  const label =
-    a.phase === 'awaiting_approval'
+  const reading = a.phase === 'thinking' && (a.tokens ?? 0) >= READING_TOKENS;
+  const label = reading
+    ? `Reading ${fmtTokens(a.tokens!)} tokens`
+    : a.phase === 'awaiting_approval'
       ? 'Waiting for your approval'
       : a.phase === 'running' && a.toolName
         ? `${toolInfo(a.toolName).doing} ${a.label}`
         : a.label;
+  const waited = now - a.since;
+  const timed = a.phase !== 'streaming' && a.phase !== 'awaiting_approval' && waited >= SHOW_TIME_AFTER_MS;
   return (
-    <div className="sv-run" data-phase={a.phase} role="status">
+    <div className="sv-run" data-phase={a.phase}>
       <span className="sv-pulse" aria-hidden="true" />
-      <span className="sv-run__label">
-        <strong>{label}</strong>
-      </span>
-      <span className="sv-tabular" title="Model round-trips in this request">
-        step {Math.max(1, run.iteration)}/{run.maxIterations} · {elapsed(now - run.startedAt)}
-      </span>
+      <div className="sv-run__fit">
+        <span
+          className="sv-run__label"
+          title={
+            reading && waited >= SLOW_READING_MS
+              ? 'The server is reading the whole conversation. This is slower when it cannot reuse its cache.'
+              : undefined
+          }
+        >
+          <strong role="status">{label}</strong>
+          {timed ? <span className="sv-tabular"> · {elapsed(waited)}</span> : null}
+        </span>
+        <span className="sv-tabular" title="Model round-trips in this request">
+          step {Math.max(1, run.iteration)}/{run.maxIterations} · {elapsed(now - run.startedAt)}
+        </span>
+      </div>
+      <button type="button" className="sv-link-btn" title="Stop (Esc)" onClick={() => post({ type: 'cancel' })}>
+        Stop
+      </button>
     </div>
   );
 }
 
-const fmtTokens = (n: number) =>
-  n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+const TASK_ICONS = { done: 'pass', doing: 'circle-filled', todo: 'circle-outline' } as const;
 
-export function ContextMeter() {
+/** The step in progress and how many are done; a click opens the whole list. */
+export function TaskStrip({ tasks }: { tasks: TaskItem[] }) {
+  const [open, setOpen] = useState(false);
+  const now = tasks.find((t) => t.state === 'doing') ?? tasks.find((t) => t.state === 'todo');
+  return (
+    <div className="sv-tasks">
+      <button type="button" className="sv-tasks__head" aria-expanded={open} aria-label={`Task list, ${taskProgress(tasks)} done: ${now?.text ?? ''}`} onClick={() => setOpen(!open)}>
+        <Icon name="checklist" />
+        <span className="sv-tasks__now" title={now?.text}>
+          {now?.text}
+        </span>
+        <span className="sv-tabular">{taskProgress(tasks)}</span>
+        <Icon name={open ? 'chevron-down' : 'chevron-up'} />
+      </button>
+      {open ? (
+        <ol className="sv-tasks__list">
+          {tasks.map((t, i) => (
+            <li key={i} data-state={t.state}>
+              <Icon name={TASK_ICONS[t.state]} label={t.state === 'done' ? 'Done' : t.state === 'doing' ? 'In progress' : 'To do'} />
+              <span>{t.text}</span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </div>
+  );
+}
+
+/** What the user wrote while Sovran works, until the next step takes it. */
+export function WaitingMessage({ waiting }: { waiting: NonNullable<AppState['waiting']> }) {
+  const files = waiting.files ? ` (+${waiting.files} ${waiting.files === 1 ? 'file' : 'files'})` : '';
+  return (
+    <div className="sv-queued" role="status">
+      <span className="sv-queued__when">Next step</span>
+      <span className="sv-queued__text" title={waiting.text}>
+        {waiting.text}
+        {files}
+      </span>
+      <IconButton icon="edit" label="Edit the waiting message" onClick={() => post({ type: 'editWaiting' })} />
+      <IconButton icon="close" label="Remove the waiting message" onClick={() => post({ type: 'removeWaiting' })} />
+    </div>
+  );
+}
+
+/** The same level as the bar, where there is no room for the numbers. */
+function Ring({ percent }: { percent: number }) {
+  return (
+    <svg className="sv-meter__ring" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" />
+      <circle cx="8" cy="8" r="5.5" pathLength="100" strokeDasharray={`${Math.max(4, percent)} 100`} />
+    </svg>
+  );
+}
+
+export function ContextMeter({ buttonRef, open, onToggle }: { buttonRef: RefObject<HTMLButtonElement | null>; open: boolean; onToggle: () => void }) {
   const { app } = useStore();
   const usage = app.usage;
   if (!usage || usage.contextWindow <= 0) return null;
   const pct = Math.min(1, usage.tokens / usage.contextWindow);
   const level = pct >= 0.9 ? 'high' : pct >= 0.7 ? 'mid' : 'low';
   const percent = Math.round(pct * 100);
-  const split = usage.breakdown;
   const loaded = (app.toolGroups ?? []).filter((group) => group.loading === 'loaded').map((group) => group.label);
   const title = [
     `${usage.source === 'server' ? 'Reported by the server' : 'Estimated'}: ${usage.tokens.toLocaleString('en-US')} of ${usage.contextWindow.toLocaleString(
       'en-US',
     )} tokens (${percent}%) in the last request.`,
-    split
-      ? `About ${fmtTokens(split.system)} for instructions, ${fmtTokens(split.tools)} for tools, ${fmtTokens(split.messages)} for the conversation.`
-      : '',
     loaded.length ? `Tools loaded in this chat: ${loaded.join(', ')}.` : '',
-    'Click to summarize older messages and free context.',
+    'Click to see what fills it.',
   ]
     .filter(Boolean)
     .join('\n');
   return (
     <button
+      ref={buttonRef}
       type="button"
       className="sv-meter"
+      aria-haspopup="dialog"
+      aria-expanded={open}
       data-level={level}
       title={title}
-      aria-label={`Context ${percent}% used. Summarize older messages.`}
-      onClick={() => post({ type: 'compact' })}
+      aria-label={`Context ${percent}% used`}
+      onClick={onToggle}
     >
       <span className="sv-meter__bar" aria-hidden="true">
         <span style={{ width: `${Math.max(4, percent)}%` }} />
       </span>
+      <Ring percent={percent} />
       <span className="sv-tabular">
         {fmtTokens(usage.tokens)}/{fmtTokens(usage.contextWindow)}
       </span>
@@ -243,6 +321,8 @@ export function ContextMeter() {
 
 type Trigger =
   { kind: 'mention'; start: number; end: number; query: string } | { kind: 'command'; query: string } | null;
+
+const detectCommand = (text: string) => /^\/([\w-]+)/.exec(text.trim())?.[1];
 
 function detectTrigger(text: string, caret: number): Trigger {
   const before = text.slice(0, caret);
@@ -268,16 +348,22 @@ export function Composer() {
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
   const attachRef = useRef<HTMLButtonElement>(null);
+  /** The button that opened the tools of this chat, which gets the focus back. */
+  const [toolsFrom, setToolsFrom] = useState<'bar' | 'attach' | null>(null);
+  const toolsRef = useRef<HTMLButtonElement>(null);
+  const [contextOpen, setContextOpen] = useState(false);
+  const meterRef = useRef<HTMLButtonElement>(null);
   const requestSeq = useRef(0);
   const [requestId, setRequestId] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const running = !!app.run;
   // While a decision is pending, Enter and Escape in the empty input answer it (see ApprovalBar).
   const awaiting = app.approvals.length > 0;
+  const question = app.approvals[0]?.detail.kind === 'question' ? app.approvals[0] : undefined;
   const effective = app.mode === 'plan' && app.planModel ? app.planModel : app.selected;
   const provider = app.providers.find((p) => p.id === effective?.providerId);
   const model = provider?.models.find((m) => m.id === effective?.modelId);
-  const canSend = text.trim().length > 0 && !running && !!app.selected;
+  const canSend = text.trim().length > 0 && !!app.selected;
 
   // A host "focus composer" request may prefill text. Adjust state during render (React's
   // recommended pattern for reacting to a changed input) instead of setting state in an effect.
@@ -286,6 +372,18 @@ export function Composer() {
     setSeenFocus(state.focusToken);
     if (state.focusText) setText(state.focusText);
   }
+  // A message that was not sent comes back before what was written since.
+  const returned = state.returnedText;
+  const [seenReturned, setSeenReturned] = useState('');
+  if (returned !== seenReturned) {
+    setSeenReturned(returned);
+    if (returned) setText(text.trim() ? `${returned}\n\n${text}` : returned);
+  }
+  useEffect(() => {
+    if (!returned) return;
+    dispatch({ type: 'returnTaken' });
+    ref.current?.focus();
+  }, [returned, dispatch]);
   useEffect(() => setUiState({ draft: text }), [text]);
   useEffect(() => {
     if (state.focusToken) ref.current?.focus();
@@ -357,7 +455,10 @@ export function Composer() {
 
   const submit = () => {
     if (!canSend) return;
-    post({ type: 'send', text: text.trim() });
+    // A question waits: the text is its answer, unless it is a command.
+    const command = detectCommand(text) && app.commands.some((c) => c.name === detectCommand(text));
+    if (question && !command) post({ type: 'approval', id: question.id, approved: true, answer: text.trim() });
+    else post({ type: 'send', text: text.trim() });
     setText('');
     setCaret(0);
   };
@@ -380,7 +481,7 @@ export function Composer() {
       setDismissed(triggerKey);
       return;
     }
-    if (awaiting && !text.trim() && (e.key === 'Enter' || e.key === 'Escape')) {
+    if (awaiting && !text.trim() && (e.key === 'Enter' || e.key === 'Escape' || (question && /^(?:[1-5]|Arrow(?:Up|Down))$/.test(e.key)))) {
       // Left to the approval bar: Enter approves, Escape rejects. Stopping the whole run stays on the Stop button.
       return;
     }
@@ -409,9 +510,26 @@ export function Composer() {
     if (refocus) attachRef.current?.focus();
   }, []);
 
+  const closeTools = useCallback(
+    (refocus: boolean) => {
+      setToolsFrom(null);
+      if (refocus) (toolsFrom === 'attach' ? attachRef : toolsRef).current?.focus();
+    },
+    [toolsFrom],
+  );
+  const closeContext = useCallback((refocus: boolean) => {
+    setContextOpen(false);
+    if (refocus) meterRef.current?.focus();
+  }, []);
+  const chatTools = hasChatTools(app);
+
   const editor = app.context.editor;
   const placeholder = !app.selected
     ? 'Add a model provider to start'
+    : question
+      ? 'Type another answer'
+    : running
+      ? 'Add something for the next step'
     : app.mode === 'plan'
       ? 'Ask, explore or plan (read-only)'
       : app.approvalMode === 'auto'
@@ -422,13 +540,20 @@ export function Composer() {
   const suggesting = open && (items.length > 0 || trigger?.kind === 'mention');
   // One line, always there (no jump on focus), and it says what the keys do right now.
   const hints: Array<[string, string]> =
-    awaiting && !text.trim()
+    question
+      ? text.trim()
+        ? [['↵', 'answer']]
+        : [
+            [`1-${question.detail.kind === 'question' ? question.detail.options.length : 5}`, 'choose'],
+            ['Esc', 'skip'],
+          ]
+      : awaiting && !text.trim()
       ? [
           ['↵', 'approve'],
           ['Esc', 'reject'],
         ]
       : running
-        ? [['Esc', 'stop']]
+        ? [...(text.trim() ? [['↵', 'send at the next step'] as [string, string]] : []), ['Esc', 'stop']]
         : suggesting
           ? [
               ['↑↓', 'choose'],
@@ -448,7 +573,22 @@ export function Composer() {
 
   return (
     <div className="sv-composer">
-      {attachOpen ? <AttachMenu trigger={attachRef} onClose={closeAttach} /> : null}
+      {attachOpen ? (
+        <AttachMenu
+          trigger={attachRef}
+          onClose={closeAttach}
+          onTools={
+            chatTools
+              ? () => {
+                  setAttachOpen(false);
+                  setToolsFrom('attach');
+                }
+              : undefined
+          }
+        />
+      ) : null}
+      {toolsFrom && chatTools ? <ChatToolPanel bar={toolsRef} attach={attachRef} onClose={closeTools} /> : null}
+      {contextOpen ? <ContextPanel meter={meterRef} onClose={closeContext} /> : null}
       {suggesting ? (
         <ul
           className="sv-suggest"
@@ -557,7 +697,11 @@ export function Composer() {
             aria-label="Attach files"
             aria-haspopup="dialog"
             aria-expanded={attachOpen}
-            onClick={() => (attachOpen ? closeAttach(false) : setAttachOpen(true))}
+            onClick={() => {
+              setToolsFrom(null);
+              if (attachOpen) closeAttach(false);
+              else setAttachOpen(true);
+            }}
           >
             <Icon name="attach" />
           </button>
@@ -571,14 +715,30 @@ export function Composer() {
             }
             onClick={() => post({ type: 'pickModel' })}
           >
-            <Icon name="server-process" />
             <span>{model?.name ?? effective?.modelId ?? 'Select model'}</span>
             <Icon name="chevron-down" />
           </button>
-          <ChatToolMenu />
+          {chatTools ? (
+            <button
+              ref={toolsRef}
+              type="button"
+              className="sv-icon-btn sv-tools-btn"
+              title="Choose tools for this chat"
+              aria-label="Tools for this chat"
+              aria-haspopup="dialog"
+              aria-expanded={toolsFrom !== null}
+              onClick={() => (toolsFrom ? closeTools(false) : setToolsFrom('bar'))}
+            >
+              <Icon name="tools" />
+            </button>
+          ) : null}
           <span className="sv-composer__spacer" />
-          <ContextMeter />
-          {running ? (
+          <ContextMeter
+            buttonRef={meterRef}
+            open={contextOpen}
+            onToggle={() => (contextOpen ? closeContext(false) : setContextOpen(true))}
+          />
+          {running && !text.trim() ? (
             <button
               type="button"
               className="sv-send sv-send--stop"
@@ -592,7 +752,7 @@ export function Composer() {
             <button
               type="button"
               className="sv-send"
-              title="Send (Enter)"
+              title={running ? 'Send at the next step (Enter)' : 'Send (Enter)'}
               aria-label="Send message"
               disabled={!canSend}
               onClick={submit}

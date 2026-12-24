@@ -74,11 +74,15 @@ export interface TextSearchOptions {
   /** Globs never to search (protected paths). */
   excludes: readonly string[];
   maxResults: number;
+  /** Lines to return before and after each match, in `context`. */
+  contextLines?: number;
   signal?: AbortSignal;
 }
 
 export interface TextSearchResult {
   matches: Array<{ path: string; line: number; text: string }>;
+  /** The lines around the matches, when `contextLines` asks for them. */
+  context?: Array<{ path: string; line: number; text: string }>;
   limitHit: boolean;
 }
 
@@ -109,6 +113,14 @@ export interface WorkspacePort {
    * When supplied, absPath selects one exact file. Callers enforce workspace/protected-path boundaries.
    */
   diagnostics?(absPath?: string): readonly FileDiagnostics[];
+  /**
+   * The errors a language service finds in these files (absolute paths), also when no tab shows them. Files it knows
+   * nothing about are left out. Asked before an edit and, with `changed`, right after the first file was written.
+   */
+  fileErrors?(
+    absPaths: readonly string[],
+    options: { changed: boolean; signal: AbortSignal; timeoutMs: number },
+  ): Promise<readonly FileDiagnostics[]>;
   /** Queries an existing editor language provider. The query path is absolute. */
   querySemantic?(query: SemanticQuery, signal: AbortSignal): Promise<Iterable<SemanticLocation>>;
   openEditors(): string[];
@@ -132,6 +144,8 @@ export interface ProcessOptions {
   signal: AbortSignal;
   maxOutputChars: number;
   onOutput?: (chunk: string) => void;
+  /** The command only reads: Git must not refresh its index either. */
+  readOnly?: boolean;
 }
 
 export interface FileProcessOptions extends ProcessOptions {
@@ -152,6 +166,11 @@ export interface FileProcessResult extends ProcessResult {
 }
 
 export interface ProcessPort {
+  /**
+   * Whether `run` uses a shell whose commands Sovran can read, and finds each of these programs outside the given
+   * folders, so that a file of the workspace cannot take the place of `cat`. Absent means no.
+   */
+  findsPrograms?(names: readonly string[], options: { cwd: string; outside: readonly string[] }): Promise<boolean>;
   run(command: string, options: ProcessOptions): Promise<ProcessResult>;
   /** Execute an executable and literal argv without a shell, using the host PATH outside workspace roots. */
   runFile(executable: string, argv: readonly string[], options: FileProcessOptions): Promise<FileProcessResult>;
@@ -183,8 +202,17 @@ export type ApprovalDetail =
       originalContent: string;
       proposedContent: string;
     }
-  | { kind: 'command'; command: string; cwd: string; warnings: string[] }
+  | {
+      kind: 'command';
+      command: string;
+      cwd: string;
+      warnings: string[];
+      /** The only part of a longer command that needs approval, when the user may allow it for good. */
+      asksFor?: string;
+    }
   | { kind: 'read'; path: string; reason: string }
+  /** Not an approval: the model asks, and the answer is text. It waits in the same queue. */
+  | ({ kind: 'question' } & Question)
   | {
       kind: 'mcp';
       serverId: string;
@@ -202,6 +230,11 @@ export type ApprovalDetail =
 /** Server hints are claims, not guarantees. managed-write is Sovran's reviewed classification. */
 export type McpToolHint = 'read-only' | 'destructive' | 'open-world' | 'managed-write';
 
+export interface Question {
+  question: string;
+  options: { label: string; detail?: string }[];
+}
+
 export interface ApprovalRequest {
   id: string;
   callId: string;
@@ -217,6 +250,8 @@ export interface ApprovalResponse {
   /** Grant that applies to the rest of the session. */
   grant?: 'session-edits';
   feedback?: string;
+  /** The answer to a question. */
+  answer?: string;
 }
 
 export interface ApprovalPort {

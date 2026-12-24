@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { ApprovalView, McpToolHint } from '../../../src/shared/protocol';
 import { hasShellMetacharacters } from '../../../src/core/permissions/shell';
 import { approvalOption } from '../lib/approvals';
@@ -80,6 +80,7 @@ export function approvalCopy(approval: ApprovalView) {
     };
   }
   if (d.kind === 'mcp') return { title: 'Run this MCP tool?', verb: 'Run', icon: 'mcp' };
+  if (d.kind === 'question') return { title: d.question, verb: 'Answer', icon: 'question' };
   return { title: 'Allow reading a protected file?', verb: 'Allow', icon: 'shield' };
 }
 
@@ -96,18 +97,103 @@ const ENTER_CONTROL =
  * message the user can answer without reaching for the mouse. Modified keys and auto-repeat never count.
  */
 export function approvalKey(e: KeyboardEvent): 'approve' | 'reject' | null {
-  if (e.key !== 'Enter' && e.key !== 'Escape') return null;
+  if ((e.key !== 'Enter' && e.key !== 'Escape') || !keyIsFree(e)) return null;
+  return e.key === 'Enter' ? 'approve' : 'reject';
+}
+
+/** Whether nothing else has this key press: see `approvalKey`. */
+function keyIsFree(e: KeyboardEvent): boolean {
   if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
-    return null;
+    return false;
   const t = e.target instanceof Element ? e.target : null;
-  if (t?.closest('[role="menu"], [role="dialog"], [role="listbox"]')) return null;
+  if (t?.closest('[role="menu"], [role="dialog"], [role="listbox"]')) return false;
   if (t?.matches(TEXT_FIELD)) {
     const value = (t as HTMLInputElement).value ?? '';
-    if (!t.hasAttribute('data-approval-keys') || value.trim()) return null;
+    if (!t.hasAttribute('data-approval-keys') || value.trim()) return false;
   } else if (e.key === 'Enter' && t?.closest(ENTER_CONTROL)) {
-    return null;
+    return false;
   }
-  return e.key === 'Enter' ? 'approve' : 'reject';
+  return true;
+}
+
+/** Ignores Enter for a moment after the bar appears, and after an Enter that sent a message (see ARM_MS). */
+function useArming() {
+  const armed = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const arm = useCallback(() => {
+    armed.current = false;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => (armed.current = true), ARM_MS);
+  }, []);
+  useEffect(() => {
+    arm();
+    return () => clearTimeout(timer.current);
+  }, [arm]);
+  return { armed, arm };
+}
+
+type QuestionView = Extract<ApprovalView['detail'], { kind: 'question' }>;
+
+/** A question from the model, in the place of an approval. Text typed in the chat input answers it too. */
+export function QuestionBar({ id, detail }: { id: string; detail: QuestionView }) {
+  const [active, setActive] = useState(0);
+  const { armed, arm } = useArming();
+  const answer = (text: string) => post({ type: 'approval', id, approved: true, answer: text });
+  const skip = () => post({ type: 'approval', id, approved: false });
+  const onKey = useEffectEvent((e: KeyboardEvent) => {
+    if (e.key === 'Enter' && e.defaultPrevented) arm();
+    if (!keyIsFree(e)) return;
+    const count = detail.options.length;
+    const chosen = /^[1-5]$/.test(e.key) ? detail.options[Number(e.key) - 1] : e.key === 'Enter' ? detail.options[active] : undefined;
+    if (chosen) {
+      e.preventDefault();
+      if (armed.current) answer(chosen.label);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((active + (e.key === 'ArrowDown' ? 1 : count - 1)) % count);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      skip();
+    }
+  });
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => onKey(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, []);
+  return (
+    <section className="sv-approval-bar" aria-label="Question from Sovran" data-kind="question">
+      <div className="sv-question__head">
+        <Icon name="question" className="sv-approval-bar__icon" />
+        <span className="sv-approval-bar__title">{revealHidden(detail.question)}</span>
+      </div>
+      <div className="sv-answers">
+        {detail.options.map((o, i) => (
+          <button
+            key={i}
+            type="button"
+            className="sv-answer"
+            data-active={i === active || undefined}
+            aria-keyshortcuts={String(i + 1)}
+            onMouseEnter={() => setActive(i)}
+            onClick={() => answer(o.label)}
+          >
+            <kbd aria-hidden="true">{i + 1}</kbd>
+            <span>
+              <strong>{revealHidden(o.label)}</strong>
+              {o.detail ? <small>{revealHidden(o.detail)}</small> : null}
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="sv-question__foot">
+        <span>Or type another answer below.</span>
+        <button type="button" className="sv-link-btn" title="Sovran decides and says what it assumed (Esc)" onClick={skip}>
+          Skip
+        </button>
+      </div>
+    </section>
+  );
 }
 
 type Step = 'decide' | 'feedback' | 'allow';
@@ -121,13 +207,7 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
   const [feedback, setFeedback] = useState('');
   const [grant, setGrant] = useState(false);
   const [allowEntry, setAllowEntry] = useState('');
-  const armed = useRef(false);
-
-  useEffect(() => {
-    const t = setTimeout(() => (armed.current = true), ARM_MS);
-    return () => clearTimeout(t);
-  }, []);
-
+  const { armed, arm } = useArming();
   const allowError =
     step !== 'allow' || d.kind !== 'command'
       ? ''
@@ -135,7 +215,7 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
         ? 'Enter the start of the command to allow.'
         : hasShellMetacharacters(allowEntry)
           ? 'Shell operators cannot be allowed.'
-          : !coversCommand(allowEntry, d.command)
+          : !coversCommand(allowEntry, d.asksFor ?? d.command)
             ? 'The entry must be the start of this command.'
             : '';
 
@@ -151,6 +231,8 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
 
   // Enter and Escape decide while no form is open. An Effect Event reads the checkbox as it is at the key press.
   const onKey = useEffectEvent((e: KeyboardEvent) => {
+    // This Enter sent a message: the second one of a double press must not approve.
+    if (e.key === 'Enter' && e.defaultPrevented) arm();
     const decision = approvalKey(e);
     if (!decision) return;
     e.preventDefault();
@@ -185,7 +267,7 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
     />
   );
   const target =
-    d.kind === 'web' ? d.url : d.kind === 'command' || d.kind === 'mcp' || d.kind === 'git' ? null : d.path;
+    d.kind === 'web' ? d.url : 'path' in d ? d.path : null;
 
   return (
     <section className="sv-approval-bar" aria-label={copy.title} data-kind={d.kind}>
@@ -402,7 +484,7 @@ export function ApprovalBar({ approval }: { approval: ApprovalView }) {
             }}
           />
           <span className={allowError ? 'sv-field__error' : 'sv-field__help'}>
-            {allowError || 'Saved to your allowed commands. Risky commands and shell operators still ask.'}
+            {allowError || 'Saved to your allowed commands. It also applies inside longer commands whose other parts only read. Risky commands still ask.'}
           </span>
           <div className="sv-approval-bar__form-actions">
             <Button variant="ghost" onClick={() => setStep('decide')}>

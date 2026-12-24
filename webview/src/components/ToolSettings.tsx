@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef } from 'react';
-import { TOOL_GROUP_LABELS } from '../../../src/core/tools/groups';
+import { useEffect, useId, useRef, type RefObject } from 'react';
+import { CHAT_TOOLS, TOOL_GROUP_LABELS } from '../../../src/core/tools/groups';
 import type { AppState, NativeToolSetting, NativeToolView } from '../../../src/shared/protocol';
 import { useStore } from '../state/store';
 import { post } from '../vscode';
@@ -36,37 +36,46 @@ function chatToolSummary(app: AppState) {
   return { status, excluded, tokens, deferred };
 }
 
-export function ChatToolMenu() {
-  const ref = useRef<HTMLDetailsElement>(null);
-  const {
-    state: { app },
-  } = useStore();
+/** Whether this chat has tool groups to choose from. */
+export const hasChatTools = (app: AppState) => !!app.session && !!app.toolGroups;
+
+/** The tool groups of this chat, above the composer. Opened from its bar, or from the attach menu when that is narrow. */
+export function ChatToolPanel({
+  bar,
+  attach,
+  onClose,
+}: {
+  /** The buttons that open it: a click on one is theirs to handle. */
+  bar: RefObject<HTMLButtonElement | null>;
+  attach: RefObject<HTMLButtonElement | null>;
+  onClose: (refocus: boolean) => void;
+}) {
+  const { app } = useStore();
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.focus(), []);
   useEffect(() => {
-    const close = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) ref.current.open = false;
+    const onPointer = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!ref.current?.contains(target) && !bar.current?.contains(target) && !attach.current?.contains(target)) onClose(false);
     };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, []);
-  if (!app?.session || !app.toolGroups) return null;
+    document.addEventListener('mousedown', onPointer);
+    return () => document.removeEventListener('mousedown', onPointer);
+  }, [onClose, bar, attach]);
   return (
-    <details
+    <div
       ref={ref}
-      className="sv-chat-tools"
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && ref.current?.open) {
-          event.preventDefault();
-          event.stopPropagation();
-          ref.current.open = false;
-          ref.current.querySelector('summary')?.focus();
-        }
+      className="sv-attach sv-chat-tools"
+      role="dialog"
+      aria-label="Tools for this chat"
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        onClose(true);
       }}
     >
-      <summary title="Choose tools for this chat">Tools</summary>
-      <div className="sv-chat-tools__menu">
-        <ChatToolGroups app={app} />
-      </div>
-    </details>
+      <ChatToolGroups app={app} />
+    </div>
   );
 }
 
@@ -196,11 +205,13 @@ function NativeTool({ tool, disabled, ask }: { tool: NativeToolView; disabled: b
           checked={!disabled}
           onChange={(enabled) => setNativeToolOverride('tools.disabled', tool.name, !enabled)}
         />
-        <CheckRow
-          label="Always ask"
-          checked={ask}
-          onChange={(checked) => setNativeToolOverride('tools.forceAsk', tool.name, checked)}
-        />
+        {CHAT_TOOLS.includes(tool.name) ? null : (
+          <CheckRow
+            label="Always ask"
+            checked={ask}
+            onChange={(checked) => setNativeToolOverride('tools.forceAsk', tool.name, checked)}
+          />
+        )}
       </div>
       {tool.unavailable && !disabled ? <p className="sv-field__note">{tool.unavailable}</p> : null}
     </div>

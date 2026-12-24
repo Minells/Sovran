@@ -103,6 +103,25 @@ describe('search and listing tools', () => {
     expect(r.content).toContain('1 protected file(s) were not searched');
   });
 
+  it('search_files shows the lines around each match, by file, when asked or for a large window', async () => {
+    const ws = new MemoryWorkspace({
+      'a.ts': 'one\n  hit();\n    two\nthree\nfour\nfive\nhit();\nhit();\n',
+      '.env': 'before\nhit();\nSECRET=1\n',
+    });
+    const search = (args: object, settings = {}) => {
+      const c = ctx(ws);
+      return searchFilesTool.execute(searchFilesTool.schema.parse({ query: 'hit', ...args }), { ...c, settings: { ...c.settings, ...settings } }, { paths: [] });
+    };
+    const shown = 'a.ts\n1- one\n2:   hit();\n3-     two\n…\n6- five\n7: hit();\n8: hit();\n9- \n[1 protected';
+    expect((await search({ context_lines: 1 })).content).toContain(shown);
+    expect((await search({}, { searchContextLines: 1 })).content).toContain(shown);
+    expect((await search({ context_lines: 0 }, { searchContextLines: 2 })).content).toMatch(/^a\.ts:2: hit\(\);\na\.ts:7: hit/);
+    expect((await search({ context_lines: 1 })).display).toMatchObject({ kind: 'list', total: 3, items: ['a.ts:2: hit();', 'a.ts:7: hit();', 'a.ts:8: hit();'] });
+    // The matches matter more than what is around them.
+    const tight = await search({ context_lines: 5 }, { maxToolResultChars: 320 });
+    expect(tight.content).toContain('a.ts:8: hit();\n[Too many matches');
+  });
+
   it('search_files reports invalid regex as a tool error', async () => {
     await expect(searchFilesTool.execute({ query: '(', is_regex: true, case_sensitive: false, glob: '**/*', max_results: 10 }, ctx(ws), { paths: [] })).rejects.toThrow(
       /Invalid regular expression/,

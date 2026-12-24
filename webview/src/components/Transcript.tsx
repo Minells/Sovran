@@ -1,13 +1,13 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { ApprovalView, AssistantMessageView, RunViewT, ToolCallView, ToolMessageView } from './types';
-import type { McpServerView, SessionMessage } from '../../../src/shared/protocol';
+import type { CompactionView, McpServerView, SessionMessage } from '../../../src/shared/protocol';
 import { renderMarkdown } from '../lib/markdown';
-import { documentInfo, imageDescription, isMcpTool, mcpToolLabel, toolInfo, toolTarget, unitsLabel } from '../lib/format';
+import { documentInfo, elapsed, fmtTokens, imageDescription, isMcpTool, mcpToolLabel, toolInfo, toolTarget, unitsLabel } from '../lib/format';
 import { post } from '../vscode';
 import { useStore } from '../state/store';
 import { ApprovalDetail, approvalAnchor } from './Approval';
 import { DiffView } from './Diff';
-import { canResume, testOutcome, type TaskAction, type TaskState } from '../../../src/core/sessions/task';
+import { canResume, testOutcome, type TaskAction, type TaskState, type TaskStats } from '../../../src/core/sessions/task';
 import type { ContextOrigin, ContextSource, ToolDisplay } from '../../../src/core/sessions/model';
 import { canTypeInTerminal } from '../../../src/core/permissions/shell';
 import { StickyPrompt } from './StickyPrompt';
@@ -61,7 +61,7 @@ type RowStatus = 'queued' | 'awaiting' | 'running' | 'success' | 'error' | 'deni
 
 const STATUS_ICON: Record<RowStatus, { name: string; spin?: boolean; label: string }> = {
   queued: { name: 'circle-outline', label: 'Queued' },
-  awaiting: { name: 'circle-filled', label: 'Waiting for approval' },
+  awaiting: { name: 'circle-filled', label: 'Waiting for you' },
   running: { name: 'loading', spin: true, label: 'Running' },
   success: { name: 'check', label: 'Done' },
   error: { name: 'error', label: 'Failed' },
@@ -103,7 +103,8 @@ export const ToolRow = memo(function ToolRow({
           : 'cancelled';
   const [open, setOpen] = useState<boolean | null>(null);
   // A pending approval always shows its detail: the bar above links to it, so it must not be folded away.
-  const expanded = status === 'awaiting' || (open ?? (status === 'running' && call.name === 'execute_terminal'));
+  const question = approval?.detail.kind === 'question';
+  const expanded = !question && status === 'awaiting' || (open ?? (status === 'running' && call.name === 'execute_terminal'));
   const target =
     toolTarget(call.name, call.arguments) || result?.summary || (isMcpTool(call.name) ? (approval?.title ?? mcpToolLabel(call.name, servers)) : '');
   const display = result?.display;
@@ -153,6 +154,11 @@ export const ToolRow = memo(function ToolRow({
         </span>
         <Icon name="chevron-down" className="sv-tool__chevron" />
       </button>
+      {display?.kind === 'diff' && display.newProblems ? (
+        <div className="sv-new-problems" title="Errors that appeared with this edit. The model has seen them.">
+          <Icon name="warning" /> {display.newProblems} new problem{display.newProblems === 1 ? '' : 's'}
+        </div>
+      ) : null}
       {expanded ? (
         <div className="sv-tool__detail">
           {approval ? <ApprovalDetail approval={approval} /> : null}
@@ -220,6 +226,7 @@ const READ_TOOLS = new Set([
   'search_files',
   'get_workspace_info',
   'get_active_editor_context',
+  'update_tasks',
 ]);
 
 /** `loaded`: the call loaded these tool units instead of doing work (see LoadRow). */
@@ -230,16 +237,22 @@ type Part =
   | ToolPart
   | { kind: 'text'; key: string; message: AssistantMessageView }
   | { kind: 'error'; key: string; message: AssistantMessageView }
-  | { kind: 'explore'; key: string; items: Array<ToolPart | ReasoningPart> };
+  | { kind: 'explore'; key: string; items: Array<ToolPart | ReasoningPart> }
+  | { kind: 'compaction'; key: string };
 
 /**
  * Flattens a turn into display parts and folds runs of finished, successful read-only tool calls
  * ("exploration") into one collapsible row, so the transcript shows decisions rather than noise. Calls that only
- * loaded tools fold in with them.
+ * loaded tools fold in with them. `keptFrom`: the first message the model still receives, marked with a divider.
  */
-function buildParts(messages: AssistantMessageView[], results: ReadonlyMap<string, ToolMessageView>): Part[] {
+function buildParts(
+  messages: AssistantMessageView[],
+  results: ReadonlyMap<string, ToolMessageView>,
+  keptFrom: string | undefined,
+): Part[] {
   const raw: Part[] = [];
   for (const m of messages) {
+    if (m.id === keptFrom) raw.push({ kind: 'compaction', key: `${m.id}:c` });
     if (m.reasoning) raw.push({ kind: 'reasoning', key: `${m.id}:r`, message: m });
     if (m.content) raw.push({ kind: 'text', key: `${m.id}:t`, message: m });
     if (m.error) raw.push({ kind: 'error', key: `${m.id}:e`, message: m });
@@ -278,7 +291,8 @@ export function exploreSummary(calls: ToolCallView[], loaded = ''): string {
   const reads = count(['read_file']);
   const searches = count(['search_files', 'find_files']);
   const listings = count(['list_directory']);
-  const other = calls.length - reads - searches - listings;
+  const lists = count(['update_tasks']);
+  const other = calls.length - reads - searches - listings - lists;
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   return [
     reads && plural(reads, 'file read', 'files read'),
@@ -382,8 +396,9 @@ function TurnBody({
   outputs,
   servers,
   run,
-}: Pick<TurnProps, 'messages' | 'results' | 'approvals' | 'outputs' | 'servers' | 'run'>) {
-  const parts = buildParts(messages, results);
+  compaction,
+}: Pick<TurnProps, 'messages' | 'results' | 'approvals' | 'outputs' | 'servers' | 'run' | 'compaction'>) {
+  const parts = buildParts(messages, results, compaction?.firstKeptId);
   const renderTool = (p: ToolPart | ReasoningPart) =>
     p.kind === 'reasoning' ? (
       <Reasoning key={p.key} message={p.message} />
@@ -425,6 +440,9 @@ function TurnBody({
               )}
             </div>
           );
+        }
+        if (s.kind === 'compaction' && compaction) {
+          return <CompactionDivider key={s.key} summary={compaction.summary} count={compaction.summarizedCount} />;
         }
         if (s.kind === 'reasoning') return <Reasoning key={s.key} message={s.message} />;
         if (s.kind === 'error') return <ErrorBlock key={s.key} message={s.message} running={!!run} />;
@@ -589,7 +607,7 @@ function CommandResult({ callId, display }: { callId: string; display: Extract<T
  * keyboard focus. Retry lives there, as an icon, because regenerating a response is a rare move.
  */
 const TASK_STATUS: Record<TaskState['status'], string> = {
-  running: 'In progress', completed: 'Completed', cancelled: 'Stopped',
+  running: 'In progress', completed: 'Completed', continued: 'Continued in your next message', cancelled: 'Stopped',
   max_iterations: 'Step limit reached', error: 'Stopped with an error', interrupted: 'Interrupted',
 };
 
@@ -678,6 +696,23 @@ function TaskSummary({ user, isLast, running }: { user: UserMessageView; isLast:
   );
 }
 
+/** What the answer cost: time and steps, with the tokens in the tooltip when the server counted them. */
+function TurnStats({ stats }: { stats: TaskStats }) {
+  const { promptTokens, cachedTokens, completionTokens } = stats;
+  const tokens = [
+    promptTokens ? `${fmtTokens(promptTokens)} tokens read` : '',
+    promptTokens && cachedTokens
+      ? `${fmtTokens(cachedTokens)} of them (${Math.round((cachedTokens / promptTokens) * 100)}%) reused from the server's cache`
+      : '',
+    completionTokens ? `${fmtTokens(completionTokens)} tokens written` : '',
+  ].filter(Boolean);
+  return (
+    <span className="sv-turn__stats sv-tabular" title={tokens.length ? tokens.join('\n') : undefined}>
+      {elapsed(stats.durationMs)} · {stats.steps} step{stats.steps === 1 ? '' : 's'}
+    </span>
+  );
+}
+
 function TurnFooter({
   user,
   messages,
@@ -726,6 +761,7 @@ function TurnFooter({
         )
       ) : null}
       <span className="sv-composer__spacer" />
+      {user?.task?.stats && !streaming ? <TurnStats stats={user.task.stats} /> : null}
       {actions ? (
         <div className="sv-turn__actions" role="toolbar" aria-label="Response actions">
           {text ? <CopyButton text={text} /> : null}
@@ -750,6 +786,8 @@ interface TurnProps {
   servers: Servers;
   run: RunViewT | null;
   isLast: boolean;
+  /** The summary whose boundary falls inside this turn. */
+  compaction: CompactionView | undefined;
 }
 
 /**
@@ -779,6 +817,7 @@ const Turn = memo(function Turn({ user, isLast, ...props }: TurnProps) {
  * a call still without a result (queued or running); elsewhere only whether a run is going does.
  */
 function sameTurn(a: TurnProps, b: TurnProps): boolean {
+  if (a.compaction !== b.compaction) return false;
   if (a.isLast !== b.isLast || a.user !== b.user || a.servers !== b.servers || !!a.run !== !!b.run) return false;
   if (a.messages.length !== b.messages.length || a.messages.some((m, i) => m !== b.messages[i])) return false;
   let pending = false;
@@ -796,7 +835,7 @@ function sameTurn(a: TurnProps, b: TurnProps): boolean {
 
 function CompactionDivider({ summary, count }: { summary: string; count: number }) {
   return (
-    <details className="sv-compaction">
+    <details className="sv-compaction" data-summary>
       <summary>
         <Icon name="fold" /> {count} earlier message{count === 1 ? '' : 's'} summarized for the model · show
         summary
@@ -903,6 +942,7 @@ export function Transcript({ messages, run }: { messages: SessionMessage[]; run:
               servers={app.mcp.servers}
               run={run}
               isLast={i === blocks.length - 1}
+              compaction={b.messages.some((m) => m.id === app.compaction?.firstKeptId) ? app.compaction! : undefined}
             />
           );
         })}

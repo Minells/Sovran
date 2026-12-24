@@ -17,7 +17,7 @@ export const APPROVAL_OPTIONS: readonly ApprovalOption[] = [
     icon: 'shield',
     description: 'Approve every file change and command',
     summary: 'you approve every change',
-    detail: 'Every file change opens a diff for review and every command waits for you. Commands in your allowed list run directly.',
+    detail: 'Every file change opens a diff for review and commands wait for you, unless they only read or are in your allowed list.',
   },
   {
     value: 'edits',
@@ -25,7 +25,7 @@ export const APPROVAL_OPTIONS: readonly ApprovalOption[] = [
     icon: 'edit',
     description: 'Apply file changes without asking; commands still ask',
     summary: 'file changes are applied without asking',
-    detail: 'File changes are applied right away and can be undone per response. Commands still wait for you unless they are in your allowed list.',
+    detail: 'File changes are applied right away and can be undone per response. Commands still wait for you, unless they only read or are in your allowed list.',
   },
   {
     value: 'auto',

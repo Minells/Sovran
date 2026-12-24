@@ -12,7 +12,7 @@ import type {
 import { truncateMiddle } from '../tools/edits';
 import { FORMAT_LABELS } from '../documents/types';
 import { redactKnown } from '../security/redact';
-import { attachmentBudgetShare } from './scaling';
+import { attachmentBudgetShare, COMPACT_KEEP_SHARE, summarizesEarly } from './scaling';
 
 /** Tells the model what a converted document's Markdown is (the value of the `note` attribute). */
 export const DOCUMENT_NOTE = 'Text extracted from the file by Sovran. Images, charts and page layout are not included.';
@@ -70,6 +70,8 @@ export function wireTokens(m: WireMessage, charsPerToken = CHARS_PER_TOKEN): num
   if (m.role === 'assistant' && m.tool_calls) {
     for (const c of m.tool_calls) n += 8 + estimateTokens(c.function.name + c.function.arguments, charsPerToken);
   }
+  // Sent under two names, read under one.
+  if (m.role === 'assistant' && m.reasoning_content) n += estimateTokens(m.reasoning_content, charsPerToken);
   return n;
 }
 
@@ -144,6 +146,10 @@ export interface BuildContextOptions {
   /** Whether the model receives images. When false, each image is sent as its label only. */
   vision?: boolean;
   targeted?: { messageId: string; attachments: readonly ContextAttachment[] };
+  /** The excerpts of failed commands that may still be sent, by the id of their call (see ToolMessage.excerpts). */
+  excerpts?: ReadonlyMap<string, readonly ContextAttachment[]>;
+  /** Sends the reasoning of the messages this model wrote back to it (native tools only). */
+  reasoningOf?: { providerId: string; modelId: string };
   secrets?: readonly (string | undefined)[];
   /** Characters per token for the estimates, when calibrated from what the server counted (default CHARS_PER_TOKEN). */
   charsPerToken?: number;
@@ -154,6 +160,8 @@ export interface BuildContextOptions {
 export interface BuildContextResult {
   messages: WireMessage[];
   estimatedTokens: number;
+  /** The same request before anything was left out to fit the budget. */
+  rawTokens: number;
   /** `estimatedTokens` by part. Tools counts the schemas sent alongside the messages only. */
   breakdown: ContextBreakdown;
   droppedTurns: number;
@@ -218,12 +226,16 @@ function fitAttachments(o: BuildContextOptions, fixed: number): Map<string, Cont
   return output;
 }
 
+const sourceOf = ({ path, startLine, endLine, origin, detail, truncated, external }: ContextAttachment): ContextSource => ({
+  path, startLine, endLine, origin, detail, truncated, external,
+});
+
 /** Converts canonical session messages to the wire format for a tool mode, keeping the protocol valid. */
 function toWire(
   messages: readonly SessionMessage[],
   toolMode: ResolvedToolMode,
   maxToolResultChars: number,
-  media: Pick<BuildContextOptions, 'images' | 'vision'>,
+  media: Pick<BuildContextOptions, 'images' | 'vision' | 'excerpts' | 'secrets' | 'reasoningOf'>,
   attachments: ReadonlyMap<string, ContextAttachment[]>,
   sources: Map<WireMessage, ContextSource[]>,
   toolWires: Set<WireMessage>,
@@ -247,14 +259,27 @@ function toWire(
     }
   };
 
+  /** What a call sends back: its result, then the excerpts chosen for it when it failed. */
+  const resultOf = (call: string) => {
+    const r = results.get(call);
+    const content = truncateMiddle(r?.content ?? 'No result: the action did not run.', maxToolResultChars);
+    const excerpts = (media.excerpts?.get(call) ?? []).map((a) => ({ ...a, content: redactKnown(a.content, media.secrets) }));
+    return {
+      status: r?.status ?? ('cancelled' as const),
+      content: excerpts.length ? `${content}\n\n${renderAttachments(excerpts).trimEnd()}` : content,
+      sources: [
+        ...(r?.contextSources && r.content.length <= maxToolResultChars ? r.contextSources : []),
+        ...excerpts.map(sourceOf),
+      ],
+    };
+  };
+
   for (const m of messages) {
     if (m.role === 'user') {
       if (turn.length) turns.push(turn);
       const selected = attachments.get(m.id) ?? [];
       const wire: WireMessage = { role: 'user', content: userContent(renderAttachments(selected) + m.content, m.images, media) };
-      sources.set(wire, selected.map(({ path, startLine, endLine, origin, detail, truncated, external }) => ({
-        path, startLine, endLine, origin, detail, truncated, external,
-      })));
+      sources.set(wire, selected.map(sourceOf));
       turn = [wire];
       continue;
     }
@@ -263,24 +288,24 @@ function toWire(
       if (!m.content.trim() && calls.length === 0) continue;
       if (toolMode === 'native') {
         const previous = turn.at(-1);
-        const content = previous?.role === 'assistant' && !previous.tool_calls?.length
-          ? [turn.pop()?.content, m.content].filter(Boolean).join('\n\n') : m.content;
+        const merged = previous?.role === 'assistant' && !previous.tool_calls?.length ? previous : undefined;
+        if (merged) turn.pop();
+        const content = merged ? [merged.content, m.content].filter(Boolean).join('\n\n') : m.content;
+        const own = media.reasoningOf && m.model?.modelId === media.reasoningOf.modelId && m.model.providerId === media.reasoningOf.providerId;
+        const reasoning = [merged?.reasoning_content, own && redactKnown(m.reasoning ?? '', media.secrets)].filter(Boolean).join('\n\n');
         turn.push({
           role: 'assistant',
           content: content || null,
           ...(calls.length
             ? { tool_calls: calls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments || '{}' } })) }
             : {}),
+          ...(reasoning ? { reasoning_content: reasoning, reasoning } : {}),
         });
         // Every native tool call must be answered, even if the result was lost (e.g. interrupted run).
         for (const c of calls) {
-          const r = results.get(c.id);
-          const wire: WireMessage = {
-            role: 'tool',
-            tool_call_id: c.id,
-            content: truncateMiddle(r?.content ?? 'No result: the action did not run.', maxToolResultChars),
-          };
-          if (r?.contextSources && r.content.length <= maxToolResultChars) sources.set(wire, r.contextSources);
+          const r = resultOf(c.id);
+          const wire: WireMessage = { role: 'tool', tool_call_id: c.id, content: r.content };
+          if (r.sources.length) sources.set(wire, r.sources);
           toolWires.add(wire);
           turn.push(wire);
         }
@@ -290,11 +315,8 @@ function toWire(
         if (previous?.role === 'assistant') previous.content = [previous.content, text].filter(Boolean).join('\n\n');
         else turn.push({ role: 'assistant', content: text });
         for (const c of calls) {
-          const r = results.get(c.id);
-          pushUserText(
-            formatToolResult(c.name, c.id, truncateMiddle(r?.content ?? 'No result: the action did not run.', maxToolResultChars), r?.status ?? 'cancelled'),
-            r && r.content.length <= maxToolResultChars ? r.contextSources ?? [] : [],
-          );
+          const r = resultOf(c.id);
+          pushUserText(formatToolResult(c.name, c.id, r.content, r.status), r.sources);
         }
       }
     }
@@ -306,9 +328,16 @@ function toWire(
 
 
 /**
+ * What leaves a large window goes in steps of this share of the budget: between two steps the same content stays out, so
+ * the start of the request does not change and the server's prompt cache keeps working.
+ */
+const REMOVAL_STEP_SHARE = 0.2;
+
+/**
  * Builds the request messages within a token budget:
- * 1) elide tool output outside the last two turns, 2) drop oldest whole turns,
- * 3) shrink the largest remaining tool results. The latest turn is always kept.
+ * 1) elide tool output, 2) drop oldest whole turns, 3) shrink the largest remaining tool results.
+ * The latest turn is always kept. Small windows elide all the output outside the last two turns at once; from 128 000
+ * tokens the oldest results go first, in steps, and the newest quarter of the budget is never elided.
  */
 export function buildContext(o: BuildContextOptions): BuildContextResult {
   const system: WireMessage = {
@@ -329,21 +358,37 @@ export function buildContext(o: BuildContextOptions): BuildContextResult {
   const isToolResult = (m: WireMessage): m is Extract<WireMessage, { role: 'tool' | 'user' }> & { content: string } =>
     typeof m.content === 'string' && toolWires.has(m);
 
-  if (total() > o.budgetTokens) {
-    for (let i = 0; i < turns.length - 2; i++) {
-      for (const m of turns[i] ?? []) {
-        if (isToolResult(m) && (m.content?.length ?? 0) > ELIDED.length) {
-          m.content = ELIDED;
-          sourceByMessage.delete(m);
-          elidedResults++;
-        }
-      }
+  const elide = (m: WireMessage & { content: string }) => {
+    m.content = ELIDED;
+    sourceByMessage.delete(m);
+    elidedResults++;
+  };
+  const rawTokens = total();
+  const inSteps = summarizesEarly(o.contextWindow);
+  const step = Math.max(1, Math.floor(o.budgetTokens * REMOVAL_STEP_SHARE));
+  const toFree = (tokens: number) =>
+    inSteps ? Math.ceil((tokens - o.budgetTokens) / step) * step : tokens - o.budgetTokens;
+  if (rawTokens > o.budgetTokens && inSteps) {
+    const results = turns.flat().filter(isToolResult);
+    let firstRecent = results.length - 1;
+    for (let recent = 0; firstRecent > 0; firstRecent--) {
+      recent += wireTokens(results[firstRecent]!, cpt);
+      if (recent + wireTokens(results[firstRecent - 1]!, cpt) > o.budgetTokens * COMPACT_KEEP_SHARE) break;
+    }
+    let left = toFree(rawTokens);
+    for (const m of results.slice(0, Math.max(0, firstRecent))) {
+      if (left <= 0) break;
+      if (m.content.length <= ELIDED.length) continue;
+      left -= wireTokens(m, cpt);
+      elide(m);
+      left += wireTokens(m, cpt);
+    }
+  } else if (rawTokens > o.budgetTokens) {
+    for (const m of turns.slice(0, -2).flat()) {
+      if (isToolResult(m) && m.content.length > ELIDED.length) elide(m);
     }
   }
-  while (total() > o.budgetTokens && turns.length > 1) {
-    turns.shift();
-    droppedTurns++;
-  }
+  for (let left = toFree(total()); left > 0 && turns.length > 1; droppedTurns++) left -= sum(turns.shift()!);
   if (total() > o.budgetTokens) {
     const last = turns[turns.length - 1] ?? [];
     const candidates = last.filter(isToolResult).sort((a, b) => (b.content?.length ?? 0) - (a.content?.length ?? 0));
@@ -362,5 +407,5 @@ export function buildContext(o: BuildContextOptions): BuildContextResult {
   const estimatedTokens = total();
   const breakdown = { system: fixed - o.toolSchemaTokens, tools: o.toolSchemaTokens, messages: estimatedTokens - fixed };
   const sources = messages.flatMap((m) => sourceByMessage.get(m) ?? []);
-  return { messages, estimatedTokens, breakdown, droppedTurns, elidedResults, sources };
+  return { messages, estimatedTokens, rawTokens, breakdown, droppedTurns, elidedResults, sources };
 }

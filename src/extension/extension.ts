@@ -9,6 +9,7 @@ import {
 } from './adapters/FsSessionRepository';
 import { NodeProcessRunner, TerminalMirror } from './adapters/NodeProcessRunner';
 import { RipgrepSearch } from './adapters/RipgrepSearch';
+import { FileErrors } from './adapters/FileErrors';
 import { VscodeWorkspace } from './adapters/VscodeWorkspace';
 import { WorkerDocumentConverter } from './adapters/WorkerDocumentConverter';
 import { NativeWebFetcher } from './adapters/NativeWebFetcher';
@@ -141,11 +142,13 @@ async function activateChat(
     notify: (level, message) => ref.controller?.showNotice(level, message),
   });
   await mcp.init();
+  const fileErrors = new FileErrors();
+  context.subscriptions.push(fileErrors);
   const controller = new SovranController({
     logger,
     secrets,
     diff,
-    workspace: new VscodeWorkspace(ripgrep),
+    workspace: new VscodeWorkspace(ripgrep, fileErrors),
     process: new NodeProcessRunner(
       () => (readSettings().mirrorToTerminal ? mirror : undefined),
       () => readSettings().hideSecretVariables,

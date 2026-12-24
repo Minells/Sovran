@@ -26,6 +26,7 @@ import {
   integrationProfileRequiresApproval,
   localCdpPort,
   normalizeCdpEndpoint,
+  outdatedIntegration,
   PLAYWRIGHT_BROWSERS,
   PLAYWRIGHT_BROWSER_NAMES,
   supportsBrowserConnection,
@@ -155,6 +156,7 @@ function PolicyChoice({ server, tool }: { server: McpServerView; tool: McpToolVi
 }
 
 function ToolList({ server }: { server: McpServerView }) {
+  const reads = server.tools.filter((t) => t.policy === 'ask' && t.knownRead);
   const offered = server.tools.filter((t) => t.policy !== 'off').length;
   const allowed = server.tools.filter((t) => t.policy === 'allow').length;
   const status = [`${offered} enabled`, ...(allowed ? [`${allowed} without asking`] : [])].join(' · ');
@@ -163,6 +165,17 @@ function ToolList({ server }: { server: McpServerView }) {
       <p className="sv-field__help">
         Ask requires approval for each use. Allow lets the tool run without asking in Act mode.
       </p>
+      {reads.length ? (
+        <div className="sv-approval__actions">
+          <Button
+            icon="eye"
+            title={`${reads.map((t) => t.name).join(', ')}. The list is Sovran's, not the server's.`}
+            onClick={() => post({ type: 'allowMcpReadTools', id: server.id })}
+          >
+            Allow all read-only tools ({reads.length})
+          </Button>
+        </div>
+      ) : null}
       <ul className="sv-mcp-tools__list" aria-label={`Tools of ${server.name}`}>
         {server.tools.map((t) => (
           <li key={t.name} className="sv-mcp-tool" data-policy={t.policy}>
@@ -405,7 +418,8 @@ function ServerCard({
   const busy = s.status === 'starting';
   const managed = s.managed;
   const localIntegration = !!item?.package;
-  const needsInstall = localIntegration && installation?.status !== 'ready';
+  const outdated = outdatedIntegration(managed);
+  const needsInstall = localIntegration && !outdated && installation?.status !== 'ready';
   const hasError = s.status === 'error';
   const configureToken = () => post({ type: 'setMcpToken', id: s.id });
   const restart = () => post({ type: 'restartMcpServer', id: s.id });
@@ -425,7 +439,7 @@ function ServerCard({
           </span>
         </div>
         <Button
-          disabled={!!migration || (!s.enabled && (!active || needsToken || needsInstall))}
+          disabled={!!migration || (!s.enabled && (!active || needsToken || needsInstall || !!outdated))}
           onClick={() => post({ type: 'setMcpServerEnabled', id: s.id, enabled: !s.enabled })}
         >
           {s.enabled ? 'Disconnect' : 'Connect'}
@@ -436,7 +450,23 @@ function ServerCard({
         {installation?.status === 'ready' ? ' · Dependencies installed' : ''}
         {item ? ` · ${item.description}` : ''}
       </p>
-      {hasError && s.error ? (
+      {outdated && item ? (
+        <div className="sv-field" role="group" aria-label={`Update ${s.name}`}>
+          <p className="sv-field__note">
+            Sovran now uses version {item.version}; this connection has {outdated}. Its settings and tool permissions stay.
+          </p>
+          <div className="sv-approval__actions">
+            <Button
+              variant="primary"
+              disabled={!active || installation?.status === 'installing'}
+              onClick={() => post({ type: 'updateMcpIntegration', id: s.id })}
+            >
+              {installation?.status === 'installing' ? 'Updating…' : 'Update'}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      {hasError && s.error && !outdated ? (
         <p className="sv-field__error" role="alert">
           {s.error}
         </p>
@@ -477,7 +507,7 @@ function ServerCard({
         </Button>
       ) : null}
       {!migration &&
-      (needsToken || needsInstall || hasError || (item?.remote?.token === 'optional' && !s.hasToken)) ? (
+      (needsToken || needsInstall || (hasError && !outdated) || (item?.remote?.token === 'optional' && !s.hasToken)) ? (
         <div className="sv-approval__actions">
           {needsToken || (item?.remote?.token === 'optional' && !s.hasToken) ? (
             <Button icon="key" onClick={configureToken}>
@@ -498,7 +528,7 @@ function ServerCard({
               {installation?.status === 'installing' ? 'Installing…' : 'Install dependencies'}
             </Button>
           ) : null}
-          {hasError ? (
+          {hasError && !outdated ? (
             <>
               <Button icon="debug-restart" disabled={!active} onClick={restart}>
                 Try again
@@ -525,7 +555,7 @@ function ServerCard({
             {s.server ? ` · ${s.server.name} ${s.server.version}` : ''}
           </div>
           <code className="sv-integration__endpoint">
-            {item?.package ? `${item.package}@${item.version}` : summary(s)}
+            {item?.package ? `${item.package}@${managed!.version}` : summary(s)}
           </code>
           {managed ? (
             <div className="sv-field__help">

@@ -1,5 +1,6 @@
+import type { TaskItem } from '../../shared/taskList';
 import { TaggedStreamParser } from '../agent/taggedStream';
-import type { ChatProvider, ModelConfig } from '../providers/types';
+import type { ChatProvider, ChatRequest, ModelConfig } from '../providers/types';
 import type { SessionMessage } from '../sessions/model';
 import { taskFacts } from '../sessions/task';
 import { truncateMiddle } from '../tools/edits';
@@ -25,8 +26,103 @@ export function planCompaction(messages: readonly SessionMessage[], keepTurns = 
   return firstKeptIndex > 0 ? { firstKeptIndex } : null;
 }
 
-/** Renders messages as a compact plain-text transcript for the summarizer, within a character budget. */
-export function renderForSummary(messages: readonly SessionMessage[], previousSummary: string | undefined, maxChars: number): string {
+/** The summary prompt for large windows, whose summaries also happen in the middle of a long request. */
+export const DETAILED_SUMMARY_SYSTEM_PROMPT = `You compress the history of a coding-agent conversation so the agent can continue the task with a smaller context. The agent will not see these messages again: what you leave out is lost.
+Write a factual summary in Markdown with exactly these sections:
+## Goal and constraints
+What the user asked for, in their terms, with every rule, preference and correction they gave.
+## Decisions
+What was decided, and why.
+## Work done
+## In progress and still to do
+Where the work stopped, and the next step.
+## Files
+Each path read or changed: what changed, and the facts from it that still matter (names, values, line numbers).
+## Commands and results
+The commands that matter, whether they passed, and exact error messages still open.
+## Open problems
+Rules: keep exact file paths, identifiers, commands, values and error messages that matter; keep every item of a list the user asked to collect; carry over what a previous summary says unless it is outdated; drop pleasantries and repeated tool output; never invent facts; write "None" in an empty section; at most 800 words, more only for items the user asked to collect.`;
+
+/** Characters a message takes in a request (tool results as cut by the result limit). */
+export function messageChars(m: SessionMessage, maxResultChars = Infinity, withReasoning = false): number {
+  if (m.role === 'tool') return Math.min(m.content.length, maxResultChars);
+  if (m.role === 'assistant') {
+    const reasoning = withReasoning ? (m.reasoning?.length ?? 0) : 0;
+    return reasoning + m.content.length + (m.toolCalls ?? []).reduce((n, c) => n + c.name.length + c.arguments.length + 30, 0);
+  }
+  return m.content.length + (m.attachments ?? []).reduce((n, a) => n + a.content.length, 0);
+}
+
+/**
+ * The cut that keeps about `keepChars` of the newest messages. It falls at a user message when that keeps at least half
+ * as much; otherwise before an assistant message, so calls and results stay together. The newest step is always kept.
+ * Null when what comes before the cut is shorter than `minChars`: summarizing it would free too little.
+ */
+export function planRecentCompaction(
+  messages: readonly SessionMessage[],
+  o: { keepChars: number; minChars: number; maxResultChars: number; withReasoning?: boolean },
+): { firstKeptIndex: number } | null {
+  const { keepChars, minChars } = o;
+  const chars = (m: SessionMessage) => messageChars(m, o.maxResultChars, o.withReasoning);
+  let size = 0;
+  let cut = -1;
+  let userCut = -1;
+  for (let i = messages.length - 1; i > 0; i--) {
+    const m = messages[i]!;
+    size += chars(m);
+    if (m.role === 'tool') continue;
+    if (cut !== -1 && size > keepChars) break;
+    cut = i;
+    if (m.role === 'user' && size >= keepChars / 2) userCut = i;
+  }
+  if (cut <= 0) return null;
+  const firstKeptIndex = userCut > 0 ? userCut : cut;
+  const removed = messages.slice(0, firstKeptIndex).filter((m, i) => i > 0 || m.role !== 'user');
+  if (!removed.length || removed.reduce((n, m) => n + chars(m), 0) < minChars) return null;
+  return { firstKeptIndex };
+}
+
+/** The largest limit per result that fits all of them in `room` characters: long results give way, short ones stay whole. */
+function fairLimit(lengths: readonly number[], room: number): number {
+  const sorted = [...lengths].sort((a, b) => a - b);
+  let left = room;
+  for (const [i, length] of sorted.entries()) {
+    const share = Math.floor(left / (sorted.length - i));
+    if (length > share) return share;
+    left -= length;
+  }
+  return Infinity;
+}
+
+const TASKS_HEADING = '## Task list (exact)';
+
+/** A summary followed by the task list as it is: the summarizer must not reword it, nor drop a step. */
+export function withTaskList(summary: string, tasks: readonly TaskItem[] | undefined): string {
+  if (!tasks?.some((t) => t.state !== 'done')) return summary;
+  return `${summary}\n\n${TASKS_HEADING}\n${tasks.map((t) => `- [${t.state}] ${t.text}`).join('\n')}`;
+}
+
+/** The summary alone: an older list would contradict the current one. */
+export const withoutTaskList = (summary: string | undefined) => summary?.split(`\n\n${TASKS_HEADING}\n`)[0];
+
+const SHORT_RESULT = 600;
+
+/**
+ * Renders messages as a compact plain-text transcript for the summarizer, within a character budget. Tool results are
+ * cut to 600 characters, or with `wholeResults` only as much as the budget requires.
+ */
+export function renderForSummary(
+  messages: readonly SessionMessage[],
+  previousSummary: string | undefined,
+  maxChars: number,
+  wholeResults = false,
+): string {
+  let resultLimit = SHORT_RESULT;
+  if (wholeResults) {
+    const results = messages.filter((m) => m.role === 'tool').map((m) => m.content.length);
+    const rest = renderForSummary(messages.filter((m) => m.role !== 'tool'), previousSummary, Infinity).length;
+    resultLimit = Math.max(SHORT_RESULT, fairLimit(results, maxChars - rest - results.length * 80));
+  }
   const lines: string[] = [];
   if (previousSummary) lines.push(`PREVIOUS SUMMARY:\n${previousSummary}\n`);
   for (const m of messages) {
@@ -39,7 +135,7 @@ export function renderForSummary(messages: readonly SessionMessage[], previousSu
       for (const c of m.toolCalls ?? []) lines.push(`ASSISTANT CALLED ${c.name}(${truncateMiddle(c.arguments, 300)})`);
       if (m.error) lines.push(`ERROR: ${m.error.message}`);
     } else {
-      lines.push(`RESULT of ${m.toolName} [${m.status}]: ${truncateMiddle(m.content, 600)}`);
+      lines.push(`RESULT of ${m.toolName} [${m.status}]: ${truncateMiddle(m.content, resultLimit)}`);
     }
   }
   return truncateMiddle(lines.join('\n'), Math.max(2000, maxChars));
@@ -49,6 +145,8 @@ export function renderForSummary(messages: readonly SessionMessage[], previousSu
 export interface SummaryLimits {
   words: number;
   maxTokens: number;
+  /** Asks for the detailed structure, asks again once when the answer is empty, and refuses one that was cut. */
+  strict?: boolean;
 }
 
 /** The summary prompt for a word limit: `SUMMARY_SYSTEM_PROMPT` itself for the default 400 words. */
@@ -63,9 +161,28 @@ export async function summarize(
   transcript: string,
   signal: AbortSignal,
   limits: SummaryLimits = { words: 400, maxTokens: 1200 },
+  extra: Pick<ChatRequest, 'reasoning' | 'sessionId'> = {},
 ): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    const { text, cut } = await requestSummary(provider, model, transcript, signal, limits, extra);
+    // A cut summary misses its last sections, and nothing would tell the agent.
+    if (limits.strict && cut) throw new Error('the summary was cut at the output limit');
+    if (text) return text;
+    if (!limits.strict || attempt === 2) throw new Error('The model returned an empty summary.');
+  }
+}
+
+async function requestSummary(
+  provider: ChatProvider,
+  model: ModelConfig,
+  transcript: string,
+  signal: AbortSignal,
+  limits: SummaryLimits,
+  extra: Pick<ChatRequest, 'reasoning' | 'sessionId'>,
+): Promise<{ text: string; cut: boolean }> {
   const parser = new TaggedStreamParser({ think: 'stream' });
   let text = '';
+  let cut = false;
   const take = (segments: { kind: string; text: string }[]) => {
     for (const s of segments) if (s.kind === 'text') text += s.text;
   };
@@ -73,17 +190,17 @@ export async function summarize(
     {
       model: model.id,
       messages: [
-        { role: 'system', content: summaryPrompt(limits.words) },
+        { role: 'system', content: limits.strict ? DETAILED_SUMMARY_SYSTEM_PROMPT : summaryPrompt(limits.words) },
         { role: 'user', content: `Summarize this conversation:\n\n${transcript}` },
       ],
       maxTokens: limits.maxTokens,
+      ...extra,
     },
     signal,
   )) {
     if (ev.type === 'text') take(parser.push(ev.text));
+    else if (ev.type === 'finish' && ev.reason === 'length') cut = true;
   }
   take(parser.flush());
-  const summary = text.trim();
-  if (!summary) throw new Error('The model returned an empty summary.');
-  return summary;
+  return { text: text.trim(), cut };
 }

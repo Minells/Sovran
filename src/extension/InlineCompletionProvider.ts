@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { automaticFile } from '../core/context/targetedContext';
+import { providerFetch } from './adapters/ProviderTransport';
 import { INFILL_LIMITS, InfillRequests, requestInfill } from '../core/providers/infill';
 import { normalizeApiKey } from '../core/providers/connection';
 import { resolveInfillModel } from '../core/providers/modelSelection';
@@ -203,6 +204,7 @@ export class SovranInlineCompletionProvider
           return requestInfill(
             {
               config: selected.provider,
+              fetch: providerFetch,
               getApiKey: async () =>
                 normalizeApiKey((await this.secrets.get(selected.provider.id)) ?? '').key || undefined,
             },

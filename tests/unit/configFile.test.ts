@@ -390,4 +390,15 @@ describe('vision in the config file', () => {
     expect(problems(file('Vision: true'))[0]?.message).toBe('Unknown field "Vision". Did you mean "vision"?');
     expect(problems(file('vision: maybe')).length).toBeGreaterThan(0);
   });
+
+  it('reads how a model reasons, and says which efforts its control allows', () => {
+    const option = (effort: string) => file(`reasoning: { control: chat-template, effort: ${effort}, preserve: true }`);
+    const r = parseConfigFile(option('high'));
+    if (!r.ok) throw new Error('expected a valid file');
+    const reasoning = { control: 'chat-template', effort: 'high', preserve: true };
+    expect(r.config.providers[0]!.models![0]).toMatchObject({ reasoning });
+    expect(canonicalProvider(r.config.providers[0]!).models![0]).toMatchObject({ reasoning });
+    expect(problems(option('low'))[0]?.message).toContain('effort is one of off, high, max');
+    expect(problems(file('reasoning: { Control: openai }')).some((p) => p.message.includes('Did you mean "control"'))).toBe(true);
+  });
 });

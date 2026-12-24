@@ -4,6 +4,7 @@
  * Parsing is pure (no VS Code API) so it can be unit tested and reused. Every problem carries a source range, so the
  * host can show it in the editor exactly where it is, the way a compiler would.
  */
+import { reasoningSchema, sessionHeaderSchema } from './providerSchemas';
 import {
   LineCounter,
   isMap,
@@ -76,6 +77,7 @@ const modelSchema = z.strictObject({
   temperature: z.number().min(0).max(2).optional(),
   toolMode: z.enum(['auto', 'native', 'prompted', 'none']).optional(),
   vision: z.boolean().optional(),
+  reasoning: reasoningSchema.optional(),
   fim: z.literal('llama.cpp-infill').optional(),
 });
 
@@ -149,6 +151,7 @@ const providerSchema = z.strictObject({
   auth: z.preprocess((v) => (typeof v === 'string' ? { type: v } : v), authSchema).optional(),
   headers: headersSchema.optional(),
   timeoutSeconds: z.number().int().min(5).max(1800).optional(),
+  sessionHeader: sessionHeaderSchema.optional(),
   // Shorthand: a plain string is a model id.
   models: z
     .preprocess(
@@ -189,9 +192,10 @@ const fileSchema = z.strictObject({
 /** Known fields at each level, to suggest the right spelling of an unknown one (`base_url` → `baseUrl`). */
 const KNOWN_FIELDS = {
   file: ['providers', 'defaultModel', 'planModel', 'titleModel'],
-  provider: ['id', 'name', 'baseUrl', 'auth', 'headers', 'timeoutSeconds', 'models'],
+  provider: ['id', 'name', 'baseUrl', 'auth', 'headers', 'timeoutSeconds', 'sessionHeader', 'models'],
   auth: ['type', 'headerName'],
-  model: ['id', 'name', 'contextWindow', 'maxOutputTokens', 'temperature', 'toolMode', 'vision', 'fim'],
+  model: ['id', 'name', 'contextWindow', 'maxOutputTokens', 'temperature', 'toolMode', 'vision', 'reasoning', 'fim'],
+  reasoning: ['control', 'effort', 'preserve'],
 };
 
 function knownFieldsAt(path: readonly PropertyKey[]): string[] {
@@ -200,6 +204,7 @@ function knownFieldsAt(path: readonly PropertyKey[]): string[] {
   if (path.length === 2) return KNOWN_FIELDS.provider;
   if (path.length === 3 && path[2] === 'auth') return KNOWN_FIELDS.auth;
   if (path.length === 4 && path[2] === 'models') return KNOWN_FIELDS.model;
+  if (path.length === 5 && path[4] === 'reasoning') return KNOWN_FIELDS.reasoning;
   return [];
 }
 
@@ -343,6 +348,7 @@ export function parseConfigFile(text: string, options: ConfigParseOptions = {}):
           : {}),
         ...(p.headers ? { headers: p.headers } : {}),
         ...(p.timeoutSeconds ? { timeoutSeconds: p.timeoutSeconds } : {}),
+    ...(p.sessionHeader ? { sessionHeader: p.sessionHeader } : {}),
         models: p.models ?? [],
       })),
       ...(f.defaultModel ? { defaultModel: f.defaultModel } : {}),
@@ -403,6 +409,15 @@ export function canonicalProvider(p: ProviderConfig): ProviderConfig {
       ...(m.temperature !== undefined ? { temperature: m.temperature } : {}),
       ...(m.toolMode && m.toolMode !== 'auto' ? { toolMode: m.toolMode } : {}),
       ...(m.vision !== undefined ? { vision: m.vision } : {}),
+      ...(m.reasoning
+        ? {
+            reasoning: {
+              control: m.reasoning.control,
+              ...(m.reasoning.effort ? { effort: m.reasoning.effort } : {}),
+              ...(m.reasoning.preserve === undefined ? {} : { preserve: m.reasoning.preserve }),
+            },
+          }
+        : {}),
       ...(m.fim ? { fim: m.fim } : {}),
     })),
   };
@@ -423,6 +438,7 @@ function toYamlValue(p: ProviderConfig): Record<string, unknown> {
     auth: c.auth!.type === 'header' ? { type: 'header', headerName: c.auth!.headerName } : c.auth!.type,
     ...(c.headers ? { headers: c.headers } : {}),
     ...(c.timeoutSeconds ? { timeoutSeconds: c.timeoutSeconds } : {}),
+    ...(c.sessionHeader ? { sessionHeader: c.sessionHeader } : {}),
     models: c.models!.map((m) => (Object.keys(m).length === 1 ? m.id : m)),
   };
 }
@@ -563,6 +579,12 @@ const CONFIG_FILE_EXAMPLES = `  # Examples (uncomment and adapt):
   #       maxOutputTokens: 8192
   #       temperature: 0.4
   #       toolMode: native
+  #       # For models that reason. control: chat-template (vLLM, SGLang; effort off, high, max)
+  #       # or openai (effort low, medium, high). preserve sends the model its own reasoning back.
+  #       reasoning:
+  #         control: chat-template
+  #         effort: high
+  #         preserve: true
   #     # vision: true always sends attached images, false sends only their names;
   #     # without it Sovran sends them and stops if the server refuses.
   #     - id: qwen2.5-vl-72b
@@ -577,6 +599,8 @@ const CONFIG_FILE_EXAMPLES = `  # Examples (uncomment and adapt):
   #     headerName: api-key
   #   headers:
   #     X-Team: platform
+  #   # A random identifier of the chat in this header, for gateways that keep a chat on one replica.
+  #   sessionHeader: X-Session-Id
   #   models: [coder-large]
 `;
 

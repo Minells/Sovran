@@ -1,3 +1,4 @@
+import { READ_ONLY_PROGRAMS } from '../../../src/shared/readOnlyPrograms';
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type {
   AlwaysAskCommandView,
@@ -785,9 +786,15 @@ export function SettingsView() {
             warning={s.defaultApprovalMode === 'auto'}
           >
             <DefaultApprovalMode />
+            <CheckRow
+              checked={s.allowReadOnlyCommands}
+              onChange={toggle('approvals.allowReadOnlyCommands')}
+              label="Run commands that only read without asking"
+              description={`Only when Sovran understands the whole command and every file it opens is one it may read. Programs: ${READ_ONLY_PROGRAMS}. Not on Windows.`}
+            />
             <ListEditor
               label="Allowed commands"
-              help='Commands that start with an entry run without asking, e.g. "npm test". Risky commands still ask.'
+              help='Commands that start with an entry run without asking, e.g. "npm test", also next to commands that only read. Risky commands still ask.'
               items={s.allowedCommands}
               placeholder="npm test"
               validate={(v) =>
@@ -897,11 +904,17 @@ export function SettingsView() {
           <SettingsDisclosure
             title="Context limits"
             status={
-              note('context.autoCompact') || note('context.maxToolResultChars')
+              note('context.autoCompact') || note('context.compactAtPercent') || note('context.maxToolResultChars')
                 ? 'Workspace override'
                 : undefined
             }
-            warning={!!(note('context.autoCompact') || note('context.maxToolResultChars'))}
+            warning={
+              !!(
+                note('context.autoCompact') ||
+                note('context.compactAtPercent') ||
+                note('context.maxToolResultChars')
+              )
+            }
           >
             <CheckRow
               checked={s.autoCompact}
@@ -909,6 +922,17 @@ export function SettingsView() {
               label="Summarize older messages when the context is full"
               note={note('context.autoCompact')}
             />
+            {s.autoCompact ? (
+              <NumberSetting
+                label="Summarize when the context is this full (%)"
+                help="For models with a context window of 128K tokens or more. A lower value keeps answers faster and summarizes more often. Smaller models are summarized when older messages no longer fit."
+                value={s.compactAtPercent}
+                min={50}
+                max={95}
+                note={note('context.compactAtPercent')}
+                onCommit={(value) => update({ key: 'context.compactAtPercent', value })}
+              />
+            ) : null}
             <NumberSetting
               label="Maximum characters per tool result"
               help="Longer file contents and command output are shortened in the middle. Unless you set it, models with a 128K-token context window or more get 60,000."

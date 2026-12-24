@@ -1,5 +1,6 @@
+import { CHAT_TOOLS } from '../tools/groups';
 import picomatch from 'picomatch';
-import { commandGuardrails, matchesAllowList, type AlwaysAskCommand } from './commands';
+import { askingParts, commandGuardrails, matchesAllowList, type AlwaysAskCommand, type CommandPartCheck } from './commands';
 
 export type AgentMode = 'plan' | 'act';
 export type ToolRisk = 'read' | 'write' | 'execute';
@@ -23,6 +24,8 @@ export interface PolicySettings {
   disabledTools?: readonly string[];
   forceAskTools?: readonly string[];
   allowedCommands: readonly string[];
+  /** Commands that only read run without asking, and allowed ones also inside longer commands. */
+  allowReadOnlyCommands?: boolean;
   /** Commands that always ask, like the built-in guardrails; read only from user settings. */
   alwaysAskCommands?: readonly AlwaysAskCommand[];
   protectedPaths: readonly string[];
@@ -40,6 +43,8 @@ export interface PolicyInput {
   /** Workspace-relative paths touched by the action. */
   paths: readonly string[];
   command?: string;
+  /** The parts of `command`, when each of them is understood (see `commandParts.ts`). */
+  commandParts?: readonly CommandPartCheck[];
   /** Context-dependent reasons that require confirmation (e.g. a command that names a protected file). */
   risks?: readonly string[];
   /**
@@ -59,6 +64,8 @@ export function isProtectedPath(relativePath: string, patterns: readonly string[
   if (patterns.length === 0) return false;
   return picomatch.isMatch(relativePath, patterns as string[], { dot: true, nocase: true });
 }
+
+const READ_TOOLS = ['read_file', 'search_files', 'list_directory', 'find_files'];
 
 const MODE_LABEL: Record<Exclude<ApprovalMode, 'ask'>, string> = { edits: 'Auto-edit mode', auto: 'Auto mode' };
 
@@ -82,7 +89,7 @@ export function decide(input: PolicyInput): PolicyDecision {
   if (!input.mcp && input.toolName && settings.disabledTools?.includes(input.toolName)) {
     return { action: 'deny', reason: `${input.toolName} is disabled in Sovran's tool settings.` };
   }
-  if (!input.mcp && input.toolName && settings.forceAskTools?.includes(input.toolName)) {
+  if (!input.mcp && input.toolName && !CHAT_TOOLS.includes(input.toolName) && settings.forceAskTools?.includes(input.toolName)) {
     return { action: 'ask', reason: `You chose to always review ${input.toolName}.` };
   }
   if (input.network) return { action: 'ask', reason: 'Public Web access requires approval for each URL.' };
@@ -108,6 +115,19 @@ export function decide(input: PolicyInput): PolicyDecision {
       if (guardrails.length) return { action: 'ask', reason: guardrails[0]! };
       if (input.command && matchesAllowList(input.command, settings.allowedCommands)) {
         return { action: 'allow', reason: 'Ran without asking (in your allowed commands).' };
+      }
+      if (settings.allowReadOnlyCommands && input.commandParts?.length) {
+        // Reading with a command is still reading: a user who reviews the read tools reviews this too.
+        const reviewed = READ_TOOLS.some((t) => settings.disabledTools?.includes(t) || settings.forceAskTools?.includes(t));
+        const parts = reviewed ? input.commandParts.map((p) => ({ ...p, reads: false })) : input.commandParts;
+        if (!askingParts(parts, settings.allowedCommands).length) {
+          return {
+            action: 'allow',
+            reason: parts.every((p) => p.reads)
+              ? 'Ran without asking (it only reads).'
+              : 'Ran without asking (in your allowed commands; the rest only reads).',
+          };
+        }
       }
       if (settings.approvalMode === 'auto') return { action: 'allow', reason: `Ran without asking (${MODE_LABEL.auto}).` };
       return { action: 'ask', reason: 'Terminal commands require approval.' };

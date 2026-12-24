@@ -3,6 +3,7 @@
  * Simulates the extension host and a VS Code theme so the UI can be built, reviewed and
  * screenshotted in a browser:  npm run dev:webview → http://localhost:5173/?scenario=conversation&theme=dark
  */
+import type { FeatureResult } from '../../../src/shared/features';
 import '../../../media/sovran.css';
 import type { AppState, HostMessage, McpServerView, SessionMessage } from '../../../src/shared/protocol';
 import { onPost, setUiState } from '../vscode';
@@ -14,6 +15,9 @@ const theme = params.get('theme') === 'light' ? 'light' : 'dark';
 const scenario = params.get('scenario') ?? 'conversation';
 /** `?surface=panel` previews a chat in an editor tab (full width, editor background). */
 const surface = params.get('surface') === 'panel' ? 'panel' : 'sidebar';
+/** `?scenario=done&window=large` shows a finished chat of a model with a 530k window; add `&run=1` while it works. */
+const largeWindow = params.get('window') === 'large';
+const largeRun = largeWindow && params.get('run') === '1';
 /** `?scenario=settings&area=mcp` opens Settings on one area. */
 if (params.get('area')) setUiState({ settingsArea: params.get('area') ?? undefined });
 
@@ -176,6 +180,22 @@ const configFile: AppState['configFile'] =
 const mcpParam = params.get('mcp');
 const mcpServers: McpServerView[] = [
   {
+    id: 'browser',
+    name: 'Playwright MCP',
+    enabled: true,
+    transport: 'stdio',
+    command: 'node',
+    auth: { type: 'none' },
+    hasToken: false,
+    insecure: false,
+    timeoutSeconds: 60,
+    managed: { id: 'playwright', profile: 'isolated', version: '0.0.70' },
+    status: 'error',
+    error: 'This connection was saved with another version.',
+    toolTokens: 0,
+    tools: [],
+  },
+  {
     id: 'github',
     name: 'GitHub',
     enabled: true,
@@ -185,6 +205,7 @@ const mcpServers: McpServerView[] = [
     hasToken: true,
     insecure: false,
     timeoutSeconds: 60,
+    managed: { id: 'github', profile: 'collaboration', version: 'hosted-v1' },
     status: 'connected',
     server: { name: 'github-mcp-server', version: '1.4.2' },
     toolTokens: 2140,
@@ -199,9 +220,10 @@ const mcpServers: McpServerView[] = [
           'Search issues and pull requests across GitHub repositories using the GitHub search syntax.',
       },
       {
-        name: 'get_pull_request',
+        name: 'pull_request_read',
         title: 'Get pull request',
-        modelName: 'mcp__github__get_pull_request',
+        knownRead: true,
+        modelName: 'mcp__github__pull_request_read',
         policy: 'ask',
         hints: ['read-only'],
         description: 'Get the details of a pull request: title, body, state, reviewers and checks.',
@@ -444,6 +466,7 @@ const autoConversation: SessionMessage[] = [
       added: 3,
       removed: 3,
       isNew: false,
+      newProblems: 1,
     },
   },
   {
@@ -479,7 +502,18 @@ const autoConversation: SessionMessage[] = [
 
 const doneConversation: SessionMessage[] = [
   ...conversation.slice(0, 2),
-  { role: 'user', id: 'u9', createdAt: now - 20_000, content: 'Is the health check covered by tests?' },
+  {
+    role: 'user',
+    id: 'u9',
+    createdAt: now - 20_000,
+    content: 'Is the health check covered by tests?',
+    task: {
+      status: 'completed',
+      actions: [],
+      changes: [],
+      stats: { durationMs: 161_000, steps: 7, promptTokens: 612_000, cachedTokens: 538_000, completionTokens: 3_100 },
+    },
+  },
   {
     role: 'assistant',
     id: 'a9',
@@ -674,6 +708,7 @@ function baseState(): AppState {
           maxIterations: 25,
           startedAt: now - 58_000,
           activity: {
+            since: now - 20_000,
             phase: 'awaiting_approval',
             label: 'src/auth/session.ts',
             toolName: 'edit_file',
@@ -687,6 +722,7 @@ function baseState(): AppState {
             maxIterations: 25,
             startedAt: now - 41_000,
             activity: {
+              since: now - 20_000,
               phase: 'awaiting_approval',
               label: 'git push origin main',
               toolName: 'execute_terminal',
@@ -700,14 +736,41 @@ function baseState(): AppState {
               maxIterations: 25,
               startedAt: now - 40_000,
               activity: {
+                since: now - 20_000,
                 phase: 'awaiting_approval',
                 label: 'Create issue · GitHub',
                 toolName: 'mcp__github__create_issue',
                 callId: 'g2',
               },
             }
-          : null,
-    approvals: awaitingEdit
+          : largeRun
+            ? {
+                sessionId: 's1',
+                iteration: 7,
+                maxIterations: 80,
+                startedAt: now - 161_000,
+                activity: { phase: 'thinking', label: 'Thinking', since: now - 34_000, tokens: 128_400 },
+              }
+            : null,
+    approvals: params.get('question') === '1'
+      ? [
+          {
+            id: 'q1',
+            callId: 'q1',
+            toolName: 'ask_user',
+            title: 'Where should the session lifetime be set?',
+            detail: {
+              kind: 'question',
+              question: 'Where should the session lifetime be set?',
+              options: [
+                { label: 'Environment variable', detail: 'Read SESSION_TTL at start, 3600 if unset' },
+                { label: 'Settings table', detail: 'Change it at run time, one query per login' },
+                { label: 'Both', detail: 'The variable is the default, the table wins' },
+              ],
+            },
+          },
+        ]
+      : awaitingEdit
       ? [
           {
             id: 'ap1',
@@ -764,6 +827,17 @@ function baseState(): AppState {
               },
             ]
           : [],
+    tasks:
+      params.get('tasks') === '1'
+        ? [
+            { text: 'Read the session module and its tests', state: 'done' },
+            { text: 'Make the TTL configurable', state: 'done' },
+            { text: 'Update the unit tests', state: 'doing' },
+            { text: 'Document SESSION_TTL in the README', state: 'todo' },
+            { text: 'Run the full test suite', state: 'todo' },
+          ]
+        : null,
+    waiting: params.get('waiting') === '1' ? { text: 'Use 7200 seconds as the default instead', files: 0 } : null,
     context: {
       editor:
         params.get('editor') === 'outside'
@@ -787,8 +861,20 @@ function baseState(): AppState {
             source: 'server',
             breakdown: { system: 620, tools: 1_480, messages: 21_380 },
           }
+        : largeWindow
+          ? {
+              tokens: 128_400,
+              contextWindow: 530_000,
+              source: 'server',
+              breakdown: { system: 1_100, tools: 2_900, messages: 124_400 },
+              cachedTokens: 112_000,
+              resultsLeftOut: 12,
+            }
+          : null,
+    compaction:
+      largeWindow && messages.length
+        ? { summary: '## Goal\nMake the session TTL configurable.', firstKeptId: messages.findLast((m) => m.role === 'user')!.id, summarizedCount: 42 }
         : null,
-    compaction: null,
     commands: [
       { name: 'explain', description: 'Explain the selection, a file or a concept', source: 'builtin' },
       { name: 'fix', description: 'Find and fix problems (uses editor diagnostics)', source: 'builtin' },
@@ -800,6 +886,7 @@ function baseState(): AppState {
     settings: {
       defaultApprovalMode: 'ask',
       allowedCommands: ['npm test', 'git status', 'npm run lint'],
+      allowReadOnlyCommands: true,
       alwaysAskCommands: [{ command: 'aws s3 rm', reason: 'Deletes files in cloud storage.' }, { command: 'gcloud' }],
       protectedPaths: ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/id_rsa*', '**/.git/**'],
       disabledTools: [],
@@ -822,6 +909,7 @@ function baseState(): AppState {
       openDiffOnProposal: true,
       includeActiveEditor: true,
       autoCompact: true,
+      compactAtPercent: 80,
       projectInstructions: true,
       maxToolResultChars: 20000,
       persistSessions: true,
@@ -1004,6 +1092,15 @@ onPost((m) => {
   switch (m.type) {
     case 'ready':
       return send({ type: 'state', state });
+    case 'send':
+      if (!state.run) break;
+      state = { ...state, waiting: { text: [state.waiting?.text, m.text].filter(Boolean).join('\n\n'), files: 0 } };
+      return send({ type: 'patch', patch: { waiting: state.waiting } });
+    case 'editWaiting':
+    case 'removeWaiting':
+      if (m.type === 'editWaiting' && state.waiting) send({ type: 'returnText', text: state.waiting.text });
+      state = { ...state, waiting: null };
+      return send({ type: 'patch', patch: { waiting: null } });
     case 'setMode':
       return patchTools({ mode: m.mode });
     case 'setToolGroup':
@@ -1032,6 +1129,7 @@ onPost((m) => {
           'tools.forceAsk': 'forceAskTools',
           'approvals.mode': 'defaultApprovalMode',
           'approvals.allowedCommands': 'allowedCommands',
+          'approvals.allowReadOnlyCommands': 'allowReadOnlyCommands',
           'approvals.alwaysAskCommands': 'alwaysAskCommands',
           'security.protectedPaths': 'protectedPaths',
           'agent.maxIterations': 'maxIterations',
@@ -1040,6 +1138,7 @@ onPost((m) => {
           'diff.openOnProposal': 'openDiffOnProposal',
           'context.includeActiveEditor': 'includeActiveEditor',
           'context.autoCompact': 'autoCompact',
+          'context.compactAtPercent': 'compactAtPercent',
           'context.projectInstructions': 'projectInstructions',
           'context.maxToolResultChars': 'maxToolResultChars',
           'sessions.persist': 'persistSessions',
@@ -1142,6 +1241,29 @@ onPost((m) => {
     case 'setIncludeEditor':
       state = { ...state, context: { ...state.context, includeEditor: m.value } };
       return send({ type: 'patch', patch: { context: state.context } });
+    case 'checkProviderFeatures': {
+      const results: FeatureResult[] = [
+        { id: 'tools', state: 'yes', detail: 'The model called the test tool.' },
+        { id: 'tokenCounts', state: 'yes', detail: 'The server reports the tokens of each answer.' },
+        {
+          id: 'cache',
+          state: 'yes',
+          detail: 'Judging by the time. First words after 0.3 s, 1.9 s the first time.',
+          advice: 'To see the reused tokens in Sovran, ask for them on the server: with vLLM, --enable-prompt-tokens-details.',
+        },
+        { id: 'reasoning', state: 'unknown', detail: 'Accepted, but this model shows no reasoning to begin with.' },
+        {
+          id: 'images',
+          state: 'no',
+          detail: 'Refused: HTTP 400: this-model is not a multimodal model',
+          advice: 'Sovran sends the names of attached images only.',
+        },
+      ];
+      const report = (n: number) =>
+        send({ type: 'providerFeatures', providerId: m.providerId, modelId: m.modelId, results: results.slice(0, n), running: n < results.length });
+      report(0);
+      return results.forEach((_, i) => setTimeout(() => report(i + 1), 250 * (i + 1)));
+    }
     case 'testProvider':
       return setTimeout(
         () =>

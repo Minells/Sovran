@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppState, HostMessage, McpServerView, WebviewMessage } from '../../src/shared/protocol';
+import type { AppState, HostMessage, McpServerView, SessionMessage, WebviewMessage } from '../../src/shared/protocol';
 import { App } from './App';
 import { renderMarkdown } from './lib/markdown';
 import { reducer, initialUiState } from './state/store';
@@ -28,6 +28,8 @@ const baseState = (over: Partial<AppState> = {}): AppState => ({
   session: { id: 's', title: 'New chat', messages: [] },
   run: null,
   approvals: [],
+  waiting: null,
+  tasks: null,
   context: { editor: { path: 'src/a.ts', label: 'a.ts' }, includeEditor: true, attachments: [] },
   grants: { edits: false },
   approvalMode: 'ask',
@@ -42,6 +44,7 @@ const baseState = (over: Partial<AppState> = {}): AppState => ({
   settings: {
     defaultApprovalMode: 'ask',
     allowedCommands: ['npm test'],
+    allowReadOnlyCommands: true,
     alwaysAskCommands: [{ command: 'gcloud' }],
     protectedPaths: ['**/.env'],
     disabledTools: [],
@@ -53,6 +56,7 @@ const baseState = (over: Partial<AppState> = {}): AppState => ({
     openDiffOnProposal: true,
     includeActiveEditor: true,
     autoCompact: true,
+    compactAtPercent: 80,
     projectInstructions: true,
     maxToolResultChars: 20000,
     persistSessions: true,
@@ -125,6 +129,71 @@ describe('App', () => {
     expect(box).toHaveValue('');
   });
 
+  it('opens the tools of the chat from the bar or the attach menu, and gives the focus back', async () => {
+    mount(
+      baseState({
+        toolAvailability: 'available',
+        toolGroups: [{ id: 'web', label: 'Web', selected: true, availableTools: 1, definitionTokens: 120 }],
+      }),
+    );
+    const tools = screen.getByRole('button', { name: 'Tools for this chat' });
+    await userEvent.click(tools);
+    expect(within(screen.getByRole('dialog', { name: 'Tools for this chat' })).getByText(/Web/)).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Tools for this chat' })).not.toBeInTheDocument();
+    expect(tools).toHaveFocus();
+
+    const attach = screen.getByRole('button', { name: 'Attach files' });
+    await userEvent.click(attach);
+    await clickButton(/^Tools for this chat…$/);
+    expect(screen.queryByRole('dialog', { name: 'Attach files' })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Tools for this chat' })).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(attach).toHaveFocus();
+  });
+
+  it('says why a run waits and for how long', () => {
+    const now = Date.now();
+    const run = (activity: Partial<NonNullable<AppState['run']>['activity']>): AppState['run'] => ({
+      sessionId: 's',
+      iteration: 7,
+      maxIterations: 80,
+      startedAt: now - 161_000,
+      activity: { phase: 'thinking', label: 'Thinking', since: now - 34_000, ...activity },
+    });
+    const { container } = mount(baseState({ run: run({ tokens: 128_400 }) }));
+    const line = () => container.querySelector('.sv-run')!.textContent;
+    expect(line()).toMatch(/^Reading 128k tokens · 34sstep 7\/80 · 2m 41sStop$/);
+    expect(container.querySelector('.sv-run__label')).not.toHaveAttribute('title');
+    // Small requests are read at once.
+    host({ type: 'patch', patch: { run: run({ tokens: 7_999 }) } });
+    expect(line()).toMatch(/^Thinking · 34s/);
+    host({ type: 'patch', patch: { run: run({ tokens: 8_000, since: now }) } });
+    expect(line()).toMatch(/^Reading 8.0k tokensstep/);
+    host({ type: 'patch', patch: { run: run({ phase: 'streaming', label: 'Writing' }) } });
+    expect(line()).toMatch(/^Writingstep/);
+    host({ type: 'patch', patch: { run: run({ phase: 'running', label: 'npm test', toolName: 'execute_terminal' }) } });
+    expect(line()).toMatch(/^Running npm test · 34s/);
+    host({ type: 'patch', patch: { run: run({ tokens: 128_400, since: now - 61_000 }) } });
+    expect(container.querySelector('.sv-run__label')).toHaveAttribute('title', expect.stringContaining('cannot reuse its cache'));
+  });
+
+  it('shows what an answer cost once it is finished', () => {
+    const task = { status: 'completed' as const, actions: [], changes: [] };
+    const stats = { durationMs: 161_000, steps: 7, promptTokens: 128_000, cachedTokens: 112_640, completionTokens: 3_100 };
+    const messages = (t: object): SessionMessage[] => [
+      { role: 'user', id: 'u', content: 'hi', createdAt: 0, task: { ...task, ...t } },
+      { role: 'assistant', id: 'a', content: 'Hello', createdAt: 0 },
+    ];
+    mount(baseState({ session: { id: 's', title: 't', messages: messages({}) } }));
+    expect(screen.queryByText(/7 steps/)).not.toBeInTheDocument();
+    host({ type: 'messageUpsert', sessionId: 's', message: messages({ stats })[0]! });
+    const cost = screen.getByText('2m 41s · 7 steps');
+    expect(cost).toHaveAttribute('title', "128k tokens read\n113k of them (88%) reused from the server's cache\n3.1k tokens written");
+    host({ type: 'messageUpsert', sessionId: 's', message: messages({ stats: { durationMs: 4_000, steps: 1 } })[0]! });
+    expect(screen.getByText('4s · 1 step')).not.toHaveAttribute('title');
+  });
+
   it('streams assistant deltas into the transcript', () => {
     mount(
       baseState({
@@ -167,7 +236,7 @@ describe('App', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'src/a.ts', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'src/a.ts', callId: 'c1' },
         },
         approvals: [
           {
@@ -233,7 +302,7 @@ describe('App', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'rm', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'rm', callId: 'c1' },
         },
         approvals: [
           {
@@ -290,7 +359,7 @@ describe('App', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'make', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'make', callId: 'c1' },
         },
         approvals: [
           {
@@ -343,13 +412,51 @@ describe('App', () => {
           iteration: 2,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'thinking', label: 'Thinking' },
+          activity: { since: Date.now(), phase: 'thinking', label: 'Thinking' },
         },
       }),
     );
     expect(screen.getByLabelText('Stop the agent')).toBeInTheDocument();
     fireEvent.keyDown(screen.getByLabelText('Message Sovran'), { key: 'Escape' });
     expect(sent).toContainEqual({ type: 'cancel' });
+  });
+
+  it('sends while running, shows what waits, and takes back what was not sent', async () => {
+    const run = { sessionId: 's', iteration: 2, maxIterations: 25, startedAt: Date.now(), activity: { since: Date.now(), phase: 'thinking' as const, label: 'Thinking' } };
+    mount(baseState({ run }));
+    const input = screen.getByLabelText<HTMLTextAreaElement>('Message Sovran');
+    expect(input).toHaveAttribute('placeholder', 'Add something for the next step');
+    await userEvent.type(input, 'use 7200');
+    expect(screen.queryByLabelText('Stop the agent')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Send message'));
+    expect(sent).toContainEqual({ type: 'send', text: 'use 7200' });
+    host({ type: 'patch', patch: { waiting: { text: 'use 7200', files: 1 } } });
+    expect(screen.getByText('use 7200 (+1 file)')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Edit the waiting message' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove the waiting message' }));
+    expect(sent.slice(-2)).toEqual([{ type: 'editWaiting' }, { type: 'removeWaiting' }]);
+    await userEvent.type(input, 'and test it');
+    host({ type: 'returnText', text: 'use 7200' });
+    expect(input).toHaveValue('use 7200\n\nand test it');
+    // Settings hide the input: the text is there when the chat comes back.
+    await userEvent.clear(input);
+    host({ type: 'patch', patch: { view: 'settings' } });
+    host({ type: 'returnText', text: 'kept' });
+    host({ type: 'patch', patch: { view: 'chat' } });
+    expect(screen.getByLabelText('Message Sovran')).toHaveValue('kept');
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(sent.at(-1)).toEqual({ type: 'cancel' });
+  });
+
+  it('shows the step in progress, and the whole list on a click', async () => {
+    mount(baseState({ tasks: [{ text: 'Read', state: 'done' }, { text: 'Change', state: 'doing' }, { text: 'Test', state: 'todo' }] }));
+    const strip = screen.getByRole('button', { name: 'Task list, 1 of 3 done: Change' });
+    expect(strip.parentElement!.querySelector('li')).toBeNull();
+    await userEvent.click(strip);
+    expect(strip).toHaveAttribute('aria-expanded', 'true');
+    expect([...strip.parentElement!.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Read', 'Change', 'Test']);
+    host({ type: 'patch', patch: { tasks: null } });
+    expect(strip).not.toBeInTheDocument();
   });
 
   it('renders provider errors with a hint and a settings action', () => {
@@ -444,13 +551,75 @@ describe('v0.2 recovery & productivity', () => {
     expect(sent).toContainEqual({ type: 'editMessage', messageId: 'u1', text: 'review b.ts instead' });
   });
 
-  it('shows the context meter with a warning level and compacts on click', async () => {
+  it('shows the context meter with a warning level and explains it on click', async () => {
     mount(baseState({ usage: { tokens: 26_000, contextWindow: 32_768, source: 'estimate' } }));
     const meter = screen.getByRole('button', { name: /Context 79% used/ });
     expect(meter).toHaveAttribute('data-level', 'mid');
     expect(meter).toHaveTextContent('26k/33k');
     await userEvent.click(meter);
+    const panel = screen.getByRole('dialog', { name: 'Context' });
+    expect(sent.some((m) => m.type === 'compact')).toBe(false);
+    expect(panel).toHaveTextContent('about 26k of 33k tokens · 79%');
+    // Nothing is said about what is not known.
+    for (const row of ['Conversation', 'cache', 'Summarized so far', 'left out']) expect(panel).not.toHaveTextContent(row);
+    expect(panel).toHaveTextContent('by itself when they no longer fit');
+    await userEvent.keyboard('{Escape}');
+    expect(panel).not.toBeInTheDocument();
+    expect(meter).toHaveFocus();
+    await userEvent.click(meter);
+    await userEvent.click(screen.getByRole('button', { name: 'Summarize now' }));
     expect(sent).toContainEqual({ type: 'compact' });
+    expect(screen.queryByRole('dialog', { name: 'Context' })).not.toBeInTheDocument();
+  });
+
+  it('says what fills a large context, what the server reused, and opens the summary', async () => {
+    mount({
+      ...doneTurn(),
+      usage: {
+        tokens: 128_400,
+        contextWindow: 530_000,
+        source: 'server',
+        breakdown: { system: 1_100, tools: 2_900, messages: 124_400 },
+        cachedTokens: 112_000,
+        resultsLeftOut: 12,
+      },
+      compaction: { summary: '## Goal\nShip it', firstKeptId: 'u1', summarizedCount: 42 },
+    });
+    await userEvent.click(screen.getByRole('button', { name: /Context 24% used/ }));
+    const panel = screen.getByRole('dialog', { name: 'Context' });
+    for (const row of [
+      '128k of 530k tokens · 24%',
+      'Conversation124k',
+      'Tools2.9k',
+      'Instructions1.1k',
+      'cache112k · 87%',
+      'left out12',
+      'by itself at 80%',
+    ])
+      expect(panel).toHaveTextContent(row);
+    Element.prototype.scrollIntoView = vi.fn();
+    await userEvent.click(within(panel).getByRole('button', { name: '42 messages' }));
+    expect(panel).not.toBeInTheDocument();
+    expect(screen.getByText(/42 earlier messages summarized/).closest('details')).toHaveAttribute('open');
+  });
+
+  it('says when an edit brought new errors', () => {
+    const state = doneTurn();
+    state.session!.messages.push(
+      { role: 'assistant', id: 'a2', content: '', createdAt: 0, toolCalls: [{ id: 'c', name: 'edit_file', arguments: '{"path":"src/a.ts"}' }] },
+      {
+        role: 'tool',
+        id: 't2',
+        toolCallId: 'c',
+        toolName: 'edit_file',
+        createdAt: 0,
+        status: 'success',
+        content: '',
+        display: { kind: 'diff', path: 'src/a.ts', diff: '', added: 1, removed: 1, isNew: false, newProblems: 2 },
+      },
+    );
+    mount(state);
+    expect(screen.getByText('2 new problems')).toBeInTheDocument();
   });
 
   it('renders the compaction divider with the summary', () => {
@@ -459,6 +628,14 @@ describe('v0.2 recovery & productivity', () => {
       compaction: { summary: '## Goal\nShip it', firstKeptId: 'u1', summarizedCount: 6 },
     });
     expect(screen.getByText(/6 earlier messages summarized/)).toBeInTheDocument();
+  });
+
+  it('marks a summary that ends inside a turn', () => {
+    const state = doneTurn();
+    const replies = state.session!.messages.filter((m) => m.role === 'assistant');
+    mount({ ...state, compaction: { summary: '## Goal\nShip it', firstKeptId: replies.at(-1)!.id, summarizedCount: 2 } });
+    const turn = screen.getByRole('article', { name: 'Sovran response' });
+    expect(within(turn).getByText(/2 earlier messages summarized/)).toBeInTheDocument();
   });
 
   it('completes slash commands from the popup with the keyboard', async () => {
@@ -594,7 +771,7 @@ describe('brand refresh UX', () => {
     expect(lone.closest('button')).toBeNull();
   });
 
-  it('splits the context meter tooltip into instructions, tools and conversation', () => {
+  it('names the loaded tools in the context meter tooltip', () => {
     mount(
       baseState({
         usage: {
@@ -610,7 +787,6 @@ describe('brand refresh UX', () => {
       }),
     );
     const meter = screen.getByRole('button', { name: /Context 22% used/ });
-    expect(meter.title).toContain('About 400 for instructions, 1.5k for tools, 5.2k for the conversation.');
     expect(meter.title).toContain('Tools loaded in this chat: Git.');
   });
 
@@ -1073,7 +1249,7 @@ describe('response actions', () => {
         iteration: 1,
         maxIterations: 25,
         startedAt: Date.now(),
-        activity: { phase: 'streaming', label: 'Writing' },
+        activity: { since: Date.now(), phase: 'streaming', label: 'Writing' },
       },
     });
     expect(screen.getAllByRole('toolbar', { name: 'Response actions' })).toHaveLength(1);
@@ -1143,7 +1319,7 @@ describe('approval modes', () => {
         iteration: 1,
         maxIterations: 25,
         startedAt: Date.now(),
-        activity: { phase: 'awaiting_approval', label: 'npm', callId: 'c1' },
+        activity: { since: Date.now(), phase: 'awaiting_approval', label: 'npm', callId: 'c1' },
       },
       approvals: [
         {
@@ -1918,6 +2094,40 @@ describe('providers and the configuration file', () => {
     ).toBeInTheDocument();
   });
 
+  it('sets how a model reasons and says when the server refused it', async () => {
+    const [local, gateway] = twoProviders;
+    const refused = { ...gateway!, models: [{ ...gateway!.models[0]!, reasoning: { control: 'openai' as const }, reasoningRefused: true }] };
+    mount(baseState({ view: 'providers', providers: [local!, refused] }));
+    expect(screen.getByText('reasoning setting refused ×1')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Local' }));
+    await userEvent.selectOptions(screen.getByLabelText('Reasoning control for coder'), 'chat-template');
+    await userEvent.selectOptions(screen.getByLabelText('Reasoning effort for coder'), 'max');
+    expect(screen.getByRole('checkbox', { name: 'Send its reasoning back' })).toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
+    const saved = sent.find((m) => m.type === 'saveProvider');
+    expect(saved?.type === 'saveProvider' && saved.provider.models[0]).toMatchObject({
+      reasoning: { control: 'chat-template', effort: 'max', preserve: true },
+    });
+  });
+
+  it('checks what a server supports only after saying what it sends', async () => {
+    mount(baseState({ view: 'providers', providers: twoProviders }));
+    const card = screen.getByRole('region', { name: 'Local' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Check features' }));
+    expect(within(card).getByText(/Sends 6 short requests/)).toBeInTheDocument();
+    expect(sent.some((m) => m.type === 'checkProviderFeatures')).toBe(false);
+    await userEvent.click(within(card).getByRole('button', { name: 'Start check' }));
+    expect(sent).toContainEqual({ type: 'checkProviderFeatures', providerId: 'local', modelId: 'coder' });
+    const results = [{ id: 'cache' as const, state: 'no' as const, detail: 'No tokens reused.', advice: 'Ask for prefix caching.' }];
+    host({ type: 'providerFeatures', providerId: 'local', modelId: 'coder', results, running: true });
+    expect(within(card).getByRole('status')).toHaveTextContent('Checking coder: 1 of 5');
+    await userEvent.click(within(card).getByRole('button', { name: 'Stop' }));
+    expect(sent).toContainEqual({ type: 'stopProviderFeatures', providerId: 'local' });
+    host({ type: 'providerFeatures', providerId: 'local', modelId: 'coder', results, running: false, error: 'HTTP 401: bad key' });
+    expect(within(card).getByRole('listitem')).toHaveTextContent('Cache reuse · Not availableNo tokens reused.Ask for prefix caching.');
+    expect(within(card).getByRole('alert')).toHaveTextContent('HTTP 401');
+  });
+
   it('has no sync note without the file', () => {
     mount(baseState({ view: 'providers', providers: twoProviders }));
     expect(screen.queryByText(/In sync with/)).not.toBeInTheDocument();
@@ -2054,7 +2264,7 @@ describe('approval shortcuts', () => {
         iteration: 1,
         maxIterations: 25,
         startedAt: Date.now(),
-        activity: { phase: 'awaiting_approval', label: 'src/a.ts', callId: 'c1' },
+        activity: { since: Date.now(), phase: 'awaiting_approval', label: 'src/a.ts', callId: 'c1' },
       },
       approvals: [
         {
@@ -2113,7 +2323,12 @@ describe('approval shortcuts', () => {
     mount(editApproval());
     await arm();
     fireEvent.change(composer(), { target: { value: 'actually, wait' } });
+    // The text waits for the next step; the second Enter of a double press does not approve.
     fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(sent).toContainEqual({ type: 'send', text: 'actually, wait' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    await arm();
+    fireEvent.change(composer(), { target: { value: 'more' } });
     fireEvent.keyDown(composer(), { key: 'Escape' });
     fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
     // Enter on a focused button presses that button, never the approval.
@@ -2134,6 +2349,57 @@ describe('approval shortcuts', () => {
     expect(decisions()).toEqual([
       { type: 'approval', id: 'ap', approved: true, grant: 'session-edits', feedback: undefined },
     ]);
+  });
+
+  const question = () =>
+    editApproval({
+      approvals: [
+        {
+          id: 'q',
+          callId: 'c1',
+          toolName: 'ask_user',
+          title: 'Where?',
+          detail: { kind: 'question', question: 'Where?', options: [{ label: 'Env', detail: 'At start' }, { label: 'Table' }] },
+        },
+      ],
+    });
+
+  it('answers a question with a number, the arrows and Enter, or Escape to skip', async () => {
+    mount(question());
+    expect(screen.getByRole('region', { name: 'Question from Sovran' })).toHaveTextContent('Where?');
+    expect(screen.getByText(/Sovran asks: Where\? 1, Env\. 2, Table\./)).toBeInTheDocument();
+    fireEvent.keyDown(composer(), { key: '2' });
+    expect(decisions()).toEqual([]);
+    await arm();
+    fireEvent.keyDown(composer(), { key: '3' });
+    expect(decisions()).toEqual([]);
+    fireEvent.keyDown(composer(), { key: '2' });
+    fireEvent.keyDown(composer(), { key: 'ArrowUp' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    fireEvent.keyDown(composer(), { key: 'ArrowDown' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(decisions()).toEqual([
+      { type: 'approval', id: 'q', approved: true, answer: 'Table' },
+      { type: 'approval', id: 'q', approved: true, answer: 'Table' },
+      { type: 'approval', id: 'q', approved: true, answer: 'Env' },
+      { type: 'approval', id: 'q', approved: false },
+    ]);
+  });
+
+  it('answers a question with typed text, and leaves numbers in the text alone', async () => {
+    mount(question());
+    await arm();
+    fireEvent.change(composer(), { target: { value: 'use ' } });
+    fireEvent.keyDown(composer(), { key: '1' });
+    expect(decisions()).toEqual([]);
+    fireEvent.change(composer(), { target: { value: 'use both' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(decisions()).toEqual([{ type: 'approval', id: 'q', approved: true, answer: 'use both' }]);
+    expect(composer()).toHaveValue('');
+    fireEvent.change(composer(), { target: { value: '/compact now' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(sent).toContainEqual({ type: 'send', text: '/compact now' });
   });
 
   it('shows what the keys do in the input hint and announces them', () => {
@@ -2205,7 +2471,7 @@ describe('native Web approval', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: url, callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: url, callId: 'c1' },
         },
         approvals: [
           {
@@ -2255,7 +2521,7 @@ describe('native Git approvals', () => {
             iteration: 1,
             maxIterations: 25,
             startedAt: Date.now(),
-            activity: { phase: 'awaiting_approval', label: 'Git', callId: 'c1' },
+            activity: { since: Date.now(), phase: 'awaiting_approval', label: 'Git', callId: 'c1' },
           },
           approvals: [
             {
@@ -2345,7 +2611,7 @@ describe('diff view', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'big.ts', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'big.ts', callId: 'c1' },
         },
         approvals: [
           {
@@ -2706,6 +2972,43 @@ describe('MCP servers', () => {
     expect(within(card).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
     await userEvent.click(within(card).getByRole('button', { name: 'Configure remote replacement' }));
     expect(sent).toContainEqual({ type: 'addMcpIntegration', integration: 'grafana', profile: 'readonly' });
+  });
+
+  it('offers to allow the known reads of a managed integration, never by what the server says', async () => {
+    const tool = (name: string, known = {}): McpServerView['tools'][number] => ({ name, modelName: name, policy: 'ask', hints: ['read-only'], ...known });
+    const tools = [tool('issue_read', { knownRead: true }), tool('get_me', { knownRead: true }), tool('issue_write')];
+    await open([
+      { ...github, managed: { id: 'github', profile: 'collaboration', version: 'hosted-v1' }, tools },
+      { ...github, id: 'own', name: 'Own', tools: [tool('issue_read')] },
+    ]);
+    const card = screen.getByRole('region', { name: 'GitHub' });
+    await userEvent.click(within(card).getByText('Tool permissions'));
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow all read-only tools (2)' }));
+    expect(sent).toContainEqual({ type: 'allowMcpReadTools', id: 'github' });
+    const own = screen.getByRole('region', { name: 'Own' });
+    await userEvent.click(within(own).getByText('Tool permissions'));
+    expect(within(own).queryByRole('button', { name: /Allow all/ })).not.toBeInTheDocument();
+  });
+
+  it('offers an update for a connection saved with another version, instead of connecting or trying again', async () => {
+    await open([
+      {
+        ...github,
+        id: 'browser',
+        name: 'Browser',
+        status: 'error',
+        error: 'Sovran now uses another version.',
+        auth: { type: 'none' },
+        transport: 'stdio',
+        managed: { id: 'playwright', profile: 'isolated', version: '0.0.1' },
+        tools: [],
+      },
+    ]);
+    const card = screen.getByRole('region', { name: 'Browser' });
+    expect(within(card).getByText(/this connection has 0\.0\.1/)).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: /Try again|Install dependencies/ })).not.toBeInTheDocument();
+    await userEvent.click(within(card).getByRole('button', { name: 'Update' }));
+    expect(sent).toContainEqual({ type: 'updateMcpIntegration', id: 'browser' });
   });
 
   it('connects external OpenSearch without a proxy token and offers an optional token action', async () => {
@@ -3084,7 +3387,7 @@ describe('MCP servers', () => {
           iteration: 1,
           maxIterations: 25,
           startedAt: Date.now(),
-          activity: { phase: 'awaiting_approval', label: 'Create issue · GitHub', callId: 'c1' },
+          activity: { since: Date.now(), phase: 'awaiting_approval', label: 'Create issue · GitHub', callId: 'c1' },
         },
         approvals: [
           {
@@ -3168,12 +3471,12 @@ describe('MCP servers', () => {
 
 describe('transcript updates of unchanged turns', () => {
   // Turns are memoized: these change what an earlier turn shows without replacing its messages.
-  const run = (activity: NonNullable<AppState['run']>['activity']): AppState['run'] => ({
+  const run = (activity: Omit<NonNullable<AppState['run']>['activity'], 'since'>): AppState['run'] => ({
     sessionId: 's',
     iteration: 2,
     maxIterations: 25,
     startedAt: Date.now(),
-    activity,
+    activity: { since: Date.now(), ...activity },
   });
   const session = (): AppState['session'] => ({
     id: 's',
@@ -3242,7 +3545,7 @@ describe('transcript updates of unchanged turns', () => {
         ],
       },
     });
-    expect(within(row()).getByRole('img', { name: 'Waiting for approval' })).toBeInTheDocument();
+    expect(within(row()).getByRole('img', { name: 'Waiting for you' })).toBeInTheDocument();
   });
 
   it('keeps an earlier row open while a later reply streams', async () => {

@@ -2,6 +2,10 @@
  * Host ⇄ webview contract. The host is authoritative; the webview renders `AppState` and sends intents.
  * Every webview → host message is validated with `webviewMessageSchema` before it is handled.
  */
+import type { TaskItem } from './taskList';
+import { reasoningSchema } from '../core/config/providerSchemas';
+import type { FeatureResult } from './features';
+import type { ReasoningOptions } from '../core/providers/reasoning';
 import { z } from 'zod';
 import { TOOL_GROUP_PATTERN } from '../core/tools/groups';
 import { hasShellMetacharacters } from '../core/permissions/shell';
@@ -62,6 +66,9 @@ export interface ModelView {
   fim?: 'llama.cpp-infill';
   /** What Sovran learned at runtime (e.g. downgraded to prompted tools). */
   learnedToolMode?: 'native' | 'prompted';
+  reasoning?: ReasoningOptions;
+  /** The server refused this reasoning setting, so it is not sent. */
+  reasoningRefused?: boolean;
 }
 
 export interface ProviderView {
@@ -103,7 +110,16 @@ export interface RunView {
   iteration: number;
   maxIterations: number;
   startedAt: number;
-  activity: { phase: ActivityPhase; label: string; toolName?: string; callId?: string };
+  activity: {
+    phase: ActivityPhase;
+    label: string;
+    toolName?: string;
+    callId?: string;
+    /** When this activity began. */
+    since: number;
+    /** The size of the request the model is reading, only until the first part of its reply arrives. */
+    tokens?: number;
+  };
 }
 
 export type ApprovalDetailView =
@@ -111,8 +127,17 @@ export type ApprovalDetailView =
   | { kind: 'web'; url: string }
   | { kind: 'edit'; path: string; isNew: boolean; diff: string; added: number; removed: number }
   /** `allowPrefix` is the suggested "always allow" entry, or null when this command can never be allow-listed. */
-  | { kind: 'command'; command: string; cwd: string; warnings: string[]; allowPrefix: string | null }
+  | {
+      kind: 'command';
+      command: string;
+      cwd: string;
+      warnings: string[];
+      allowPrefix: string | null;
+      /** The only part of a longer command that asks: what an "always allow" entry must cover. */
+      asksFor?: string;
+    }
   | { kind: 'read'; path: string; reason: string }
+  | { kind: 'question'; question: string; options: { label: string; detail?: string }[] }
   | {
       kind: 'mcp';
       server: string;
@@ -197,6 +222,10 @@ export interface ContextUsageView {
   tokens: number;
   contextWindow: number;
   source: 'estimate' | 'server';
+  /** Prompt tokens the server reused from its cache, when it says so. */
+  cachedTokens?: number;
+  /** Old tool results left out of the last request to make room. */
+  resultsLeftOut?: number;
   /** Estimated split of the last request into instructions, tool definitions and conversation. */
   breakdown?: ContextBreakdown;
 }
@@ -238,6 +267,8 @@ export interface SettingsView {
   /** Approval mode a new window starts in (`sovran.approvals.mode`). */
   defaultApprovalMode: ApprovalMode;
   allowedCommands: string[];
+  /** Commands that only read run without asking (`sovran.approvals.allowReadOnlyCommands`). */
+  allowReadOnlyCommands: boolean;
   /** Commands that always ask, like the built-in guardrails (`sovran.approvals.alwaysAskCommands`). */
   alwaysAskCommands: AlwaysAskCommandView[];
   disabledTools: string[];
@@ -250,6 +281,7 @@ export interface SettingsView {
   openDiffOnProposal: boolean;
   includeActiveEditor: boolean;
   autoCompact: boolean;
+  compactAtPercent: number;
   projectInstructions: boolean;
   maxToolResultChars: number;
   persistSessions: boolean;
@@ -270,6 +302,8 @@ export interface McpToolView {
   policy: McpToolPolicy;
   hints: McpToolHint[];
   requiresApproval?: true;
+  /** Sovran itself knows it as a read (`integrationToolReads`). */
+  knownRead?: true;
 }
 
 /** A configured MCP server and how it is doing. Tokens never reach the webview: only `hasToken`. */
@@ -331,6 +365,10 @@ export interface AppState {
   session: CurrentSessionView | null;
   run: RunView | null;
   approvals: ApprovalView[];
+  /** A message written while the chat works, sent at its next step. */
+  waiting: { text: string; files: number } | null;
+  /** The steps of the request in progress, while some are left. */
+  tasks: TaskItem[] | null;
   context: ComposerContextView;
   grants: { edits: boolean };
   usage: ContextUsageView | null;
@@ -384,10 +422,14 @@ export type HostMessage =
     }
   | { type: 'toolOutput'; sessionId: string; callId: string; chunk: string }
   | { type: 'notice'; id: string; level: 'info' | 'warning' | 'error'; message: string }
+  /** "Check features": the results so far, and whether more follow. `error`: the server could not be used. */
+  | { type: 'providerFeatures'; providerId: string; modelId: string; results: FeatureResult[]; running: boolean; error?: string }
   | { type: 'providerTest'; requestId: string; providerId: string; result: ProviderTestResult }
   /** Answers a `saveProvider` that carried a requestId; a `providerTest` for the same request follows. */
   | { type: 'providerSaved'; requestId: string; providerId: string }
   | { type: 'focusComposer'; text?: string }
+  /** A message that was not sent goes back in the input, before what is written there. */
+  | { type: 'returnText'; text: string }
   | { type: 'fileSuggestions'; requestId: string; items: FileSuggestionView[] }
   /** Answers `listDirectory`. */
   | { type: 'directoryListing'; requestId: string; listing: DirectoryListingView };
@@ -462,6 +504,7 @@ export const providerInputSchema = z.object({
         contextWindow: z.number().int().min(1024).max(10_000_000).optional(),
         maxOutputTokens: z.number().int().min(64).max(1_000_000).optional(),
         toolMode: z.enum(['auto', 'native', 'prompted', 'none']).optional(),
+        reasoning: reasoningSchema.optional(),
         fim: z.literal('llama.cpp-infill').optional(),
       }),
     )
@@ -506,6 +549,7 @@ export const settingUpdateSchema = z.discriminatedUnion('key', [
     value: z.array(nativeToolName).max(200),
   }),
   z.object({ key: z.literal('approvals.mode'), value: approvalModeSchema }),
+  z.object({ key: z.literal('approvals.allowReadOnlyCommands'), value: z.boolean() }),
   z.object({ key: z.literal('approvals.allowedCommands'), value: z.array(allowEntry).max(200) }),
   z.object({ key: z.literal('approvals.alwaysAskCommands'), value: z.array(alwaysAskEntry).max(100) }),
   z.object({
@@ -518,6 +562,7 @@ export const settingUpdateSchema = z.discriminatedUnion('key', [
   z.object({ key: z.literal('diff.openOnProposal'), value: z.boolean() }),
   z.object({ key: z.literal('context.includeActiveEditor'), value: z.boolean() }),
   z.object({ key: z.literal('context.autoCompact'), value: z.boolean() }),
+  z.object({ key: z.literal('context.compactAtPercent'), value: z.number().int().min(50).max(95) }),
   z.object({ key: z.literal('context.projectInstructions'), value: z.boolean() }),
   z.object({ key: z.literal('context.maxToolResultChars'), value: z.number().int().min(2000).max(200_000) }),
   z.object({ key: z.literal('sessions.persist'), value: z.boolean() }),
@@ -531,6 +576,8 @@ export type NativeToolSetting = Extract<SettingKey, 'tools.disabled' | 'tools.fo
 
 export const webviewMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready') }),
+  z.object({ type: z.literal('editWaiting') }),
+  z.object({ type: z.literal('removeWaiting') }),
   z.object({ type: z.literal('send'), text: z.string().min(1).max(200_000) }),
   z.object({ type: z.literal('cancel') }),
   z.object({
@@ -539,6 +586,8 @@ export const webviewMessageSchema = z.discriminatedUnion('type', [
     approved: z.boolean(),
     grant: z.literal('session-edits').optional(),
     feedback: z.string().max(4000).optional(),
+    /** The answer to a question. */
+    answer: z.string().max(200_000).optional(),
     /** Adds this prefix to the allowed commands before running (the host checks it matches the command). */
     allowCommand: allowEntry.optional(),
     /** Runs the MCP tool and stops asking for it ("Always allow"). */
@@ -603,6 +652,9 @@ export const webviewMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('saveProvider'), provider: providerInputSchema, requestId: id.optional() }),
   z.object({ type: z.literal('deleteProvider'), id: providerId }),
   z.object({ type: z.literal('testProvider'), requestId: id, providerId }),
+  /** Tries what the server supports with a few requests to a model; `stopProviderFeatures` ends it. */
+  z.object({ type: z.literal('checkProviderFeatures'), providerId, modelId: z.string().min(1).max(200) }),
+  z.object({ type: z.literal('stopProviderFeatures'), providerId }),
   z.object({ type: z.literal('setApiKey'), providerId }),
   z.object({ type: z.literal('openSettings') }),
   /** Opens `~/.sovran/config.yaml` in an editor, creating it from a commented template when it does not exist. */
@@ -621,6 +673,8 @@ export const webviewMessageSchema = z.discriminatedUnion('type', [
     profile: z.enum(INTEGRATION_PROFILES),
   }),
   z.object({ type: z.literal('installMcpIntegration'), integration: z.enum(INTEGRATION_IDS) }),
+  z.object({ type: z.literal('updateMcpIntegration'), id: mcpId }),
+  z.object({ type: z.literal('allowMcpReadTools'), id: mcpId }),
   z.object({ type: z.literal('installMcpPlaywrightBrowser'), id: mcpId }),
   z.object({
     type: z.literal('setMcpBrowserConnection'),

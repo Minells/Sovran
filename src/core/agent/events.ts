@@ -25,17 +25,22 @@ export type AgentEvent =
       budgetTokens: number;
       contextWindow: number;
       breakdown?: ContextBreakdown;
+      /** Old tool results replaced by a note to make room. */
+      resultsLeftOut?: number;
       sources?: ContextSource[];
     }
-  | { type: 'usage'; promptTokens?: number; completionTokens?: number }
+  /** What the server counted for one request, once per reply. */
+  | { type: 'usage'; promptTokens?: number; completionTokens?: number; cachedTokens?: number }
   /** `detail` explains individual units, e.g. `git.changes: "committa"`. */
   | { type: 'tools_loaded'; units: string[]; reason: ToolLoadReason; detail?: string[] }
   /** Units dropped when the chat's units were chosen afresh (another model, or after a compaction). */
   | { type: 'tools_unloaded'; units: string[] }
+  | { type: 'tasks' }
   | { type: 'compaction_started' }
   | { type: 'compacted'; compaction: CompactionState };
 
-export type RunEndReason = 'completed' | 'cancelled' | 'max_iterations' | 'error';
+/** `continued`: the user wrote something meanwhile, and a new run takes over with that message. */
+export type RunEndReason = 'completed' | 'continued' | 'cancelled' | 'max_iterations' | 'error';
 
 export interface RunOutcome {
   reason: RunEndReason;

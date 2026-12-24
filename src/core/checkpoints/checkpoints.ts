@@ -57,6 +57,7 @@ export class CheckpointRecorder implements WorkspacePort {
   readonly isDirty: WorkspacePort['isDirty'];
   readonly dirtyFiles: WorkspacePort['dirtyFiles'];
   readonly diagnostics: WorkspacePort['diagnostics'];
+  readonly fileErrors: WorkspacePort['fileErrors'];
   readonly querySemantic: WorkspacePort['querySemantic'];
 
   /** `onChange` runs after every write or delete, so the host can save the checkpoint while the run is going. */
@@ -69,6 +70,7 @@ export class CheckpointRecorder implements WorkspacePort {
     this.isDirty = inner.isDirty?.bind(inner);
     this.dirtyFiles = inner.dirtyFiles?.bind(inner);
     this.diagnostics = inner.diagnostics?.bind(inner);
+    this.fileErrors = inner.fileErrors?.bind(inner);
     this.querySemantic = inner.querySemantic?.bind(inner);
   }
 

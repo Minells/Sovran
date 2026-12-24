@@ -126,9 +126,13 @@ export class MemoryWorkspace implements WorkspacePort {
 }
 
 export class FakeProcess implements ProcessPort {
+  /** Set by tests of read-only commands; without it every command asks, as on Windows. */
+  findsPrograms?: ProcessPort['findsPrograms'];
+  readOnly: boolean[] = [];
   commands: Array<{ command: string; cwd: string }> = [];
   constructor(private readonly result: Partial<ProcessResult> = {}) {}
-  async run(command: string, options: { cwd: string; onOutput?: (c: string) => void }): Promise<ProcessResult> {
+  async run(command: string, options: { cwd: string; readOnly?: boolean; onOutput?: (c: string) => void }): Promise<ProcessResult> {
+    this.readOnly.push(!!options.readOnly);
     this.commands.push({ command, cwd: options.cwd });
     const output = this.result.output ?? `ran ${command}`;
     options.onOutput?.(output);

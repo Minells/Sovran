@@ -331,6 +331,39 @@ exports.run = async function run() {
       await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   });
+  await test('an edit reports the TypeScript errors it causes, in files no tab shows', async () => {
+    const { editFiles } = require(process.env.SOVRAN_TEST_DIAGNOSTICS_MODULE);
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
+    const dir = await fs.mkdtemp(path.join(root, 'sovran-edit-'));
+    const rel = (name) => `${path.basename(dir)}/${name}`;
+    try {
+      await fs.writeFile(path.join(dir, 'tsconfig.json'), '{ "compilerOptions": { "strict": true }, "include": ["*.ts"] }');
+      await fs.writeFile(path.join(dir, 'a.ts'), 'export function size(text: string) {\n  return text.length;\n}\n');
+      await fs.writeFile(path.join(dir, 'b.ts'), "import { size } from './a';\nexport const old: number = 'was wrong';\nexport const n = size('x');\n");
+      const edit = (file, from, to) => ({ tool: 'edit_file', args: { path: rel(file), old_string: from, new_string: to } });
+      const [, ownError, importerError, fixed, created, plain] = await editFiles([
+        { tool: 'read_file', args: { path: rel('b.ts') } },
+        edit('a.ts', 'text.length;', 'text.size;'),
+        edit('a.ts', 'text.size;', 'text.length;'),
+        edit('a.ts', 'size(text: string)', 'size(text: string, min: number)'),
+        { tool: 'write_file', args: { path: rel('c.ts'), content: 'const a: string = 1;\nexport { a };\n' } },
+        { tool: 'write_file', args: { path: rel('notes.txt'), content: 'hello\n' } },
+      ], path.join(dir, 'a.ts'));
+      console.log(`    edits took ${[ownError, importerError, fixed, created, plain].map((r) => r.ms).join(', ')} ms`);
+      assert.match(ownError.content, /1 new error after this edit:\n[^\n]*a\.ts:2: Property 'size' does not exist/);
+      assert.match(ownError.content, /2 \+ {2}return text\.size;/);
+      assert.ok(!importerError.content.includes('new error'), importerError.content);
+      // The file that imports it was read in this request; its older error is not news.
+      assert.match(fixed.content, /1 new error after this edit:\n[^\n]*b\.ts:3: Expected 2 arguments/);
+      assert.match(created.content, /c\.ts:1: Type 'number' is not assignable/);
+      assert.ok(!plain.content.includes('new error'));
+      assert.strictEqual(vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.label === 'a.ts').length, 0);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
   await test('native Web adapters load the packaged worker and read only the controlled fixture', async () => {
     const http = require('node:http');
     const path = require('node:path');

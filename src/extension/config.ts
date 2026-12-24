@@ -5,7 +5,8 @@ import { mergeMcpEntries, parseMcpServers, type McpServerConfig } from '../core/
 import { ALWAYS_ASK_LIMITS, type AlwaysAskCommand } from '../core/permissions/commands';
 import type { ApprovalMode } from '../core/permissions/policy';
 import type { Logger } from '../core/ports';
-import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
+import { reasoningSchema, sessionHeaderSchema } from '../core/config/providerSchemas';
+import { DEFAULT_COMPACT_AT, DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_RESULT_CHARS } from '../core/context/scaling';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../core/providers/limits';
 import type { ProviderConfig } from '../core/providers/types';
 import type { NativeToolSetting, SettingKey, SettingUpdate, SettingsView } from '../shared/protocol';
@@ -45,6 +46,7 @@ const modelSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   toolMode: z.enum(['auto', 'native', 'prompted', 'none']).optional(),
   vision: z.boolean().optional(),
+  reasoning: reasoningSchema.optional(),
   fim: z.literal('llama.cpp-infill').optional(),
 });
 
@@ -55,6 +57,7 @@ const providerSchema = z.object({
   auth: z.object({ type: z.enum(['none', 'bearer', 'header']), headerName: z.string().optional() }).optional(),
   headers: z.record(z.string(), z.string()).optional(),
   timeoutSeconds: z.number().min(5).max(1800).optional(),
+  sessionHeader: sessionHeaderSchema.optional(),
   models: z.array(modelSchema).optional(),
 });
 
@@ -223,6 +226,7 @@ export function readSettings(): HostSettings {
         allowedCommands: userSetting<string[]>('approvals.allowedCommands', []).filter(
           (c) => typeof c === 'string',
         ),
+        allowReadOnlyCommands: userSetting('approvals.allowReadOnlyCommands', true),
         alwaysAskCommands: readAlwaysAskCommands(),
         protectedPaths,
       },
@@ -236,6 +240,7 @@ export function readSettings(): HostSettings {
       },
       defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
       defaultMaxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+      compactAt: Math.min(95, Math.max(50, setting('context.compactAtPercent', DEFAULT_COMPACT_AT * 100))) / 100,
       toolLoading: userSetting<string>('tools.loading', 'auto') === 'all' ? 'all' : 'auto',
       adaptive: {
         maxIterations: !isSet('agent.maxIterations'),
@@ -266,6 +271,7 @@ const WORKSPACE_OVERRIDABLE: readonly SettingKey[] = [
   'diff.openOnProposal',
   'context.includeActiveEditor',
   'context.autoCompact',
+  'context.compactAtPercent',
   'context.projectInstructions',
   'context.maxToolResultChars',
   'sessions.persist',
@@ -282,6 +288,7 @@ export function readSettingsView(s: HostSettings = readSettings()): SettingsView
     autocompleteEnabled: readAutocompleteEnabled(),
     defaultApprovalMode: s.agent.policy.approvalMode,
     allowedCommands: [...s.agent.policy.allowedCommands],
+    allowReadOnlyCommands: s.agent.policy.allowReadOnlyCommands === true,
     alwaysAskCommands: (s.agent.policy.alwaysAskCommands ?? []).map((c) => ({ ...c })),
     disabledTools: [...(s.agent.policy.disabledTools ?? [])],
     forceAskTools: [...(s.agent.policy.forceAskTools ?? [])],
@@ -293,6 +300,7 @@ export function readSettingsView(s: HostSettings = readSettings()): SettingsView
     openDiffOnProposal: s.openDiffOnProposal,
     includeActiveEditor: s.includeActiveEditor,
     autoCompact: s.autoCompact,
+    compactAtPercent: Math.round((s.agent.compactAt ?? DEFAULT_COMPACT_AT) * 100),
     projectInstructions: s.projectInstructions,
     maxToolResultChars: s.agent.tools.maxToolResultChars,
     persistSessions: s.persistSessions,

@@ -21,6 +21,8 @@ const TOOLS: Record<string, ToolInfo> = {
   edit_file: { icon: 'edit', done: 'Edited', doing: 'Editing' },
   apply_diff: { icon: 'diff', done: 'Edited', doing: 'Editing' },
   execute_terminal: { icon: 'terminal', done: 'Ran', doing: 'Running' },
+  ask_user: { icon: 'question', done: 'Asked', doing: 'Asking' },
+  update_tasks: { icon: 'checklist', done: 'Updated the task list', doing: 'Updating the task list' },
   load_tools: { icon: 'extensions', done: 'Loaded', doing: 'Loading' },
 };
 
@@ -78,6 +80,8 @@ export function toolTarget(name: string, rawArgs: string): string {
       return pick('query');
     case 'execute_terminal':
       return pick('command');
+    case 'ask_user':
+      return pick('question');
     case 'get_workspace_info':
       return 'workspace';
     case 'get_active_editor_context':
@@ -109,6 +113,9 @@ export function dayGroup(ts: number, now = new Date()): string {
   if (ts >= start - 7 * 86_400_000) return 'Previous 7 days';
   return 'Older';
 }
+
+export const fmtTokens = (n: number) =>
+  n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));

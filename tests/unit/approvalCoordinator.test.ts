@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SHELL_OPERATORS_HINT } from '../../src/core/permissions/commands';
 import type { ApprovalRequest } from '../../src/core/ports';
 
 const shown = vi.hoisted(() => ({ messages: [] as string[], context: [] as unknown[] }));
@@ -70,6 +71,20 @@ describe('ApprovalCoordinator', () => {
     await expect(answer).rejects.toThrow('cancelled');
     expect(t.approvals.awaitingSessions().size).toBe(0);
     await expect(t.approvals.request('s1', command('b'), abort.signal)).rejects.toThrow('cancelled');
+  });
+
+  it('offers and saves only the part of a longer command that asks', async () => {
+    const t = setup();
+    const request = command('a', 'npm test 2>&1 | tail -20');
+    request.detail = { kind: 'command', command: request.title, cwd: '.', warnings: [SHELL_OPERATORS_HINT], asksFor: 'npm test' };
+    const answer = t.approvals.request('s1', request, new AbortController().signal);
+    expect(t.approvals.viewsFor('s1')[0]!.detail).toMatchObject({
+      allowPrefix: 'npm test',
+      warnings: ['Only "npm test" needs your approval: the rest only reads or is already allowed.'],
+    });
+    await t.approvals.resolve('a', { approved: true }, 'npm test');
+    await answer;
+    expect(t.allowed).toEqual(['npm test']);
   });
 
   it('saves "always allow" only when the entry matches the approved command', async () => {

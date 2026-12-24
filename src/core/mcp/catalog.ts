@@ -76,6 +76,7 @@ export interface IntegrationDefinition {
   defaultProfile: IntegrationProfile;
   profiles: readonly IntegrationProfile[];
 }
+const GITLAB_READ_ONLY = 'X-Gitlab-Mcp-Server-Read-Only';
 export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   {
     id: 'gitlab',
@@ -90,7 +91,10 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
       url: 'https://gitlab.com/api/v4/mcp',
       configurableInstance: true,
       token: 'required',
-      headers: (profile) => ({ 'X-Gitlab-Enabled-Mcp-Server-Tools': gitlabTools(profile).join(',') }),
+      headers: (profile) => ({
+        'X-Gitlab-Enabled-Mcp-Server-Tools': gitlabTools(profile).join(','),
+        ...(profile === 'readonly' ? { [GITLAB_READ_ONLY]: 'true' } : {}),
+      }),
     },
     defaultProfile: 'readonly',
     profiles: ['readonly', 'collaboration'],
@@ -162,7 +166,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
     version: 'remote-v1',
     documentation: 'https://github.com/grafana/mcp-grafana/tree/v2.3.0',
     requirements:
-      'An operator-managed Streamable HTTP MCP endpoint, compatible with mcp-grafana 2.3.0. Configure Grafana URL and service account permissions on that server. No local installation.',
+      'An operator-managed Streamable HTTP MCP endpoint, compatible with mcp-grafana 2.3.0 or later. Configure Grafana URL and service account permissions on that server. No local installation.',
     remote: { url: '', configurableEndpoint: true, token: 'required' },
     security:
       'Use an MCP caller bearer token, not the Grafana service account token. The operator controls Grafana credentials, TLS and telemetry. Writes require approval; forced dashboard overwrite is blocked.',
@@ -228,6 +232,30 @@ export function integrationMigrationProblem(managed: ManagedIntegration | undefi
     (managed.version !== 'remote-v1' || managed.executable !== undefined || managed.instanceUrl !== undefined)
   )
     return `${integration(managed.id).name} now requires a remote MCP endpoint. This saved local connection is disabled. Configure a replacement from the catalog with an MCP gateway token; existing service tokens are not transferred.`;
+}
+
+/** The version saved with a connection when the catalog has moved to another one, and its settings still apply. */
+export function outdatedIntegration(managed: ManagedIntegration | undefined): string | undefined {
+  if (!managed || managed.id === 'sentry') return;
+  const item = integration(managed.id);
+  return item.package && managed.version !== item.version && item.profiles.includes(managed.profile)
+    ? managed.version
+    : undefined;
+}
+
+/**
+ * The headers of a hosted integration, when the saved ones are those Sovran asked for: today, or before it also asked
+ * GitLab for a read-only session. Anything else was changed by hand and is refused.
+ */
+export function integrationRequestHeaders(
+  managed: ManagedIntegration,
+  saved: Record<string, string> = {},
+): Record<string, string> | undefined {
+  const headers = integration(managed.id).remote?.headers?.(managed.profile) ?? {};
+  const same = Object.entries(headers).every(
+    ([key, value]) => saved[key] === value || (key === GITLAB_READ_ONLY && saved[key] === undefined),
+  );
+  return same && Object.keys(saved).every((key) => key in headers) ? headers : undefined;
 }
 
 export function supportedNode(id: IntegrationId, version: string): boolean {
@@ -314,6 +342,10 @@ export function integrationArguments(managed: ManagedIntegration): string[] {
   const problem = integrationMigrationProblem(managed);
   if (problem) throw new Error(problem);
   const item = integration(managed.id);
+  if (outdatedIntegration(managed))
+    throw new Error(
+      `Sovran now uses ${item.name} ${item.version}, and this connection was saved with ${managed.version}. Select Update on its card in Settings → Tools.`,
+    );
   if (item.version !== managed.version || !item.profiles.includes(managed.profile))
     throw new Error(
       'This integration version or profile is unavailable. Add the current catalog entry instead.',
@@ -346,6 +378,9 @@ export function integrationArguments(managed: ManagedIntegration): string[] {
     return [
       ...browserConnectionArguments(managed),
       '--no-webmcp',
+      // Sovran asks for the page itself and shortens it (ADR-046).
+      '--snapshot-mode',
+      'none',
       '--image-responses',
       'omit',
       '--redact-url-params',
@@ -545,6 +580,7 @@ const PLAYWRIGHT_TOOLS = [
   'browser_navigate',
   'browser_navigate_back',
   'browser_snapshot',
+  'browser_find',
   'browser_click',
   'browser_type',
   'browser_fill_form',
@@ -591,6 +627,8 @@ const GRAFANA_READ_TOOLS = [
   'query_loki_logs',
   'query_loki_stats',
 ];
+const GRAFANA_DASHBOARD_READS = ['get_dashboard_by_uid', 'get_annotations', 'get_annotation_tags'];
+const TERRAFORM_APPLY_READS = ['get_apply_details', 'get_apply_logs'];
 const TERRAFORM_REGISTRY_TOOLS = [
   'search_provider_docs',
   'get_provider_details',
@@ -616,7 +654,7 @@ const terraformTools = (profile: IntegrationProfile) =>
         ...TERRAFORM_REGISTRY_TOOLS,
         ...TERRAFORM_HCP_READ_TOOLS,
         ...(profile === 'hcp-operations'
-          ? ['get_apply_details', 'get_apply_logs', ...integrationWriteTools('terraform', profile)]
+          ? [...TERRAFORM_APPLY_READS, ...integrationWriteTools('terraform', profile)]
           : []),
       ]
     : TERRAFORM_REGISTRY_TOOLS;
@@ -667,7 +705,7 @@ export function integrationToolAllowed(managed: ManagedIntegration | undefined, 
       return [
         ...GRAFANA_READ_TOOLS,
         ...(managed.profile === 'collaboration'
-          ? ['get_dashboard_by_uid', 'get_annotations', 'get_annotation_tags']
+          ? GRAFANA_DASHBOARD_READS
           : []),
         ...integrationWriteTools(managed.id, managed.profile),
       ].includes(tool);
@@ -680,6 +718,40 @@ export function integrationToolAllowed(managed: ManagedIntegration | undefined, 
   }
 }
 
+const BROWSER_READ_TOOLS = [
+  'browser_snapshot',
+  'browser_find',
+  'browser_console_messages',
+  'browser_network_requests',
+  'list_pages',
+  'take_snapshot',
+  'list_console_messages',
+  'get_console_message',
+  'list_network_requests',
+  'get_network_request',
+  'performance_analyze_insight',
+];
+const KNOWN_READS: Partial<Record<IntegrationId, readonly string[]>> = {
+  playwright: BROWSER_READ_TOOLS,
+  devtools: BROWSER_READ_TOOLS,
+  context7: Object.keys(CONTEXT7_TOOLS),
+  github: [...GITHUB_READ_TOOLS, ...GITHUB_DEVELOPER_READ],
+  gitlab: GITLAB_READ_TOOLS,
+  grafana: [...GRAFANA_READ_TOOLS, ...GRAFANA_DASHBOARD_READS],
+  terraform: [...TERRAFORM_REGISTRY_TOOLS, ...TERRAFORM_HCP_READ_TOOLS, ...TERRAFORM_APPLY_READS],
+  opensearch: OPENSEARCH_READ_TOOLS,
+};
+
+/** Tools Sovran itself knows as reads. What a server says about its own tools is not enough (ADR-031). */
+export function integrationToolReads(managed: ManagedIntegration | undefined, tool: string): boolean {
+  return (
+    !!managed &&
+    integrationToolAllowed(managed, tool) &&
+    !integrationToolRequiresApproval(managed, tool) &&
+    !!KNOWN_READS[managed.id]?.includes(tool)
+  );
+}
+
 export function reviewedToolDescription(
   managed: ManagedIntegration | undefined,
   tool: string,
@@ -688,6 +760,9 @@ export function reviewedToolDescription(
   if (writeDescription) return writeDescription;
   return managed?.id === 'context7' && Object.hasOwn(CONTEXT7_TOOLS, tool) ? CONTEXT7_TOOLS[tool] : undefined;
 }
+export const isManagedBrowser = (managed: ManagedIntegration | undefined) =>
+  managed?.id === 'playwright' || managed?.id === 'devtools';
+
 /** Managed browser tools return text; saving a result to a caller-selected host path is outside these profiles. */
 export function integrationCallProblem(
   managed: ManagedIntegration | undefined,
@@ -708,8 +783,8 @@ export function integrationCallProblem(
     (typeof args.expectedHeadSha !== 'string' || !/^[0-9a-f]{40}$/i.test(args.expectedHeadSha))
   )
     return 'Read the pull request first and provide its full head commit SHA as expectedHeadSha.';
-  if (!managed || !['playwright', 'devtools'].includes(managed.id)) return;
-  if (['filename', 'filePath'].some((key) => args[key] !== undefined))
+  if (!isManagedBrowser(managed)) return;
+  if (['filename', 'filePath', 'requestFilePath', 'responseFilePath'].some((key) => args[key] !== undefined))
     return 'Managed browser tools cannot save results to a caller-selected path. Request an inline result instead.';
   if (['browser_navigate', 'new_page'].includes(tool)) {
     try {

@@ -15,7 +15,7 @@ local, self-hosted, or behind your company's AI gateway.</p>
   <img src="../media/screenshots/conversation-light.png" width="380" alt="Sovran in a light theme">
 </p>
 
-> **Status: preview (0.1).** The core engine, tools, UI and security controls are implemented and covered by automated
+> **Status: pre-release (1.3).** The core engine, tools, UI and security controls are implemented and covered by automated
 > tests. Real-world compatibility testing against every server type is ongoing. See [Known limitations](#known-limitations).
 
 ---
@@ -27,7 +27,7 @@ Most AI coding tools assume a specific vendor, a cloud account or a separate edi
 - **Your models.** Sovran works with any OpenAI-compatible Chat Completions endpoint, including Ollama, LM Studio, vLLM, LiteLLM, llama.cpp, LocalAI and internal gateways.
 - **Your infrastructure.** The extension talks directly to your endpoint. There is no Sovran server, no account and no telemetry.
 - **Your code.** Nothing leaves your machine except the requests you send to endpoints you configured.
-- **Your control.** By default every file change is previewed in VS Code's diff editor and every command needs your approval. When you trust the task, Auto-edit and Auto hand over more, while guardrails in code still stop risky actions. Plan mode is read-only by construction, not by prompt.
+- **Your control.** By default every file change is previewed in VS Code's diff editor and every command that does more than read needs your approval. When you trust the task, Auto-edit and Auto hand over more, while guardrails in code still stop risky actions. Plan mode is read-only by construction, not by prompt.
 
 ## Features
 
@@ -44,13 +44,15 @@ Core workspace tools include:
 | `read_file` | Reads a file or a line range of it |
 | `list_directory` | Lists the contents of a folder |
 | `find_files` | Finds files by glob pattern |
-| `search_files` | Searches file contents for text or a regular expression |
+| `search_files` | Searches file contents for text or a regular expression. With a window of 128K tokens or more it also shows two lines around each match |
 | `get_workspace_info` | Reports the workspace layout, OS, shell and git branch |
 | `get_active_editor_context` | Reads the open file, selection, tabs and diagnostics |
 | `write_file` | Creates a new file or replaces one |
-| `edit_file` | Replaces one exact piece of text in a file |
-| `apply_diff` | Applies several exact edits to one file at once |
-| `execute_terminal` | Runs a shell command after you approve it |
+| `edit_file` | Replaces one piece of text in a file. Small differences in how it was copied (indentation, spaces at the end of a line, typographic quotes) are tolerated when only one place matches |
+| `apply_diff` | Applies several edits of this kind to one file at once |
+| `execute_terminal` | Runs a shell command after you approve it, or directly when it only reads |
+| `ask_user` | Asks you a question with ready answers |
+| `update_tasks` | Keeps the list of steps of a longer request, with a window of 32K tokens or more |
 
 **Semantic navigation.** In a trusted workspace, Plan and Act can list named symbols in a file with
 `list_document_symbols`, locate a definition with `go_to_definition`, and find usages with `find_references`.
@@ -144,8 +146,16 @@ mode. See [MCP servers](#mcp-servers).
 | | Ask (default) | Auto-edit | Auto |
 |---|---|---|---|
 | File changes | Diff review for each | Applied without asking | Applied without asking |
-| Commands | Approve each (allowed commands run directly) | Approve each | Run without asking |
+| Commands that only read (`git status`, `ls src \| head`) | Run without asking | Run without asking | Run without asking |
+| Other commands | Approve each (allowed commands run directly) | Approve each | Run without asking |
 | Protected files, risky commands | Ask | Ask | **Still ask** |
+
+**Commands that only read.** `git status`, `ls`, `grep`, `sed -n` or `find`, also joined with `|`, `&&` and `;`, run
+without asking when Sovran understands the whole command and every file it opens is one the agent may read anyway.
+Protected files, paths outside the workspace, redirections to a file, variables and anything Sovran does not recognize
+still ask, and so does everything on Windows. In a longer command, **Always allow…** offers only the part that asks: for
+`npm test 2>&1 | tail -20` that is `npm test`. Turn it off in **Settings → Approvals → Approval defaults and
+exceptions**, where the programs are listed.
 
 Auto works like Claude Code's auto-accept, with guardrails enforced in code: commands that delete recursively, push or
 force-push, publish, use `sudo`, run downloaded or hidden scripts, reach the network, read credentials or touch paths
@@ -166,13 +176,26 @@ wrapped lines, and the proposal's diff editor has **Apply** and **Reject** butto
 **Always allow…** adds a command's prefix (for example `npm test`) to your allowed commands after showing you exactly
 what will be allowed, and **Reject with feedback…** tells Sovran what to do instead.
 
+**Write while Sovran works.** A message sent during a run waits above the input and reaches the model at its next step,
+as a message of its own with its own **Undo changes**. Edit or remove it while it waits; more text joins it. If you stop
+the run, or it fails, the text and its files go back to the input. **Stop** is in the status line, and
+<kbd>Esc</kbd> stops too.
+
+**Questions with ready answers.** When a choice is yours, the model can ask, at most three times per request. Press
+<kbd>1</kbd> to <kbd>5</kbd>, use the arrows and <kbd>Enter</kbd>, or type another answer. <kbd>Esc</kbd> skips: Sovran
+then decides and says what it assumed. Turn it off in **Settings → Tools → Built-in tools → Questions to you**.
+
+**Task list.** For requests of three or more steps the model can keep a list. A strip above the input shows the step in
+progress and how many are done; click it for the whole list. It goes away when the request is finished, and it survives
+the summaries of a long chat word for word.
+
 The current mode is always visible in the composer and the status bar.
 
 **Built for imperfect servers.** "OpenAI-compatible" covers a wide range of behavior, so Sovran detects what each model supports:
 
 - **Rejected tool definitions:** when a server rejects native tool calling, Sovran switches that model to a prompted tool protocol automatically and remembers it.
 - **Unusual response formats:** it handles servers that ignore streaming and models that emit `<tool_call>` or `<think>` tags as text.
-- **Reasoning output:** reasoning streams (`reasoning_content`) are shown separately and never sent back to the model.
+- **Reasoning output:** reasoning streams (`reasoning_content`) are shown separately, and sent back only to the model that wrote them when its `reasoning` option says so.
 
 Errors tell you what went wrong and how to fix it.
 
@@ -235,7 +258,7 @@ choose **Resume**. To check the undo conflict, edit the same file yourself befor
 - **Retry** generates a response again. It sits next to **Copy** under the last response and appears when you hover it or reach it with the keyboard.
 - **Edit** (pencil on any message) rewrites a message and continues from there, and can undo the file changes of the discarded responses too.
 
-**You can see the context window.** A meter in the composer shows how full the model's context is. When it fills up, Sovran **summarizes older messages** instead of silently forgetting them. The full transcript stays visible to you. You can also summarize on demand with `/compact` or by clicking the meter.
+**You can see the context window.** A meter in the composer shows how full the model's context is. When it fills up, Sovran **summarizes older messages** instead of silently forgetting them. With a window of 128K tokens or more it does so at 80% full (`sovran.context.compactAtPercent`), also in the middle of a long request, so nothing recent is lost. The full transcript stays visible to you. Click the meter to see what fills the context: conversation, tools and instructions, how much the server reused from its cache (when it says so), what was summarized or left out, and a button to summarize now. `/compact` does the same from the keyboard.
 
 **`@` files and `/` commands.**
 - **`@`:** type `@` to fuzzy-find a workspace file and attach it.
@@ -269,7 +292,7 @@ models that always reason (such as GLM or DeepSeek-R1) get room to think before 
 Download `sovran-<version>.vsix` from the latest [GitHub Release](https://github.com/Minells/sovran/releases), then:
 
 ```bash
-code --install-extension sovran-0.1.0.vsix
+code --install-extension sovran-1.3.0.vsix
 ```
 
 or choose **Extensions → … → Install from VSIX…**. Each release lists the file's SHA-256 so you can check the download.
@@ -339,6 +362,17 @@ says so. To see what your gateway accepts, try from the same machine:
 curl -sS https://your-gateway.example/v1/chat/completions -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"model":"your-model","messages":[{"role":"user","content":"ping"}],"max_tokens":16}'
 ```
 
+### What this server supports
+
+**Check features**, next to *Test connection*, tries what Sovran would like to use and shows one line for each: tool calls,
+token counts, reuse of the prompt cache, reasoning control and images. It starts only when you click, says first what it
+sends (6 short requests, two of them with about 6,000 tokens of filler text) and remembers the results for that model.
+Where something is missing, it says what to ask whoever runs the server.
+
+A gateway with several replicas reuses the cache only when a chat always reaches the same one. If yours routes by a
+header, name it in `config.yaml` with `sessionHeader: X-Session-Id` on the provider: Sovran sends a random identifier of
+the chat in it. Nothing is sent unless you set it.
+
 ### Model options
 
 | Field | Meaning |
@@ -348,6 +382,22 @@ curl -sS https://your-gateway.example/v1/chat/completions -H "Authorization: Bea
 | `toolMode` | `auto` (detect, the default), `native`, `prompted` or `none` |
 | `vision` | `true` sends attached images, `false` sends only their names. Unset (the default), Sovran sends them and stops if the server refuses |
 | `temperature` | Sent only when set |
+| `reasoning` | For models that reason. Unset, nothing about it is sent. See below |
+
+**Reasoning.** `control` says how the server is told: `chat-template` sends `chat_template_kwargs` (vLLM, SGLang) with an
+`effort` of `off`, `high` or `max`; `openai` sends `reasoning_effort` with `low`, `medium` or `high`. With
+`preserve: true` the model gets its own earlier reasoning back, which recent GLM models need while they work with tools;
+it takes room in the context window. Set it in **Manage providers** or in the file:
+
+```yaml
+reasoning:
+  control: chat-template
+  effort: high
+  preserve: true
+```
+
+Click the model's name in the composer to change the effort without opening the settings. If the server refuses the
+setting, Sovran goes on without it, says so and marks the provider's card.
 
 Both limits can be set per model in **Manage providers** (the *Context* and *Max output* fields), in `config.yaml` or in
 `sovran.providers`; a value you set always wins. An empty field shows what Sovran will use and where it comes from
@@ -490,7 +540,8 @@ and request timeout are under **Advanced connection settings**.
 Open **Tool permissions** on a connected server to see what the server says about each tool (*read-only*,
 *can change data*) and choose **Off** (excluded from model requests), **Ask** (the default) or **Allow**
 (runs without asking). You can also choose **Always allow** from the approval card, which shows the tool,
-its server and the exact arguments. MCP tools are named `mcp__<server>__<tool>` and offered only in Act mode.
+its server and the exact arguments. For a managed integration, **Allow all read-only tools** allows the tools that Sovran
+itself knows as reads; what a server says about its own tools does not count, and tools set to Off stay off. MCP tools are named `mcp__<server>__<tool>` and offered only in Act mode.
 See **Tools for this chat** for the estimated context cost of the selected groups.
 
 The same list is the `sovran.mcp.servers` user setting:
@@ -525,9 +576,12 @@ saves it disconnected. For browser integrations, **Install dependencies** downlo
 disabled after confirmation. **Connect** starts the server or opens its remote connection. Sovran shows **Connected**
 after MCP initialization and tool discovery complete.
 
+When a new Sovran uses another version of a browser integration, its card shows **Update**. It downloads the new version
+after a confirmation and keeps the profile, the browser settings and the tool permissions.
+
 - **Playwright MCP** uses a separate system Chrome session by default. It offers navigation, snapshots and interactions.
-  Call `browser_snapshot` for inline content after an action; action responses may link a snapshot file that Sovran
-  does not open. Existing-profile mode is an advanced local choice: name the Chrome profile, install the companion
+  After an action the model sees what changed on the page, or an outline of a large one, and looks for elements with
+  `browser_find`. Existing-profile mode is an advanced local choice: name the Chrome profile, install the companion
   extension there and confirm the tab. It may expose signed-in accounts and is unavailable on Remote hosts.
 - **Chrome DevTools MCP** uses Chrome for console, network and performance inspection. The managed
   profile disables usage statistics, CrUX, update checks, JavaScript evaluation and file navigation.
@@ -545,7 +599,7 @@ after MCP initialization and tool discovery complete.
   keyed plan covers public libraries and has a monthly quota. Keep credentials and private code out of lookup queries.
   [Context7 plans](https://context7.com/plans)
 - **Grafana MCP** connects to an operator-managed **Streamable HTTP endpoint**, compatible with
-  **mcp-grafana 2.3.0**. Enter the full MCP endpoint (for example `https://grafana-mcp.example.com/mcp`),
+  **mcp-grafana 2.3.0** or later. Enter the full MCP endpoint (for example `https://grafana-mcp.example.com/mcp`),
   not the Grafana website/API URL. Set the **MCP caller bearer token**, then Connect. No local executable,
   Node.js or npm is required. The operator configures `GRAFANA_URL`, a scoped Grafana service account token,
   caller authentication (`MCP_GRAFANA_SERVER_TOKEN`), TLS and telemetry on the remote server. For example,
@@ -722,7 +776,7 @@ tools join a chat when it needs them:
 Loaded tools stay for the chat. Keeping the start of each request the same lets local servers (Ollama, LM Studio, vLLM
 and others) reuse their prompt cache. When that cache is gone anyway, after a compaction or when you switch models,
 Sovran keeps only the tools the visible conversation used or loaded and lets the others load again when needed. Loading appears as *loaded Git* in the **Explored** row of the chat,
-the context meter's tooltip shows how the last request split into instructions, tools and conversation, and **Tools
+the panel of the context meter shows how the last request split into instructions, tools and conversation, and **Tools
 for this chat** shows which groups are loaded and what the others would add. The Sovran output channel logs what
 loaded each group and why.
 
@@ -757,7 +811,8 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.tools.disabled` / `sovran.tools.forceAsk` | `[]` | Native tool names to disable or always approve; user scope only |
 | `sovran.mcp.servers` | `[]` | MCP servers whose tools the agent can use in Act mode (see [MCP servers](#mcp-servers)). User scope only |
 | `sovran.approvals.mode` | `ask` | Approval mode a new window starts in: `ask`, `edits` (Auto-edit) or `auto`. User scope only |
-| `sovran.approvals.allowedCommands` | `[]` | Commands that run without asking, for example `npm test`. Never applies to commands that contain shell operators or trip a guardrail |
+| `sovran.approvals.allowedCommands` | `[]` | Commands that run without asking, for example `npm test`, also inside a longer command whose other parts only read (`npm test 2>&1 \| tail -20`). Never applies to other shell operators or to commands that trip a guardrail |
+| `sovran.approvals.allowReadOnlyCommands` | `true` | Commands that only read run without asking. User settings only. Also in **Settings → Approvals** |
 | `sovran.approvals.alwaysAskCommands` | `[]` | Your own guardrails: commands that always ask, also in Auto mode and when allowed, for example `[{ "command": "aws s3 rm", "reason": "Deletes cloud storage." }]`. The words match as a command (also after `&&`, `\|` or `xargs`), not as an argument, ignoring case; they are not a regular expression. At most 100 entries. User settings only. Also editable in **Settings → Approvals → Approval defaults and exceptions** |
 | `sovran.security.protectedPaths` | `.env`, keys, `.git/` and others | Always ask before reading, changing or naming these in a command, in every mode. Their contents are excluded from search |
 | `sovran.terminal.timeoutSeconds` | `120` | Command timeout |
@@ -766,7 +821,8 @@ request it again with the current tools. Plan mode remains read-only.
 | `sovran.context.includeActiveEditor` | `true` | Attach the active file or selection by default |
 | `sovran.context.maxToolResultChars` | `20000` | Size cap for each tool result sent to the model. Unless you set it, models with a known window of 128K tokens or more get 60000. One result never takes more than a share of the model's input budget (15%, 20% from 32K tokens, 30% from 128K), so small windows page sooner |
 | `sovran.context.autoCompact` | `true` | Summarize older messages when the context window is full |
-| `sovran.context.projectInstructions` | `true` | Use `AGENTS.md` from the workspace root (trusted workspaces only) |
+| `sovran.context.compactAtPercent` | `80` | How full the context may get (50 to 95) before older messages are summarized. Only for models with a known window of 128K tokens or more |
+| `sovran.context.projectInstructions` | `true` | Use `AGENTS.md` from the workspace root (trusted workspaces only): the first 8,000 characters, 16,000 from a 32K window, 32,000 from a 128K window. Sovran says when it is cut |
 | `sovran.sessions.persist` | `true` | Save chats in VS Code workspace storage |
 | `sovran.sessions.generateTitles` | `true` | Name new chats with the model (one short extra request with the first message) instead of using its first words. User scope only |
 | `sovran.sessions.titleModel` | `""` | `providerId/modelId` that writes the titles, for example a small fast model. Empty means the chat's model |
@@ -782,7 +838,7 @@ section to see its additional options. **All settings** opens the Sovran setting
 Sovran executes actions on your behalf, so its safety controls are enforced in code rather than in the prompt:
 
 - **Credentials:** API keys stay in Secret Storage and in the extension host. They are never sent to the UI and are redacted from logs and errors.
-- **Approvals:** in Ask mode every file write is reviewed in a diff and checked for changes made while it waited, and every command is previewed with warnings about risky patterns and invisible characters. Auto-edit and Auto skip those questions, but protected files and risky commands still ask, and the transcript marks what ran unattended.
+- **Approvals:** in Ask mode every file write is reviewed in a diff and checked for changes made while it waited, and every command that does more than read is previewed with warnings about risky patterns and invisible characters. Auto-edit and Auto skip those questions, but protected files and risky commands still ask, and the transcript marks what ran unattended.
 - **Endpoints:** requests never follow redirects, so your key and code only go to the address you configured. A key sent over plain `http` to another machine is flagged in the UI.
 - **Workspace boundary:** paths are confined to the workspace, including through symlinks. Commands run inside the workspace with a timeout and can be cancelled.
 - **Untrusted repositories:** a cloned repository cannot change your providers, approval policy or allow-list, because those settings are read from user scope only. In Restricted Mode, Sovran stays in Plan mode.

@@ -152,6 +152,53 @@ describe('content fidelity', () => {
     await expect(editFileTool.prepare!({ path: 'ok.txt', old_string: 'a', new_string: 'A', replace_all: false }, toolContext(ws))).resolves.toBeTruthy();
   });
 
+  it('reads text that is not UTF-8 without losing characters, and says that it cannot be edited', async () => {
+    const ws = new MemoryWorkspace();
+    ws.setBytes('legacy.txt', Uint8Array.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x80, 0x0a])); // "café €" in Windows-1252
+    const read = async (path: string) => {
+      const ctx = toolContext(ws);
+      return (await readFileTool.execute({ path }, ctx, await readFileTool.prepare!({ path }, ctx))).content;
+    };
+    expect(await read('legacy.txt')).toBe('legacy.txt (not UTF-8, read as Windows-1252, cannot be edited; 2 lines)\ncafé €\n');
+    ws.set('ok.txt', 'a \uFFFD b\n');
+    expect(await read('ok.txt')).toBe('ok.txt (2 lines)\na \uFFFD b\n');
+  });
+
+  it('reads a notebook as its cells, without images, and does not edit it', async () => {
+    const ws = new MemoryWorkspace();
+    const notebook = {
+      cells: [
+        { cell_type: 'markdown', source: ['# Sales\n', 'By month'] },
+        {
+          cell_type: 'code',
+          source: 'df.plot()',
+          outputs: [
+            { output_type: 'stream', name: 'stdout', text: ['12 rows\n'] },
+            { output_type: 'display_data', data: { 'image/png': 'A'.repeat(60_000), 'text/plain': ['<Axes>'] } },
+          ],
+        },
+        { cell_type: 'code', source: 'f()', outputs: [{ output_type: 'error', ename: 'E', evalue: 'x', traceback: ['\u001b[0;31mE\u001b[0m: x'] }] },
+      ],
+      metadata: { language_info: { name: 'python' } },
+      nbformat: 4,
+    };
+    ws.set('a.ipynb', JSON.stringify(notebook));
+    const read = async (path: string) => {
+      const ctx = toolContext(ws);
+      return (await readFileTool.execute({ path }, ctx, await readFileTool.prepare!({ path }, ctx))).content;
+    };
+    expect(await read('a.ipynb')).toBe(
+      'a.ipynb (Jupyter notebook, 3 cells, as text without images, cannot be edited; 20 lines)\n' +
+        '[Cell 1: markdown]\n# Sales\nBy month\n\n' +
+        '[Cell 2: code]\n```python\ndf.plot()\n```\n[Output]\n12 rows\n\n<Axes>\n[image/png left out]\n\n' +
+        '[Cell 3: code]\n```python\nf()\n```\n[Output]\nE: x',
+    );
+    const edit = editFileTool.prepare!({ path: 'a.ipynb', old_string: 'f()', new_string: 'g()', replace_all: false }, toolContext(ws));
+    await expect(edit).rejects.toThrow(/does not edit them/);
+    ws.set('broken.ipynb', '{"cells": 3}');
+    expect(await read('broken.ipynb')).toBe('broken.ipynb (1 lines)\n{"cells": 3}');
+  });
+
   it('a checkpoint records what the file holds after the write (format on save)', async () => {
     class Formatting extends MemoryWorkspace {
       override async writeFile(abs: string, content: string) {

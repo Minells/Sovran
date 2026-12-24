@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { FeatureResult } from '../../../src/shared/features';
 import type { AppState, DirectoryListingView, FileSuggestionView, HostMessage, ProviderTestResult, SessionMessage } from '../../../src/shared/protocol';
 
 export interface Notice {
@@ -12,8 +13,12 @@ export interface UiState {
   notices: Notice[];
   toolOutputs: Record<string, string>;
   providerTests: Record<string, ProviderTestResult & { requestId: string }>;
+  /** The last "Check features" of each provider. */
+  providerFeatures: Record<string, { modelId: string; results: FeatureResult[]; running: boolean; error?: string }>;
   focusToken: number;
   focusText?: string;
+  /** Text the host gave back, until the composer takes it. */
+  returnedText: string;
   fileSuggestions: { requestId: string; items: FileSuggestionView[] } | null;
   /** Latest folder listing for the attach menu, matched to its request. */
   directoryListing: { requestId: string; listing: DirectoryListingView } | null;
@@ -23,14 +28,16 @@ export interface UiState {
   setupActive: boolean;
 }
 
-export type UiAction = HostMessage | { type: 'dismissNotice'; id: string } | { type: 'setup'; active: boolean };
+export type UiAction = HostMessage | { type: 'dismissNotice'; id: string } | { type: 'setup'; active: boolean } | { type: 'returnTaken' };
 
 export const initialUiState: UiState = {
   app: null,
   notices: [],
   toolOutputs: {},
   providerTests: {},
+  providerFeatures: {},
   focusToken: 0,
+  returnedText: '',
   fileSuggestions: null,
   directoryListing: null,
   savedProviders: {},
@@ -89,12 +96,20 @@ export function reducer(state: UiState, action: UiAction): UiState {
       return { ...state, notices: state.notices.filter((n) => n.id !== action.id) };
     case 'providerTest':
       return { ...state, providerTests: { ...state.providerTests, [action.providerId]: { ...action.result, requestId: action.requestId } } };
+    case 'providerFeatures': {
+      const { type: _type, providerId, ...check } = action;
+      return { ...state, providerFeatures: { ...state.providerFeatures, [providerId]: check } };
+    }
     case 'providerSaved':
       return { ...state, savedProviders: { ...state.savedProviders, [action.requestId]: action.providerId } };
     case 'setup':
       return state.setupActive === action.active ? state : { ...state, setupActive: action.active };
     case 'focusComposer':
       return { ...state, focusToken: state.focusToken + 1, focusText: action.text };
+    case 'returnText':
+      return { ...state, returnedText: [state.returnedText, action.text].filter(Boolean).join('\n\n') };
+    case 'returnTaken':
+      return { ...state, returnedText: '' };
     case 'fileSuggestions':
       return { ...state, fileSuggestions: { requestId: action.requestId, items: action.items } };
     case 'directoryListing':

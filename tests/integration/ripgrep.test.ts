@@ -35,6 +35,23 @@ afterAll(() => {
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+describe('RipgrepSearch.locate', () => {
+  it('finds the copy inside VS Code, where old and new versions keep it', () => {
+    const exe = process.platform === 'win32' ? 'rg.exe' : 'rg';
+    const places = [
+      ['node_modules', '@vscode', 'ripgrep', 'bin', exe],
+      ['node_modules.asar.unpacked', '@vscode', 'ripgrep-universal', 'bin', `${process.platform}-${process.arch}`, exe],
+    ];
+    for (const [i, place] of places.entries()) {
+      const app = path.join(dir, `app${i}`);
+      expect(RipgrepSearch.locate(app)).toBeUndefined();
+      fs.mkdirSync(path.join(app, ...place.slice(0, -1)), { recursive: true });
+      fs.writeFileSync(path.join(app, ...place), '');
+      expect(RipgrepSearch.locate(app)).toBeDefined();
+    }
+  });
+});
+
 describe.skipIf(!rg)('RipgrepSearch (system rg)', () => {
   const search = (o: Partial<Parameters<RipgrepSearch['search']>[0]>) =>
     new RipgrepSearch(rg!).search({ query: 'TOKEN', isRegex: false, caseSensitive: true, include: '**/*', excludes: ['**/.env'], maxResults: 100, ...o }, [dir]);
@@ -43,6 +60,13 @@ describe.skipIf(!rg)('RipgrepSearch (system rg)', () => {
     const r = await search({});
     const rel = r.matches.map((m) => `${path.relative(dir, m.path).split(path.sep).join('/')}:${m.line}`).sort();
     expect(rel).toEqual(['src/a.ts:1', 'src/a.ts:2']);
+  });
+
+  it('returns the lines around a match when asked', async () => {
+    const r = await search({ query: 'TOKEN + 1', contextLines: 2 });
+    expect(r.matches.map((m) => m.line)).toEqual([2]);
+    expect(r.context).toEqual([{ path: r.matches[0]!.path, line: 1, text: 'export const TOKEN = 1;' }]);
+    expect((await search({})).context).toBeUndefined();
   });
 
   it('supports case-insensitive literal search and include globs', async () => {

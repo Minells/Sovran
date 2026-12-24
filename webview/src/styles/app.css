@@ -651,6 +651,20 @@ a {
   color: var(--sv-added);
 }
 
+.sv-new-problems {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 var(--sv-s1) 24px;
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+}
+
+.sv-new-problems .codicon {
+  color: var(--sv-warn);
+  font-size: 13px;
+}
+
 .sv-tool__meta .sv-minus {
   color: var(--sv-removed);
 }
@@ -1083,12 +1097,35 @@ a {
   border-top: 1px solid var(--sv-border);
 }
 
-.sv-run__label {
+/* One line: what does not fit beside the label wraps below it, out of sight. */
+.sv-run__fit {
+  display: flex;
   flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: var(--sv-s3);
+  min-width: 0;
+  height: 1.5em;
+  line-height: 1.5;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.sv-run__label {
+  display: flex;
+  max-width: 100%;
+}
+
+/* A long label is cut, never its seconds. */
+.sv-run__label strong {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.sv-run__label .sv-tabular {
+  flex: none;
+  white-space: pre;
 }
 
 .sv-run__label strong {
@@ -1098,6 +1135,144 @@ a {
 
 .sv-run[data-phase='awaiting_approval'] .sv-run__label strong {
   font-weight: 600;
+}
+
+/* A question from the model, with ready answers. */
+.sv-question__head {
+  display: flex;
+  gap: var(--sv-s2);
+}
+
+.sv-answers {
+  display: grid;
+  gap: var(--sv-s1);
+}
+
+.sv-answer {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--sv-s2);
+  align-items: baseline;
+  padding: 5px var(--sv-s2);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius);
+  background: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.sv-answer[data-active] {
+  border-color: var(--sv-focus);
+  background: var(--sv-hover);
+}
+
+.sv-answer strong {
+  display: block;
+  font-weight: 500;
+}
+
+.sv-answer small {
+  display: block;
+}
+
+.sv-answer small,
+.sv-question__foot {
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+}
+
+.sv-question__foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sv-s2);
+}
+
+/* The steps of a longer request. */
+.sv-tasks {
+  margin: var(--sv-s2) var(--sv-s3);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  font-size: var(--sv-text-sm);
+}
+
+.sv-tasks + .sv-queued {
+  margin-top: 0;
+}
+
+.sv-tasks__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-s2);
+  width: 100%;
+  padding: 5px var(--sv-s3);
+  border: 0;
+  background: none;
+  color: var(--sv-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sv-tasks__now {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sv-fg);
+}
+
+.sv-tasks__list {
+  display: grid;
+  gap: 4px;
+  max-height: 30vh;
+  margin: 0;
+  padding: 2px var(--sv-s3) var(--sv-s2);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.sv-tasks__list li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: var(--sv-s2);
+  color: var(--sv-muted);
+  overflow-wrap: anywhere;
+}
+
+.sv-tasks__list li[data-state='doing'] {
+  color: var(--sv-fg);
+  font-weight: 500;
+}
+
+.sv-tasks__list li[data-state='doing'] .codicon {
+  color: var(--sv-accent);
+}
+
+/* A message written while Sovran works, waiting for the next step. */
+.sv-queued {
+  display: flex;
+  align-items: center;
+  gap: var(--sv-s2);
+  margin: var(--sv-s2) var(--sv-s3);
+  padding: 2px var(--sv-s1) 2px var(--sv-s3);
+  border: 1px dashed var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  font-size: var(--sv-text-sm);
+}
+
+.sv-queued__when {
+  flex: none;
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+}
+
+.sv-queued__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sv-pulse {
@@ -1192,8 +1367,17 @@ a {
   padding: 0 var(--sv-s1) var(--sv-s1);
 }
 
+/* Fixed controls keep their size; the model name takes the space that is left and stays readable. */
+.sv-composer__bar > * {
+  flex: none;
+}
+
 .sv-composer__spacer {
   flex: 1;
+}
+
+.sv-composer__bar > .sv-composer__spacer {
+  flex: 1 1 0;
 }
 
 .sv-segment {
@@ -1238,12 +1422,16 @@ a {
   color: var(--sv-fg);
 }
 
+.sv-composer__bar > .sv-model {
+  flex: 0 1 auto;
+  min-width: 72px;
+}
+
 .sv-model {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: 50%;
   height: 24px;
   padding: 0 6px;
   border: 0;
@@ -1581,6 +1769,47 @@ kbd {
   color: var(--sv-err);
 }
 
+.sv-features {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-s2);
+  padding-top: var(--sv-s2);
+  border-top: 1px solid var(--sv-border);
+  font-size: var(--sv-text-sm);
+}
+
+.sv-features p,
+.sv-features__list {
+  margin: 0;
+}
+
+.sv-features__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sv-s2);
+  padding: 0;
+  list-style: none;
+}
+
+.sv-features__list li {
+  display: flex;
+  gap: var(--sv-s2);
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+
+.sv-features__list li > div {
+  min-width: 0;
+}
+
+.sv-features__list [data-state='yes'] > .codicon {
+  color: var(--sv-ok);
+}
+
+.sv-features__list [data-state='no'] > .codicon {
+  color: var(--sv-warn);
+}
+
 .sv-test__hint {
   color: var(--sv-muted);
   font-size: var(--sv-text-xs);
@@ -1649,7 +1878,9 @@ kbd {
   grid-template-areas:
     'id id id remove'
     'context output tools tools'
-    'fim fim fim fim';
+    'fim fim fim fim'
+    'reasoning reasoning effort effort'
+    'preserve preserve preserve preserve';
   gap: 2px var(--sv-s1);
   /* Labels may wrap at narrow widths; the inputs stay on one line. */
   align-items: end;
@@ -1686,6 +1917,23 @@ kbd {
 
 .sv-model-row__field:nth-of-type(4) {
   grid-area: fim;
+}
+
+.sv-model-row__reasoning {
+  grid-area: reasoning;
+}
+
+.sv-model-row__effort {
+  grid-area: effort;
+}
+
+.sv-field .sv-model-row__check {
+  grid-area: preserve;
+  display: flex;
+  align-items: center;
+  gap: var(--sv-s1);
+  font-size: var(--sv-text-xs);
+  font-weight: 400;
 }
 
 .sv-field .sv-model-row__field > span {
@@ -1875,6 +2123,10 @@ body.vscode-high-contrast .sv-code {
   font-variant-numeric: tabular-nums;
 }
 
+.sv-turn__stats {
+  white-space: nowrap;
+}
+
 .sv-compaction {
   font-size: var(--sv-text-xs);
   color: var(--sv-muted);
@@ -1941,6 +2193,24 @@ body.vscode-high-contrast .sv-code {
   overflow: hidden;
 }
 
+.sv-meter__ring {
+  display: none;
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+}
+
+.sv-meter__ring circle:first-child {
+  stroke: var(--sv-surface-strong);
+}
+
+.sv-meter[data-level='mid'] .sv-meter__ring circle:last-child {
+  stroke: var(--sv-warn);
+}
+
 .sv-meter__bar span {
   display: block;
   height: 100%;
@@ -1961,6 +2231,101 @@ body.vscode-high-contrast .sv-code {
 
 .sv-composer {
   position: relative;
+}
+
+.sv-attach.sv-context {
+  left: auto;
+  width: min(300px, calc(100% - 2 * var(--sv-s3)));
+  overflow-y: auto;
+  padding: var(--sv-s3);
+  outline: none;
+}
+
+.sv-context__head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 var(--sv-s2);
+  font-size: var(--sv-text-sm);
+}
+
+.sv-context__head span {
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-context__bar {
+  display: flex;
+  flex: none;
+  height: 6px;
+  margin: var(--sv-s2) 0 var(--sv-s3);
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--sv-surface-strong);
+}
+
+.sv-context__bar span {
+  min-width: 2px;
+}
+
+.sv-context [data-part='messages'] {
+  background: var(--sv-link);
+}
+
+.sv-context [data-part='tools'] {
+  background: var(--sv-ok);
+}
+
+.sv-context [data-part='system'] {
+  background: var(--sv-warn);
+}
+
+.sv-context__list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  font-size: var(--sv-text-sm);
+}
+
+.sv-context__list--more {
+  margin-top: var(--sv-s2);
+  padding-top: var(--sv-s2);
+  border-top: 1px solid var(--sv-border);
+}
+
+.sv-context__list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sv-s3);
+}
+
+.sv-context__list dt i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+.sv-context__list dd {
+  flex: none;
+  margin: 0;
+  color: var(--sv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-context__note {
+  margin: var(--sv-s3) 0 var(--sv-s2);
+  color: var(--sv-muted);
+  font-size: var(--sv-text-xs);
+}
+
+.sv-context__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sv-s2);
 }
 
 .sv-suggest {
@@ -2222,6 +2587,22 @@ body[data-surface='panel'] .sv-approval-bar {
   border-color: var(--sv-warn);
 }
 
+/* The context meter becomes a ring; its numbers stay in the tooltip and in the context panel. */
+@container (max-width: 460px) {
+  .sv-meter {
+    padding: 0 4px;
+  }
+
+  .sv-meter__bar,
+  .sv-meter .sv-tabular {
+    display: none;
+  }
+
+  .sv-meter__ring {
+    display: block;
+  }
+}
+
 /* At sidebar widths the model name matters more than the decorative mode icons. */
 @container (max-width: 440px) {
   .sv-composer__bar .sv-segment .codicon {
@@ -2229,19 +2610,52 @@ body[data-surface='panel'] .sv-approval-bar {
   }
 }
 
-@container (max-width: 330px) {
-  .sv-pill__label {
+/* Tools move to the attach menu, and the chevrons go. */
+@container (max-width: 345px) {
+  .sv-composer__bar > .sv-tools-btn,
+  .sv-composer__bar .sv-pill__chevron,
+  .sv-composer__bar > .sv-model > .codicon {
     display: none;
   }
 
+  .sv-composer__bar > .sv-model {
+    min-width: 60px;
+  }
+}
+
+@container (max-width: 380px) {
+  .sv-pill__label {
+    display: none;
+  }
+}
+
+@container (max-width: 330px) {
   .sv-composer__bar .sv-segment button {
     padding: 0 6px;
   }
 }
 
 @container (max-width: 270px) {
-  .sv-meter .sv-tabular {
+  .sv-composer__bar {
+    gap: 1px;
+  }
+
+  .sv-composer__bar > .sv-model {
+    min-width: 48px;
+    padding: 0 3px;
+  }
+
+  .sv-composer__bar .sv-segment button {
+    padding: 0 4px;
+  }
+
+  /* The background still marks the active mode. */
+  .sv-composer__bar .sv-segment button[aria-checked='true']::after {
     display: none;
+  }
+
+  .sv-meter {
+    padding: 0;
   }
 }
 
@@ -3760,7 +4174,24 @@ body.vscode-high-contrast-light .sv-starter-card {
   white-space: nowrap;
 }
 
-@container (max-width: 300px) {
+.sv-attach {
+  container-type: inline-size;
+}
+
+.sv-attach__tools {
+  display: none;
+}
+
+/* Where the composer drops its Tools button (same width), the menu offers it on a line of its own. */
+@container (max-width: 345px) {
+  .sv-attach__foot {
+    flex-wrap: wrap;
+  }
+
+  .sv-attach__tools {
+    display: inline-flex;
+  }
+
   .sv-attach__keys {
     display: none;
   }
@@ -4207,26 +4638,10 @@ body.vscode-high-contrast-light .sv-starter-card {
 }
 
 .sv-chat-tools {
-  position: relative;
-  flex-shrink: 0;
-}
-.sv-chat-tools summary {
-  cursor: pointer;
-  font-size: 11px;
-  padding: 4px;
-}
-.sv-chat-tools__menu {
-  position: absolute;
-  bottom: 100%;
-  right: 0;
-  width: min(300px, 80vw);
+  left: auto;
+  width: min(340px, calc(100% - 2 * var(--sv-s3)));
   max-height: 65vh;
   overflow-y: auto;
-  padding: 12px;
-  background: var(--vscode-editorWidget-background, var(--sv-bg));
-  color: var(--vscode-editorWidget-foreground, var(--sv-fg));
-  border: 1px solid var(--vscode-widget-border);
-  border-radius: 4px;
-  box-shadow: 0 4px 12px var(--vscode-widget-shadow);
-  z-index: 20;
+  padding: var(--sv-s3);
+  outline: none;
 }

@@ -2,6 +2,8 @@ import { z } from 'zod';
 import * as path from 'node:path';
 import { policyPaths, resolveAndVerify, resolveWorkspacePath } from '../../security/paths';
 import { decodeText, describeDocumentError, sniffFile } from '../../documents/detect';
+import { isNotebook, notebookText } from '../../documents/notebook';
+import { legacyText } from '../../documents/text';
 import { DOCUMENT_LIMITS, DocumentError, FORMAT_LABELS } from '../../documents/types';
 import { dimensions, IMAGE_LABELS, imageInfo } from '../../images/images';
 import { isProbablyBinary } from '../edits';
@@ -32,6 +34,8 @@ interface ReadText {
   text: string;
   /** Set for a converted document: what it was ("PDF document, 12 pages"), shown in the result's header. */
   source?: string;
+  /** What to know of a file read in another way than usual, for the result's header. */
+  note?: string;
   /** The conversion stopped before the end of the document. */
   cut?: boolean;
 }
@@ -43,13 +47,20 @@ interface ReadText {
 async function readText(absolute: string, relative: string, size: number, ctx: ToolContext): Promise<ReadText> {
   const readBytes = ctx.workspace.readBytes?.bind(ctx.workspace);
   const documents = ctx.documents;
-  if (size > MAX_READ_BYTES && !DOCUMENT_NAME.test(absolute)) {
+  const notebook = isNotebook(absolute);
+  if (size > MAX_READ_BYTES && !DOCUMENT_NAME.test(absolute) && !notebook) {
     throw new ToolError(`${relative} is too large (${Math.round(size / 1024)} KB) to read.`);
   }
-  const text = size <= MAX_READ_BYTES ? await ctx.workspace.readFile(absolute) : undefined;
+  const text = size <= MAX_READ_BYTES || notebook ? await ctx.workspace.readFile(absolute) : undefined;
+  const cells = notebook && text !== undefined ? notebookText(text) : undefined;
+  if (cells)
+    return { text: cells.text, note: `Jupyter notebook, ${cells.cells} cells, as text without images, cannot be edited; ` };
   // A PDF or ZIP with no NUL in its first bytes would otherwise read as (useless) text.
   const suspicious = text === undefined || isProbablyBinary(text) || text.startsWith('%PDF-') || text.startsWith('PK\u0003\u0004');
-  if (!suspicious) return { text };
+  if (!suspicious) {
+    const legacy = await legacyText(text, absolute, ctx.workspace);
+    return legacy === undefined ? { text } : { text: legacy, note: 'not UTF-8, read as Windows-1252, cannot be edited; ' };
+  }
   // Without a document reader, read_file behaves exactly as before documents were supported.
   if (!readBytes || !documents) {
     if (text === undefined) throw new ToolError(`${relative} is too large (${Math.round(size / 1024)} KB) to read.`);
@@ -104,7 +115,7 @@ export const readFileTool = defineTool({
     const paths = await policyPaths(resolved, ctx.workspace);
     return { paths, approval: { kind: 'read', path: resolved.relative, reason: 'Protected file' }, state: resolved };
   },
-  async execute(a, ctx) {
+  async execute(a, ctx, prepared) {
     const resolved = await resolveAndVerify(a.path, ctx.workspace);
     const stat = await ctx.workspace.stat(resolved.absolute);
     if (!stat) throw new ToolError(`File not found: ${resolved.relative}. Use find_files to locate it.`);
@@ -114,7 +125,8 @@ export const readFileTool = defineTool({
     if (stat.size > (canConvert ? DOCUMENT_LIMITS.maxFileBytes : MAX_READ_BYTES)) {
       throw new ToolError(`${resolved.relative} is too large (${Math.round(stat.size / 1024)} KB) to read.`);
     }
-    const { text, source, cut } = await readText(resolved.absolute, resolved.relative, stat.size, ctx);
+    ctx.recentFiles?.set(resolved.absolute, prepared.paths);
+    const { text, source, note = '', cut } = await readText(resolved.absolute, resolved.relative, stat.size, ctx);
 
     const lines = text.split(/\r?\n/);
     const total = lines.length;
@@ -134,7 +146,7 @@ export const readFileTool = defineTool({
     }
     const body = lines.slice(start - 1, end).join('\n');
     const partial = start > 1 || end < total;
-    const what = source ? `${source}, converted to Markdown without images or layout; ` : '';
+    const what = source ? `${source}, converted to Markdown without images or layout; ` : note;
     const header = partial ? `${resolved.relative} (${what}lines ${start}-${end} of ${total})` : `${resolved.relative} (${what}${total} lines)`;
     const more = end < total ? `\n\n[Showing lines ${start}-${end} of ${total}. Use start_line=${end + 1} to continue.]` : '';
     const stop = cut && end >= total ? '\n\n[The conversion stops here: the rest of the document is longer than Sovran converts at once.]' : '';
@@ -210,17 +222,50 @@ export const findFilesTool = defineTool({
   },
 });
 
+interface FoundLine {
+  /** Relative to the workspace. */
+  path: string;
+  line: number;
+  text: string;
+}
+
+/** Matches with the lines around them, by file: `12: match`, `13- context`. Indentation is kept, for later edits. */
+function withContext(matches: readonly FoundLine[], context: readonly FoundLine[]): string {
+  const files = new Map<string, Map<number, string>>();
+  const add = (l: FoundLine, mark: string) => {
+    let lines = files.get(l.path);
+    if (!lines) files.set(l.path, (lines = new Map()));
+    // A line can be near one match and be another: then it is a match.
+    if (mark === ':' || !lines.has(l.line)) lines.set(l.line, `${l.line}${mark} ${l.text.trimEnd().slice(0, 200)}`);
+  };
+  for (const m of matches) add(m, ':');
+  for (const c of context) if (files.has(c.path)) add(c, '-');
+  return [...files]
+    .map(([file, lines]) => {
+      const out = [file];
+      let previous = 0;
+      for (const [n, text] of [...lines].sort((a, b) => a[0] - b[0])) {
+        if (previous && n > previous + 1) out.push('…');
+        out.push(text);
+        previous = n;
+      }
+      return out.join('\n');
+    })
+    .join('\n\n');
+}
+
 export const searchFilesTool = defineTool({
   name: 'search_files',
   risk: 'read',
   description:
-    'Search file contents for a literal string or regular expression. Returns "path:line: text" matches. Narrow with a glob such as "src/**/*.ts".',
+    'Search file contents for a literal string or regular expression. Returns "path:line: text" matches, or the lines around each match with context_lines. Narrow with a glob such as "src/**/*.ts".',
   schema: z.object({
     query: z.string().min(1),
     is_regex: z.boolean().default(false),
     case_sensitive: z.boolean().default(false),
     glob: z.string().default('**/*').describe('Files to search with standard globs, e.g. **/*.{ts,tsx}. Parentheses are literal; Bash extglobs are not supported.'),
     max_results: z.number().int().min(1).max(500).default(100),
+    context_lines: z.number().int().min(0).max(5).optional().describe('Lines to show before and after each match'),
   }),
   label: (a) => a.query,
   async execute(a, ctx) {
@@ -231,7 +276,9 @@ export const searchFilesTool = defineTool({
     } catch (e) {
       throw new ToolError(`Invalid regular expression: ${e instanceof Error ? e.message : String(e)}`);
     }
-    const matches: string[] = [];
+    const around = a.context_lines ?? ctx.settings.searchContextLines ?? 0;
+    const matches: FoundLine[] = [];
+    const context: FoundLine[] = [];
     let scanned = 0;
     let skippedProtected = 0;
     if (ctx.workspace.searchText) {
@@ -243,6 +290,7 @@ export const searchFilesTool = defineTool({
         include: a.glob,
         excludes: ctx.settings.protectedPaths,
         maxResults: a.max_results,
+        ...(around ? { contextLines: around } : {}),
         signal: ctx.signal,
       });
       for (const m of r.matches) {
@@ -251,7 +299,11 @@ export const searchFilesTool = defineTool({
           skippedProtected++;
           continue;
         }
-        if (matches.length < a.max_results) matches.push(`${rel}:${m.line}: ${m.text.trim().slice(0, 200)}`);
+        if (matches.length < a.max_results) matches.push({ path: rel, line: m.line, text: m.text });
+      }
+      for (const c of r.context ?? []) {
+        const rel = relativeOf(ctx, c.path);
+        if (!isProtectedPath(rel, ctx.settings.protectedPaths)) context.push({ path: rel, line: c.line, text: c.text });
       }
       scanned = new Set(r.matches.map((m) => m.path)).size;
     } else {
@@ -283,16 +335,25 @@ export const searchFilesTool = defineTool({
         const lines = text.split(/\r?\n/);
         for (let i = 0; i < lines.length && matches.length < a.max_results; i++) {
           const line = lines[i] ?? '';
-          if (re.test(line)) matches.push(`${rel}:${i + 1}: ${line.trim().slice(0, 200)}`);
+          if (!re.test(line)) continue;
+          matches.push({ path: rel, line: i + 1, text: line });
+          for (let k = Math.max(0, i - around); k <= Math.min(lines.length - 1, i + around); k++) {
+            if (k !== i) context.push({ path: rel, line: k + 1, text: lines[k] ?? '' });
+          }
         }
       }
     }
     const capped = matches.length >= a.max_results ? `\n[Stopped at ${a.max_results} matches. Refine the query or glob.]` : '';
+    const items = matches.map((m) => `${m.path}:${m.line}: ${m.text.trim().slice(0, 200)}`);
+    let body = around ? withContext(matches, context) : items.join('\n');
+    if (around && body.length > ctx.settings.maxToolResultChars - 300) {
+      body = `${items.join('\n')}\n[Too many matches to show the lines around them.]`;
+    }
     const skipped = skippedProtected ? `\n[${skippedProtected} protected file(s) were not searched.]` : '';
     return {
-      content: (matches.length ? `${matches.join('\n')}${capped}` : `No matches for "${a.query}" in ${scanned} files.`) + skipped,
+      content: (matches.length ? `${body}${capped}` : `No matches for "${a.query}" in ${scanned} files.`) + skipped,
       summary: `${matches.length} matches`,
-      display: { kind: 'list', items: matches.slice(0, 200), total: matches.length },
+      display: { kind: 'list', items: items.slice(0, 200), total: matches.length },
     };
   },
 });

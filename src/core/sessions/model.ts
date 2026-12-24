@@ -1,3 +1,4 @@
+import type { TaskItem } from '../../shared/taskList';
 import type { AgentMode } from '../permissions/policy';
 import type { DocumentFormat } from '../documents/types';
 import type { ImageMime } from '../images/images';
@@ -31,7 +32,7 @@ export type ContextOrigin = 'attachment' | 'editor' | 'stack' | 'definition' | '
 export type ContextSource = Pick<ContextAttachment, 'path' | 'startLine' | 'endLine' | 'origin' | 'detail' | 'truncated' | 'external'>;
 
 export type ToolDisplay =
-  | { kind: 'diff'; path: string; diff: string; added: number; removed: number; isNew: boolean }
+  | { kind: 'diff'; path: string; diff: string; added: number; removed: number; isNew: boolean; /** Errors that appeared with this edit. */ newProblems?: number }
   | {
       kind: 'command';
       command: string;
@@ -113,6 +114,8 @@ export interface ToolMessage {
   summary?: string;
   display?: ToolDisplay;
   contextSources?: ContextSource[];
+  /** File excerpts chosen after this command failed. They follow the result in every later request (ADR-041). */
+  excerpts?: ContextAttachment[];
   durationMs?: number;
   /** Set when a file change or command ran without asking the user, with the policy's reason (Auto mode, allow-list…). */
   autoApproved?: string;
@@ -134,6 +137,10 @@ export interface ContextUsage {
   tokens: number;
   contextWindow: number;
   source: 'estimate' | 'server';
+  /** Prompt tokens of the last request the server reused from its cache, when it says so. */
+  cachedTokens?: number;
+  /** Old tool results left out of the last request to make room. */
+  resultsLeftOut?: number;
   updatedAt: number;
   /** Estimated split of the last request, whatever `source` says about `tokens`. */
   breakdown?: ContextBreakdown;
@@ -145,6 +152,8 @@ export interface CompactionState {
   firstKeptId: string;
   summarizedCount: number;
   createdAt: number;
+  /** The summary this one replaced, for a chat cut back to before `firstKeptId` (a retry): see `dropLostCompaction`. */
+  previous?: CompactionState;
 }
 
 export interface Session {
@@ -167,13 +176,42 @@ export interface Session {
   toolUnitsBasis?: string;
   usage?: ContextUsage;
   compaction?: CompactionState;
+  /** The steps of the request in progress, as the model reported them last. */
+  tasks?: TaskItem[];
 }
 
-/** Messages the model still sees verbatim (after the compaction boundary, if any). */
+/**
+ * Messages the model still sees verbatim (after the compaction boundary, if any). A boundary inside a request keeps the
+ * user's message that opened it: the model needs the request, and chat templates expect a user message first.
+ */
 export function messagesForModel(session: Session): SessionMessage[] {
   if (!session.compaction) return session.messages;
   const idx = session.messages.findIndex((m) => m.id === session.compaction!.firstKeptId);
-  return idx === -1 ? session.messages : session.messages.slice(idx);
+  if (idx === -1) return session.messages;
+  const kept = session.messages.slice(idx);
+  if (kept[0]!.role === 'user') return kept;
+  const opening = session.messages.slice(0, idx).findLast((m) => m.role === 'user');
+  return opening ? [opening, ...kept] : kept;
+}
+
+/** How many replaced summaries a chat keeps (see `CompactionState.previous`). */
+const MAX_PREVIOUS_SUMMARIES = 5;
+
+/** Puts a new summary in place, keeping those it replaces. */
+export function setCompaction(session: Session, next: Omit<CompactionState, 'previous'>): CompactionState {
+  const chain: CompactionState[] = [];
+  for (let c = session.compaction; c && chain.length < MAX_PREVIOUS_SUMMARIES; c = c.previous) chain.push(c);
+  const previous = chain.reduceRight<CompactionState | undefined>((older, { previous: _older, ...c }) => ({
+    ...c, ...(older ? { previous: older } : {}),
+  }), undefined);
+  return (session.compaction = { ...next, ...(previous ? { previous } : {}) });
+}
+
+/** After messages were removed: goes back to the last summary whose boundary is still in the chat, or to none. */
+export function dropLostCompaction(session: Session): void {
+  const ids = new Set(session.messages.map((m) => m.id));
+  while (session.compaction && !ids.has(session.compaction.firstKeptId)) session.compaction = session.compaction.previous;
+  if (!session.compaction) delete session.compaction;
 }
 
 export interface SessionSummary {

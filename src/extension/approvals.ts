@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { matchesAllowList, suggestAllowPrefix } from '../core/permissions/commands';
+import { matchesAllowList, SHELL_OPERATORS_HINT, suggestAllowPrefix } from '../core/permissions/commands';
 import type { ApprovalRequest, ApprovalResponse, Logger } from '../core/ports';
 import type { ApprovalView } from '../shared/protocol';
 import { DiffPresenter } from './adapters/DiffPresenter';
@@ -91,8 +91,19 @@ export class ApprovalCoordinator {
                       kind: 'command',
                       command: d.command,
                       cwd: d.cwd,
-                      warnings: d.warnings,
-                      allowPrefix: d.warnings.length ? null : suggestAllowPrefix(d.command),
+                      ...(d.asksFor
+                        ? {
+                            asksFor: d.asksFor,
+                            warnings: [
+                              `Only "${d.asksFor}" needs your approval: the rest only reads or is already allowed.`,
+                              ...d.warnings.filter((w) => w !== SHELL_OPERATORS_HINT),
+                            ],
+                            allowPrefix: suggestAllowPrefix(d.asksFor),
+                          }
+                        : {
+                            warnings: d.warnings,
+                            allowPrefix: d.warnings.length ? null : suggestAllowPrefix(d.command),
+                          }),
                     }
                   : d.kind === 'mcp'
                     ? {
@@ -104,7 +115,9 @@ export class ApprovalCoordinator {
                         hints: d.hints,
                         ...(d.requiresApproval ? { requiresApproval: true } : {}),
                       }
-                    : { kind: 'read', path: d.path, reason: d.reason },
+                    : d.kind === 'question'
+                      ? { kind: 'question', question: d.question, options: d.options.map((o) => ({ ...o })) }
+                      : { kind: 'read', path: d.path, reason: d.reason },
         ...(request.reason ? { reason: request.reason } : {}),
       };
       const cleanup = () => {
@@ -137,7 +150,7 @@ export class ApprovalCoordinator {
       // Nobody sees the request: the view is collapsed, or the chat's tab is closed or behind another tab.
       if (!this.host.visible(sessionId)) {
         void vscode.window
-          .showInformationMessage(`Sovran needs your approval: ${request.title}`, 'Review')
+          .showInformationMessage(d.kind === 'question' ? `Sovran has a question: ${request.title}` : `Sovran needs your approval: ${request.title}`, d.kind === 'question' ? 'Answer' : 'Review')
           .then((c) => {
             if (c) this.host.reveal(sessionId);
           });
@@ -183,7 +196,7 @@ export class ApprovalCoordinator {
     if (response.grant === 'session-edits' && detail.kind !== 'edit') delete response.grant;
     if (response.approved && allowCommand && detail.kind === 'command') {
       // "Always allow": the entry must match the command being approved, so it cannot widen anything else.
-      if (matchesAllowList(detail.command, [allowCommand])) {
+      if (matchesAllowList(detail.asksFor ?? detail.command, [allowCommand])) {
         await this.host.allowCommand(allowCommand, pending.sessionId);
       } else {
         this.logger.warn('Ignored an allow-list entry that does not match the approved command.');
