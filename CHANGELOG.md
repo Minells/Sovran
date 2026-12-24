@@ -5,6 +5,12 @@ pre-releases and even minor versions are stable releases.
 
 ## [Unreleased]
 
+### Security
+
+- Use domutils 4.1.2 below htmlparser2, which closes six advisories about slow or failing searches in very large or
+  deeply nested documents. Sovran never called the affected functions and they were not in the package, so 1.3.0
+  is not exposed. Pages are read as before, also on VS Code 1.95.
+
 ## [1.3.0] — 2026-12-23
 
 Pre-release. Faster and more predictable with large models behind a gateway; models with small windows build their

@@ -1074,7 +1074,8 @@
     "minimatch": "^11.0.10",
     "glob": "^14.0.7",
     "tar": "^8.0.5",
-    "cross-spawn": "^7.1.2"
+    "cross-spawn": "^7.1.2",
+    "domutils": "^4.1.2"
   },
   "allowScripts": {
     "@vscode/vsce-sign": false,
