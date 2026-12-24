@@ -42,6 +42,16 @@ export const PLAYWRIGHT_BROWSER_NAMES: Record<PlaywrightBrowser, string> = {
   webkit: 'WebKit',
 };
 
+/** How Settings groups the catalog and the saved servers, in this order. Servers outside the catalog are custom. */
+export const INTEGRATION_CATEGORIES = {
+  code: 'Code hosting',
+  browser: 'Browsers',
+  docs: 'Documentation',
+  infrastructure: 'Infrastructure',
+  observability: 'Monitoring and search',
+} as const;
+export type IntegrationCategory = keyof typeof INTEGRATION_CATEGORIES;
+
 export interface ManagedIntegration {
   id: IntegrationId;
   profile: IntegrationProfile;
@@ -62,6 +72,7 @@ export interface ManagedIntegration {
 }
 export interface IntegrationDefinition {
   id: IntegrationId;
+  category: IntegrationCategory;
   name: string;
   description: string;
   icon: string;
@@ -85,6 +96,7 @@ const GITLAB_READ_ONLY = 'X-Gitlab-Mcp-Server-Read-Only';
 export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   {
     id: 'gitlab',
+    category: 'code',
     name: 'GitLab MCP',
     description: 'Work with projects, merge requests, issues and pipelines on your GitLab instance.',
     icon: 'repo',
@@ -106,6 +118,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   },
   {
     id: 'github',
+    category: 'code',
     name: 'GitHub MCP',
     description: 'Read issues and pull requests using GitHub’s hosted server and your personal access token.',
     icon: 'github',
@@ -122,6 +135,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   },
   {
     id: 'playwright',
+    category: 'browser',
     name: 'Playwright MCP',
     description: 'Navigate pages and interact with web applications in a separate browser session.',
     icon: 'globe',
@@ -137,6 +151,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   },
   {
     id: 'context7',
+    category: 'docs',
     name: 'Context7 MCP',
     description: 'Look up current documentation and code examples for libraries and frameworks.',
     icon: 'book',
@@ -150,6 +165,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   },
   {
     id: 'devtools',
+    category: 'browser',
     name: 'Chrome DevTools MCP',
     description: 'Inspect browser errors, network requests and performance in a separate Chrome session.',
     icon: 'tools',
@@ -165,6 +181,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   },
   {
     id: 'grafana',
+    category: 'observability',
     name: 'Grafana MCP',
     description: 'Query metrics and logs, and optionally create or update dashboards and annotations.',
     icon: 'dashboard',
@@ -180,6 +197,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   },
   {
     id: 'terraform',
+    category: 'infrastructure',
     name: 'Terraform MCP',
     description:
       'Look up Registry documentation, inspect HCP/TFE workspaces and optionally manage workspaces and runs.',
@@ -196,6 +214,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
   },
   {
     id: 'opensearch',
+    category: 'observability',
     name: 'OpenSearch MCP',
     description:
       'Search an external OpenSearch MCP server and optionally create indexes or modify individual documents.',
@@ -216,6 +235,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
     name: 'Kubernetes MCP',
     description: 'Read workloads, events, logs and resource use of one cluster, to find out why something fails.',
     icon: 'server-process',
+    category: 'infrastructure',
     version: '0.2.0',
     package: 'kubernetes-mcp-server',
     entry: 'node_modules/kubernetes-mcp-server/bin/index.js',
@@ -231,6 +251,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = [
 // A tombstone is never offered in the catalog or allowed to connect.
 const RETIRED_SENTRY: IntegrationDefinition = {
   id: 'sentry',
+  category: 'observability',
   name: 'Sentry MCP (removed)',
   description: 'Removed from the catalog.',
   icon: 'bug',
