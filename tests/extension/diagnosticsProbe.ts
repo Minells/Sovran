@@ -22,10 +22,15 @@ export async function readDiagnostics(args: unknown) {
   );
 }
 
-/** Edits files like the agent does, with what each edit reports back. */
-export async function editFiles(steps: ReadonlyArray<{ tool: string; args: unknown }>) {
+/**
+ * Edits files like the agent does, with what each edit reports back. The language service answers about `ready` first:
+ * an edit waits for it two seconds at most, and on a slow machine its start takes longer.
+ */
+export async function editFiles(steps: ReadonlyArray<{ tool: string; args: unknown }>, ready: string) {
   const registry = createBuiltinRegistry();
   const errors = new FileErrors();
+  const started = await errors.check([ready], { changed: false, signal: new AbortController().signal, timeoutMs: 60_000 });
+  if (!started.length) throw new Error('The TypeScript service did not start.');
   const workspace = new CheckpointRecorder(new VscodeWorkspace(undefined, errors));
   const unexpectedProcess = async (): Promise<never> => {
     throw new Error('An edit must not spawn a process.');

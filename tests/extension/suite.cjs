@@ -350,7 +350,7 @@ exports.run = async function run() {
         edit('a.ts', 'size(text: string)', 'size(text: string, min: number)'),
         { tool: 'write_file', args: { path: rel('c.ts'), content: 'const a: string = 1;\nexport { a };\n' } },
         { tool: 'write_file', args: { path: rel('notes.txt'), content: 'hello\n' } },
-      ]);
+      ], path.join(dir, 'a.ts'));
       console.log(`    edits took ${[ownError, importerError, fixed, created, plain].map((r) => r.ms).join(', ')} ms`);
       assert.match(ownError.content, /1 new error after this edit:\n[^\n]*a\.ts:2: Property 'size' does not exist/);
       assert.match(ownError.content, /2 \+ {2}return text\.size;/);
