@@ -6,16 +6,24 @@ export function SettingsDisclosure({
   status,
   description,
   warning = false,
+  open: controlled,
+  onOpenChange,
   children,
 }: {
   title: string;
   status?: string;
   description?: string;
   warning?: boolean;
+  /** Set together with `onOpenChange` when something else can open it too. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
-  const [expansion, setExpansion] = useState<'initial' | 'open' | 'closed'>('initial');
-  const open = expansion === 'open';
+  const [own, setOwn] = useState(false);
+  const open = controlled ?? own;
+  // The content mounts the first time it opens, and then stays: a draft in it survives closing.
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
   const id = useId();
 
   return (
@@ -27,7 +35,7 @@ export function SettingsDisclosure({
         aria-controls={id}
         aria-labelledby={status ? `${id}-title ${id}-status` : `${id}-title`}
         aria-describedby={description ? `${id}-description` : undefined}
-        onClick={() => setExpansion(open ? 'closed' : 'open')}
+        onClick={() => (onOpenChange ?? setOwn)(!open)}
       >
         <Icon name={open ? 'chevron-down' : 'chevron-right'} />
         <span className="sv-disclosure__label">
@@ -53,7 +61,7 @@ export function SettingsDisclosure({
         </span>
       </button>
       <div id={id} hidden={!open}>
-        {expansion !== 'initial' ? <div className="sv-disclosure__body">{children}</div> : null}
+        {mounted ? <div className="sv-disclosure__body">{children}</div> : null}
       </div>
     </div>
   );

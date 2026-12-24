@@ -33,6 +33,10 @@ context as before.
 
 - The status line says what a run is waiting for and for how long, and an answer shows its time and steps.
 - The input bar keeps the model name and **Send** visible at every sidebar width.
+- The active file has an **X** like any other attachment, instead of an eye. Removing it holds for that chat; the attach
+  menu still suggests it.
+- MCP integrations, in the catalog and among your servers, are grouped in categories that open when you need them. A
+  closed one says what it holds, how many are connected and whether one needs attention.
 - A model may take longer than five minutes to answer: the provider timeout is now the only limit.
 - From 128K tokens the conversation is summarized at 80% of the window, also inside one long request, before any
   result is left out. What was already sent stays as it was, so the server's cache is reused.
