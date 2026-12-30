@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { AgentRunner, type AgentSettings, type RunOptions } from '../../src/core/agent/agentRunner';
 import type { AgentEvent } from '../../src/core/agent/events';
-import { DETAILED_SUMMARY_SYSTEM_PROMPT, planRecentCompaction, renderForSummary, summarize } from '../../src/core/context/compaction';
+import { CHAT_SUMMARY_OPENING, DETAILED_SUMMARY_SYSTEM_PROMPT, planRecentCompaction, renderForSummary, summarize } from '../../src/core/context/compaction';
 import { buildContext } from '../../src/core/context/contextManager';
 import { scaleAgentSettings, summaryLimits } from '../../src/core/context/scaling';
 import { MemoryCapabilityStore } from '../../src/core/providers/capabilities';
@@ -28,6 +28,9 @@ const step = (id: string, result: string, name = 'read_file', args = '{"path":"a
   { role: 'tool', id: `t-${id}`, toolCallId: id, toolName: name, status: 'success', content: result, createdAt: 0 },
 ];
 
+const inChat = (r: ChatRequest) => String(r.messages.at(-1)?.content).includes(CHAT_SUMMARY_OPENING);
+const fromTranscript = (r: ChatRequest) => String(r.messages[0]?.content).startsWith('You compress');
+
 /** Answers the main requests with `reply` and the summary requests with `summary`. */
 class Model implements ChatProvider {
   readonly id = 'p';
@@ -41,7 +44,7 @@ class Model implements ChatProvider {
     return [];
   }
   async *streamChat(r: ChatRequest): AsyncGenerator<ProviderEvent> {
-    const isSummary = String(r.messages[0]?.content).startsWith('You compress');
+    const isSummary = inChat(r) || fromTranscript(r);
     const list = isSummary ? this.summaries : this.main;
     list.push(structuredClone(r));
     yield* (isSummary ? this.summary : this.reply)(list.length - 1);
@@ -156,7 +159,7 @@ describe('summarizing before anything is left out', () => {
     expect(at50.provider.summaries).toHaveLength(1);
   });
 
-  it('says so and leaves out the oldest output when the summary fails, without asking again in the run', async () => {
+  it('says so and leaves out the oldest output when the summary fails, asking again only when the chat has grown', async () => {
     const t = setup(
       new Model((n) => (n < 3 ? [call(0, 'read_file', { path: 'a.ts' }, `c${n}`)] : [text('ok')]), () => [text('cut'), { type: 'finish', reason: 'length' }]),
       [...Array.from({ length: 35 }, (_, i) => exchange(i, 1)).flat(), user('last')],
@@ -164,7 +167,8 @@ describe('summarizing before anything is left out', () => {
     );
     expect((await t.run()).reason).toBe('completed');
     expect(t.session.compaction).toBeUndefined();
-    expect(t.provider.summaries).toHaveLength(1);
+    // More than the window holds already: the chat cannot be continued, so a transcript is summarized.
+    expect(t.provider.summaries.map(inChat)).toEqual([false]);
     expect(t.notices()).toEqual([expect.stringContaining('The oldest tool output is left out instead')]);
     expect(removed(t.provider.main[0]!)).toBeGreaterThan(0);
   });
@@ -206,7 +210,8 @@ describe('summarizing before anything is left out', () => {
     expect(seen[0]).toMatch(/- \[doing\] Read every file\n- \[todo\] Write the "report"\n- \[todo\] Run the tests$/);
     expect(seen.at(-1)).toMatch(/- \[done\] Read every file\n- \[doing\] Write the "report"\n- \[todo\] Run the tests$/);
     expect(seen.every((summary) => summary.split('## Task list').length === 2)).toBe(true);
-    expect(t.provider.summaries.every((r) => !JSON.stringify(r.messages).includes('## Task list'))).toBe(true);
+    // Only the summary being replaced carries a list, and the model is told to leave it out.
+    expect(t.provider.summaries.every((r) => String(r.messages.at(-1)!.content).includes('leave out its task list'))).toBe(true);
   });
 
   it('summarizes a single long request on demand', async () => {

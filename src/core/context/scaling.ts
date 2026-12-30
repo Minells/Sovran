@@ -91,6 +91,9 @@ export function summaryLimits(contextWindow: number | undefined): { words: numbe
   return contextTier(contextWindow) === 'xl' ? { words: 800, maxTokens: 8000, strict: true } : { words: 400, maxTokens: 1200 };
 }
 
+/** Tokens for a summary written in the conversation itself, where the model reasons as in the rest of the chat. */
+export const CHAT_SUMMARY_TOKENS = 16_000;
+
 /** The share of the input budget that starts a summary, when the user did not set `sovran.context.compactAtPercent`. */
 export const DEFAULT_COMPACT_AT = 0.8;
 /** The share of the input budget kept word for word when older messages are summarized early. */

@@ -52,6 +52,13 @@ export function retryNotice(err: ProviderError, name: string, waitMs: number, re
   return `${why} Retrying in ${Math.ceil(waitMs / 1000)} s (attempt ${retries + 1} of ${RETRY_DELAYS_MS.length}).`;
 }
 
+/** A reply that ended without the mark this server puts at the end of a complete one. */
+export function unfinishedReply(): ProviderError {
+  const error = new ProviderError('network', 'The reply ended before it was complete.', 'The server or a gateway in between closed the connection. If it happens often, check their time limits.');
+  error.interrupted = true;
+  return error;
+}
+
 /** Records a `Retry-After` header given in seconds; dates and anything else are ignored. */
 export function withRetryAfter(error: ProviderError, header: string | null): ProviderError {
   const seconds = header && /^\d{1,6}$/.test(header.trim()) ? Number(header.trim()) : undefined;

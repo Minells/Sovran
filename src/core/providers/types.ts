@@ -85,6 +85,7 @@ export type ProviderEvent =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'tool_call_delta'; index: number; id?: string; name?: string; argumentsDelta?: string }
+  /** The server said that the reply is complete; `reason` is null when it did not say why. */
   | { type: 'finish'; reason: string | null }
   /** `cachedTokens`: the part of the prompt the server reused from its cache instead of reading it again. */
   | { type: 'usage'; promptTokens?: number; completionTokens?: number; cachedTokens?: number };

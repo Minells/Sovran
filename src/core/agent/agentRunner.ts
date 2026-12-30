@@ -1,7 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { planCompaction, planRecentCompaction, renderForSummary, summarize, withTaskList, withoutTaskList } from '../context/compaction';
+import {
+  chatSummaryPrompt,
+  planCompaction,
+  planRecentCompaction,
+  renderForSummary,
+  summarize,
+  summarizeInChat,
+  withTaskList,
+  withoutTaskList,
+} from '../context/compaction';
 import type { DocumentReader } from '../documents/reader';
 import {
+  appendUserText,
   buildContext,
   calibrateCharsPerToken,
   CHARS_PER_TOKEN,
@@ -9,6 +19,7 @@ import {
   overflowCharsPerToken,
 } from '../context/contextManager';
 import {
+  CHAT_SUMMARY_TOKENS,
   COMPACT_KEEP_SHARE,
   COMPACT_MIN_SHARE,
   COMPACT_TRANSCRIPT_CHARS,
@@ -31,7 +42,7 @@ import {
   type CapabilityStore,
 } from '../providers/capabilities';
 import { effectiveLimits } from '../providers/limits';
-import { ProviderError, errorFromException, retryDelay, retryNotice } from '../providers/errors';
+import { ProviderError, errorFromException, retryDelay, retryNotice, unfinishedReply, type ProviderErrorKind } from '../providers/errors';
 import { leastReasoning, type ReasoningOptions } from '../providers/reasoning';
 import type { ChatProvider, ChatRequest, ModelConfig, ProviderEvent, ResolvedToolMode } from '../providers/types';
 import { PathError } from '../security/paths';
@@ -44,7 +55,9 @@ import {
   type ContextAttachment,
   type ContextSource,
   type ErrorInfo,
+  type IncompleteReply,
   type Session,
+  type SessionMessage,
   type ToolCall,
   type ToolMessage,
   type ToolStatus,
@@ -158,6 +171,8 @@ type ToolResultFactory = (status: ToolStatus, content: string, extra?: Partial<T
 /** The automatic context of one request: for the user's message, and for the results of failed commands by call id. */
 interface TargetedContext {
   message?: { messageId: string; attachments: readonly ContextAttachment[] };
+  /** In a large window: the excerpts kept with each user message, by message id. */
+  messageExcerpts: ReadonlyMap<string, readonly ContextAttachment[]>;
   excerpts: ReadonlyMap<string, readonly ContextAttachment[]>;
 }
 
@@ -169,8 +184,15 @@ interface RunState {
   visionRefused: boolean;
   /** A request was sent again after the server found it too long for the window. */
   overflowRetried: boolean;
-  /** Automatic compaction is over for this run: it failed or, for a small window, it ran. */
+  /** Automatic compaction of a small window is over for this run: it ran or failed. */
   compacted: boolean;
+  /** After a failed summary of a large window: the size of the request from which it is worth trying again. */
+  summarizeFrom: number;
+  summaryFailures: number;
+  /** Replies in a row that were cut at the output limit and continued. */
+  continued: number;
+  /** The last reply had neither text nor calls, and the model was asked to go on. */
+  wasEmpty: boolean;
   /** Optional request fields left out for the rest of the run, because the server may have refused them. */
   withheld: Set<RequestOption>;
   /** The field left out last without the server naming it: the next answer shows that it was the one refused. */
@@ -212,7 +234,20 @@ interface TurnResult {
   calls: ToolCall[];
   /** The prompt tokens the server counted for this request, when it reported usage. */
   promptTokens?: number;
+  /** The reply stopped at the output limit. */
+  cut: boolean;
 }
+
+type SummaryRequest = (until: string, o: { budgetTokens: number }) => Promise<ChatRequest | undefined>;
+
+/**
+ * Builds again the last request of each chat, up to a message: a summary asked for later (`/compact`) then continues
+ * what the server has in its cache. In memory only; without it the summary is written from a transcript.
+ */
+const chatRequests = new WeakMap<Session, { model: string; build: SummaryRequest }>();
+
+/** Errors about the request itself: a summary asked for in the chat may still work from a transcript. */
+const REQUEST_ERRORS = new Set<ProviderErrorKind>(['bad_request', 'context_length', 'tools_unsupported', 'vision_unsupported', 'invalid_response']);
 
 /** The name of a prompted tool call that could not be parsed; its arguments carry the parse error. */
 const INVALID_CALL = '__invalid__';
@@ -223,6 +258,10 @@ const LOOP_GUARD_LIMIT = 3;
  * command, and the user's rejections never count.
  */
 const REFUSAL_GUARD_LIMIT = 5;
+/** Replies in a row cut at the output limit that the model is asked to continue, in a large window. */
+const MAX_CONTINUATIONS = 3;
+/** Failed summaries after which a run stops asking: each one takes up to three long replies. */
+const MAX_SUMMARY_FAILURES = 2;
 /** Read-only calls of one reply that run at the same time (searches spawn processes; keep the machine responsive). */
 const MAX_PARALLEL_READS = 4;
 
@@ -283,6 +322,8 @@ export class AgentRunner {
   private charsPerToken = CHARS_PER_TOKEN;
   /** Results of calls that never ran: malformed, unknown, or refused before dispatch (see REFUSAL_GUARD_LIMIT). */
   private readonly refused = new WeakSet<ToolMessage>();
+  /** Calls whose arguments stopped at the output limit. */
+  private readonly cutCalls = new WeakSet<ToolCall>();
 
   constructor(private readonly deps: AgentDeps) {
     this.newId = deps.newId ?? (() => randomUUID());
@@ -300,6 +341,10 @@ export class AgentRunner {
       visionRefused: false,
       overflowRetried: false,
       compacted: false,
+      summarizeFrom: 0,
+      summaryFailures: 0,
+      continued: 0,
+      wasEmpty: false,
       withheld: new Set(),
       retries: 0,
       failures: new Map(),
@@ -356,6 +401,19 @@ export class AgentRunner {
     let selected = await collect(failed?.error);
     // In a large window the excerpts for a failed command follow its result, so what was sent before stays as it is.
     const besideResult = summarizesEarly(this.inputBudget(o).knownWindow);
+    // For the same reason those chosen for the user's message are kept with it. A retry chooses them again; a resumed
+    // request keeps them, and what was chosen now goes with the message that resumes it.
+    const excerptKey = (a: ContextAttachment) => `${a.path}:${a.startLine}-${a.endLine}\n${a.content}`;
+    if (besideResult && latest?.role === 'user') {
+      if (o.resume) {
+        const kept = new Set((latest.excerpts ?? []).map(excerptKey));
+        selected = selected.filter((a) => !kept.has(excerptKey(a)));
+      } else {
+        if (selected.length) latest.excerpts = selected;
+        else delete latest.excerpts;
+        selected = [];
+      }
+    }
     const answered = new Set(o.session.messages.flatMap((m) => (m.role === 'tool' ? [m.id] : [])));
     const storeExcerpts = async () => {
       const failure = o.session.messages.findLast(
@@ -364,13 +422,12 @@ export class AgentRunner {
       );
       if (!failure) return;
       answered.add(failure.id);
-      const key = (a: ContextAttachment) => `${a.path}:${a.startLine}-${a.endLine}\n${a.content}`;
       const sent = new Set(
-        [...selected, ...messagesForModel(o.session).flatMap((m) => (m.role === 'tool' ? (m.excerpts ?? []) : []))].map(key),
+        [...selected, ...messagesForModel(o.session).flatMap((m) => (m.role === 'assistant' ? [] : (m.excerpts ?? [])))].map(excerptKey),
       );
       const excerpts = (await collect(failure.content))
         .map((a) => ({ ...a, content: redactKnown(a.content, o.secrets) }))
-        .filter((a) => !sent.has(key(a)));
+        .filter((a) => !sent.has(excerptKey(a)));
       if (excerpts.length) failure.excerpts = excerpts;
     };
     /** The targeted context of the next request: selected again after a newer command failed, each file checked again. */
@@ -394,13 +451,16 @@ export class AgentRunner {
         return checked;
       };
       const excerpts = new Map<string, ContextAttachment[]>();
+      const messageExcerpts = new Map<string, ContextAttachment[]>();
       if (besideResult) {
         for (const m of messagesForModel(o.session)) {
-          if (m.role === 'tool' && m.excerpts?.length) excerpts.set(m.toolCallId, await check(m.excerpts));
+          if (m.role === 'assistant' || !m.excerpts?.length) continue;
+          if (m.role === 'tool') excerpts.set(m.toolCallId, await check(m.excerpts));
+          else messageExcerpts.set(m.id, await check(m.excerpts));
         }
       }
       const checked = await check(selected);
-      return { excerpts, ...(latest && checked.length ? { message: { messageId: latest.id, attachments: checked } } : {}) };
+      return { excerpts, messageExcerpts, ...(latest && checked.length ? { message: { messageId: latest.id, attachments: checked } } : {}) };
     };
 
     while (iteration < o.settings.maxIterations) {
@@ -423,6 +483,12 @@ export class AgentRunner {
       let turn: TurnResult;
       let built: Awaited<ReturnType<AgentRunner['prepareRequest']>>;
       try {
+        if (besideResult) {
+          chatRequests.set(o.session, {
+            model: key,
+            build: async (until, limits) => this.summaryRequest(o, state, toolMode, vision, await targetedFor(), until, limits),
+          });
+        }
         built = await this.prepareRequest(o, state, toolMode, vision, await targetedFor());
         if (!built) return { reason: 'cancelled' };
         o.session.messages.push(assistant);
@@ -431,6 +497,17 @@ export class AgentRunner {
       } catch (e) {
         const err =
           e instanceof ProviderError ? e : errorFromException(e, { url: o.providerId, secrets: o.secrets });
+        const partial = assistant.content.trim();
+        const waitMs = besideResult && partial && !o.signal.aborted ? retryDelay(err, state.retries) : undefined;
+        if (waitMs !== undefined) {
+          // Part of the reply is already on screen: it stays, and the model goes on from there.
+          assistant.content = partial;
+          this.commitIncomplete(o, assistant, 'dropped');
+          o.emit({ type: 'notice', level: 'info', message: retryNotice(err, o.model.name ?? o.model.id, waitMs, state.retries++) });
+          await (this.deps.sleep ?? sleep)(waitMs, o.signal);
+          iteration--;
+          continue;
+        }
         const recovery = this.recoveryFor(err, o, key, state, { assistant, toolMode, vision, sent: built });
         if (!recovery) return this.failTurn(o, assistant, err);
         // The step is sent again: what was started of it goes, and the iteration keeps its number.
@@ -460,6 +537,43 @@ export class AgentRunner {
         this.cancelRemaining(o, turn.calls);
         return { reason: 'cancelled' };
       }
+      const name = o.model.name ?? o.model.id;
+      if (turn.calls.length === 0) {
+        // A message of the user that waits says how to go on better than a note.
+        if (!turn.text && !o.yieldNow?.()) {
+          if (state.wasEmpty) {
+            return this.failTurn(o, assistant, new ProviderError(
+              'invalid_response',
+              `${name} returned an empty reply twice.`,
+              turn.cut
+                ? "Its reasoning reached the output limit. Raise the model's maximum output tokens, or lower its reasoning."
+                : 'Try again. If it keeps happening, check the model on its server.',
+            ));
+          }
+          state.wasEmpty = true;
+          this.commitIncomplete(o, assistant, turn.cut ? 'reasoned' : 'empty');
+          o.emit({ type: 'notice', level: 'info', message: `${name} returned an empty reply. Sovran asked it to go on.` });
+          continue;
+        }
+        if (turn.cut && besideResult && state.continued < MAX_CONTINUATIONS && !o.yieldNow?.()) {
+          state.continued++;
+          this.commitIncomplete(o, assistant, 'cut');
+          o.emit({ type: 'notice', level: 'info', message: `${name} reached its output limit. Sovran asked it to continue.` });
+          continue;
+        }
+      }
+      state.wasEmpty = false;
+      state.continued = 0;
+      // A reply cut at the output limit looks complete: say so.
+      if (turn.cut) {
+        o.emit({
+          type: 'notice',
+          level: 'warning',
+          message: `${name} reached its output limit, so this reply may be cut off. ${
+            turn.calls.length ? 'If a call was cut, Sovran asks for it in smaller parts. If it happens often,' : 'Ask it to continue, or'
+          } raise the model's maximum output tokens.`,
+        });
+      }
       o.emit({ type: 'message_committed', message: { ...assistant } });
       if (turn.calls.length === 0) return { reason: 'completed' };
 
@@ -481,6 +595,7 @@ export class AgentRunner {
    * Builds the next request, compacting the conversation first when automatic compaction is on and it is time, and
    * reports the context it fills. Undefined when the run was cancelled meanwhile. A small window is compacted once per
    * run, when whole turns no longer fit; one of 128 000 tokens or more as often as needed, before anything is left out.
+   * After a summary that failed, a large window tries once more when the request has grown by COMPACT_MIN_SHARE.
    */
   private async prepareRequest(
     o: RunOptions,
@@ -492,18 +607,21 @@ export class AgentRunner {
     let built = this.buildRequest(o, state, toolMode, vision, targeted);
     const early = summarizesEarly(this.inputBudget(o).knownWindow);
     const compactAt = o.settings.compactAt ?? DEFAULT_COMPACT_AT;
-    const due = () => (early ? built.rawTokens > built.budgetTokens * compactAt : built.droppedTurns > 0);
+    const due = () => (early ? built.rawTokens > Math.max(built.budgetTokens * compactAt, state.summarizeFrom) : built.droppedTurns > 0);
     const plan = o.autoCompact && !state.compacted && due() ? this.compactionPlan(o, early ? undefined : 2) : null;
     if (plan) {
-      const done = await this.compactAt(o, plan);
-      if (done) {
+      const done = await this.compactAt(o, plan, capabilityKey(o.providerId, o.model.id));
+      if (!done) {
+        state.summarizeFrom =
+          ++state.summaryFailures < MAX_SUMMARY_FAILURES ? built.rawTokens + built.budgetTokens * COMPACT_MIN_SHARE : Infinity;
+      } else {
         // The prompt changed from the start: a good moment to drop tools the conversation no longer uses.
         this.prepareToolUnits(o);
         built = this.buildRequest(o, state, toolMode, vision, targeted);
       }
       // When the newest step alone is still too much, the next steps may be summarized after it. A summary that would
       // free too little is never planned (COMPACT_MIN_SHARE), so this cannot repeat without progress.
-      state.compacted = !early || !done;
+      state.compacted = !early;
       if (o.signal.aborted) return undefined;
     }
     if (built.droppedTurns > 0) {
@@ -592,8 +710,9 @@ export class AgentRunner {
         notice: `The conversation did not fit in the context window of ${name}. Sovran now counts its size more conservatively and retried with less of it.`,
       };
     }
-    // A tool call that was still arriving never ran: calls run only once the whole reply is here.
-    const waitMs = unseen ? retryDelay(err, state.retries) : undefined;
+    // A tool call that was still arriving never ran: calls run only once the whole reply is here. Reasoning is no answer:
+    // it goes, and the model reasons again.
+    const waitMs = !step.assistant.content && !o.signal.aborted ? retryDelay(err, state.retries) : undefined;
     if (waitMs !== undefined) return { notice: retryNotice(err, name, waitMs, state.retries++), waitMs };
     return undefined;
   }
@@ -707,6 +826,8 @@ export class AgentRunner {
   private buildRequest(
     o: RunOptions, state: RunState, toolMode: ResolvedToolMode, vision: boolean,
     targeted: TargetedContext,
+    /** For a summary: only the messages before this id, fitted to its own budget. */
+    summary?: { until: string; budgetTokens: number },
   ) {
     const key = capabilityKey(o.providerId, o.model.id);
     const learned = this.deps.capabilities.get(key);
@@ -737,7 +858,8 @@ export class AgentRunner {
       userInstructions: o.userInstructions,
       projectInstructions: o.projectInstructions,
     });
-    const { contextWindow, budgetTokens, knownWindow } = this.inputBudget(o);
+    const { contextWindow, knownWindow, ...input } = this.inputBudget(o);
+    const budgetTokens = summary?.budgetTokens ?? input.budgetTokens;
     const schemaTokens = toolMode === 'native' ? estimateTokens(JSON.stringify(schemas), this.charsPerToken) : 0;
     // Prompted tools are described inside the system prompt; the breakdown still counts them as tools.
     const promptedToolTokens =
@@ -751,9 +873,8 @@ export class AgentRunner {
     if (resume && anchor < 0 && o.session.compaction && o.session.messages.some((m) => m.id === resume.afterMessageId)) anchor = 0;
     const original = anchor >= 0 ? messages.slice(0, anchor + 1).findLast((m) => m.role === 'user') : undefined;
     const continueId = resume && anchor >= 0 ? `${resume.afterMessageId}-resume` : undefined;
-    const ctx = buildContext({
-      systemPrompt,
-      messages: resume && continueId
+    const all: SessionMessage[] =
+      resume && continueId
         ? [
             ...messages.slice(0, anchor + 1).filter((m, i) => i !== anchor || m !== original).map((m) => m === original
               ? { ...m, attachments: undefined, images: undefined } : m),
@@ -763,7 +884,11 @@ export class AgentRunner {
             },
             ...messages.slice(anchor + 1),
           ]
-        : messages,
+        : messages;
+    const end = summary ? all.findIndex((m) => m.id === summary.until) : all.length;
+    const ctx = buildContext({
+      systemPrompt,
+      messages: all.slice(0, Math.max(0, end)),
       toolMode,
       budgetTokens,
       toolSchemaTokens: schemaTokens,
@@ -772,6 +897,7 @@ export class AgentRunner {
       images: o.images,
       vision,
       targeted: targeted.message && continueId ? { ...targeted.message, messageId: continueId } : targeted.message,
+      messageExcerpts: targeted.messageExcerpts,
       excerpts: targeted.excerpts,
       reasoningOf: reasoning?.preserve ? { providerId: o.providerId, modelId: o.model.id } : undefined,
       secrets: o.secrets,
@@ -804,6 +930,18 @@ export class AgentRunner {
       contextWindow,
       sources: ctx.sources,
     };
+  }
+
+  /**
+   * The conversation as it was sent, up to a message, for a summary that continues it. Undefined when that message is
+   * not there, or when something would have to be left out: then it is no longer what the server has in its cache.
+   */
+  private summaryRequest(
+    o: RunOptions, state: RunState, toolMode: ResolvedToolMode, vision: boolean,
+    targeted: TargetedContext, until: string, { budgetTokens }: { budgetTokens: number },
+  ): ChatRequest | undefined {
+    const built = this.buildRequest(o, state, toolMode, vision, targeted, { until, budgetTokens });
+    return built.request.messages.length > 1 && !built.droppedTurns && built.rawTokens <= built.budgetTokens ? built.request : undefined;
   }
 
   /** Tools the model may use in this chat and mode, whether or not their unit is loaded. */
@@ -926,7 +1064,7 @@ export class AgentRunner {
    */
   async compact(o: CompactOptions, keepTurns = 2): Promise<boolean> {
     const plan = this.compactionPlan(o, keepTurns);
-    return !!plan && this.compactAt(o, plan);
+    return !!plan && this.compactAt(o, plan, capabilityKey(this.deps.provider.id, o.model.id));
   }
 
   /** Whether `compact` has something to summarize. */
@@ -951,7 +1089,39 @@ export class AgentRunner {
     });
   }
 
-  private async compactAt(o: CompactOptions, plan: { firstKeptIndex: number }): Promise<boolean> {
+  /**
+   * The summary asked for as the next message of the chat: the model reads all it replaces and the server reuses its
+   * cache. The second time it is shorter and with the least reasoning. Undefined when the chat cannot be continued or
+   * no usable summary came back: the caller then summarizes a transcript.
+   */
+  private async summaryInChat(o: CompactOptions, key: string, until: string, words: number): Promise<string | undefined> {
+    const chat = chatRequests.get(o.session);
+    if (chat?.model !== key) return undefined;
+    const { contextWindow } = this.inputBudget(o);
+    // Never more than the user or the server allows for a reply, when that is known to be less.
+    const maxTokens = Math.min(CHAT_SUMMARY_TOKENS, Math.max(8000, o.model.maxOutputTokens ?? Infinity), o.model.serverLimits?.maxOutputTokens ?? Infinity);
+    for (const least of [false, true]) {
+      const request = await chat.build(until, { budgetTokens: contextWindow - maxTokens - 1000 });
+      if (!request || o.signal.aborted) return undefined;
+      appendUserText(request.messages, chatSummaryPrompt(least ? words / 2 : words));
+      if (least && request.reasoning) {
+        request.reasoning = { ...leastReasoning(request.reasoning.control), preserve: request.reasoning.preserve };
+      }
+      try {
+        const text = await this.retrying(o, () =>
+          summarizeInChat(this.deps.provider, { ...request, maxTokens }, o.signal, this.deps.capabilities.get(key)?.marksEnd),
+        );
+        if (text) return text;
+      } catch (e) {
+        if (o.signal.aborted || !(e instanceof ProviderError) || !REQUEST_ERRORS.has(e.kind)) throw e;
+        this.deps.logger.info(`Summary in the chat refused (${e.kind}): using a transcript.`);
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  private async compactAt(o: CompactOptions, plan: { firstKeptIndex: number }, key: string): Promise<boolean> {
     const visible = messagesForModel(o.session);
     const firstKept = visible[plan.firstKeptIndex];
     if (!firstKept) return false;
@@ -968,14 +1138,17 @@ export class AgentRunner {
     // then the previous summary has counted it.
     const recounted = previous && visible[0]?.id !== previous.firstKeptId ? 1 : 0;
     try {
-      const transcript = renderForSummary(visible.slice(0, plan.firstKeptIndex), withoutTaskList(previous?.summary), maxChars, summary.strict);
+      const inChat = summary.strict && (await this.summaryInChat(o, key, firstKept.id, summary.words));
+      if (o.signal.aborted) return false;
+      const transcript = inChat ? '' : renderForSummary(visible.slice(0, plan.firstKeptIndex), withoutTaskList(previous?.summary), maxChars, summary.strict);
       // A large window's summary needs its tokens for the text: the model reasons as little as its control allows.
-      const reasoning = summary.strict && this.reasoningFor(capabilityKey(this.deps.provider.id, o.model.id), o.model);
+      const reasoning = summary.strict && this.reasoningFor(key, o.model);
       const extra = {
         sessionId: chatIdentifier(o.session),
+        marksEnd: this.deps.capabilities.get(key)?.marksEnd,
         ...(reasoning ? { reasoning: leastReasoning(reasoning.control) } : {}),
       };
-      const text = await this.retrying(o, () =>
+      const text = inChat || await this.retrying(o, () =>
         summarize(this.deps.provider, o.model, transcript, o.signal, summary, extra),
       );
       const compaction = {
@@ -1031,6 +1204,7 @@ export class AgentRunner {
     let text = '';
     let reasoning = '';
     let finishReason: string | null = null;
+    let ended = false;
     let usage: Extract<ProviderEvent, { type: 'usage' }> | undefined;
 
     const onSegments = (segments: { kind: string; text: string }[]) => {
@@ -1078,6 +1252,7 @@ export class AgentRunner {
           usage = { ...usage, ...ev };
           break;
         case 'finish':
+          ended = true;
           finishReason = ev.reason ?? finishReason;
           break;
         default:
@@ -1087,14 +1262,12 @@ export class AgentRunner {
     onSegments(parser.flush());
     if (usage) o.emit(usage);
     const promptTokens = usage?.promptTokens;
-    // A reply cut at the output limit looks complete, and a tool call cut there fails as invalid JSON: say why.
-    if (finishReason === 'length') {
-      o.emit({
-        type: 'notice',
-        level: 'warning',
-        message: `${o.model.name ?? o.model.id} reached its output limit, so this reply may be cut off. Ask it to continue, or raise the model's maximum output tokens.`,
-      });
-    }
+    // A server that marks the end of its replies did not finish one without the mark. Others never do: they are trusted.
+    const key = capabilityKey(o.providerId, o.model.id);
+    const learned = this.deps.capabilities.get(key);
+    if (ended && !learned?.marksEnd) this.deps.capabilities.set(key, { ...learned, marksEnd: true, updatedAt: this.now() });
+    if (!ended && learned?.marksEnd && !o.signal.aborted) throw unfinishedReply();
+    const cut = finishReason === 'length';
 
     const calls: ToolCall[] = [];
     if (partials.size > 0) {
@@ -1117,7 +1290,10 @@ export class AgentRunner {
         );
       }
     }
-    return { text: text.trim(), reasoning: reasoning.trim(), calls, ...(promptTokens ? { promptTokens } : {}) };
+    // Only the last call can have been cut, and then its arguments are not complete JSON.
+    const last = calls.at(-1);
+    if (cut && last && (last.name === INVALID_CALL || !parseJsonLenient(last.arguments).ok)) this.cutCalls.add(last);
+    return { text: text.trim(), reasoning: reasoning.trim(), calls, cut, ...(promptTokens ? { promptTokens } : {}) };
   }
 
   /**
@@ -1214,6 +1390,12 @@ export class AgentRunner {
       return message;
     };
 
+    if (this.cutCalls.has(call)) {
+      return refuse(
+        'error',
+        `Your reply reached the output limit in the middle of this call, so it did not run. The same call would be cut again: make it smaller. For a long file, create it with the first part, then add the rest with one edit per reply.`,
+      );
+    }
     if (call.name === INVALID_CALL) {
       const parsed = parseJsonLenient(call.arguments);
       const msg = parsed.ok ? String((parsed.value as { error?: unknown }).error) : 'Invalid tool call.';
@@ -1516,6 +1698,13 @@ export class AgentRunner {
     } else {
       this.removeMessage(o, assistant.id);
     }
+  }
+
+  /** Keeps a reply that is not complete; the model reads why after it (see INCOMPLETE_NOTES). */
+  private commitIncomplete(o: RunOptions, assistant: AssistantMessage, why: IncompleteReply) {
+    assistant.streaming = undefined;
+    assistant.incomplete = why;
+    o.emit({ type: 'message_committed', message: { ...assistant } });
   }
 
   private cancelRemaining(o: RunOptions, calls: readonly ToolCall[]) {

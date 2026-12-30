@@ -253,7 +253,9 @@ workspace. New actions with side effects ask again in every approval mode. Sessi
 
 When a run stops with an error after it had begun working, the error box offers **Resume** next to **Retry**: Resume goes
 on from there, Retry starts the request again from the beginning. Sovran first asks again by itself, up to twice, when the
-server is busy or the connection drops before a reply starts. If a run of 30 seconds or more ends while its chat is not on
+server is busy or the connection drops before the text of a reply starts. It also asks the model to go on when a reply
+comes back empty and, with a window of 128K tokens or more, when its text is cut by the output limit or a dropped
+connection. If a run of 30 seconds or more ends while its chat is not on
 screen, a notification tells you.
 
 To try the flow, ask in Act mode to fix a failing test using a file and line from its stack trace. Approve the
