@@ -5,6 +5,22 @@ pre-releases and even minor versions are stable releases.
 
 ## [Unreleased]
 
+### Changed
+
+- From 128K tokens, summaries are written in the chat itself: the model reads everything it replaces and the server
+  reuses its cache. After a summary that fails, a run tries once more later instead of giving up.
+- From 128K tokens, a text cut at the output limit, or by a connection that drops, is continued by itself.
+
+### Fixed
+
+- Naming a file in a message no longer makes the server read a large chat again at the next message.
+- An empty reply, or one that only reasons, no longer ends a run as if it were done: Sovran asks the model to go on, and
+  reports an error if it happens again.
+- A reply that a gateway closes halfway without an error is no longer taken for a complete one.
+- When a tool call is cut at the output limit, the model is told why and asked for a smaller one. Its incomplete
+  arguments are no longer sent back, which some servers refuse.
+- A connection that drops while the model reasons is retried.
+
 ### Security
 
 - Use domutils 4.1.2 below htmlparser2, which closes six advisories about slow or failing searches in very large or

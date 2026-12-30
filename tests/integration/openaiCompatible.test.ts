@@ -95,6 +95,16 @@ describe('OpenAICompatibleProvider — compatibility scenarios', () => {
     expect(events).toContainEqual({ type: 'text', text: 'answer' });
   });
 
+  it('tells a reply that ended from one that a gateway closed halfway without an error', async () => {
+    const finishes = async (finish: string | null, done: boolean) => {
+      server.handler = (_r, res) => sse(res, [delta({ content: 'I will now' }, finish)], { done });
+      return (await collect(provider().streamChat(req, new AbortController().signal))).filter((e) => e.type === 'finish');
+    };
+    expect(await finishes(null, true)).toEqual([{ type: 'finish', reason: null }]);
+    expect(await finishes('stop', false)).toEqual([{ type: 'finish', reason: 'stop' }]);
+    expect(await finishes(null, false)).toEqual([]);
+  });
+
   it('classifies a 400 that rejects tools as tools_unsupported', async () => {
     server.handler = (_r, res) => res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'model does not support tools' } }));
     const err = await expectError(collect(provider().streamChat({ ...req, tools }, new AbortController().signal)));

@@ -9,6 +9,8 @@ export interface LearnedCapabilities {
   tokenCounts?: false;
   /** The reasoning control the server refused; another one is tried again. */
   reasoningRefused?: ReasoningControl;
+  /** The server says when a reply is complete (`finish_reason` or `[DONE]`), so one that ends without it was cut. */
+  marksEnd?: true;
   /** Limits the server reported for the model (see limits.ts). */
   contextWindow?: number;
   maxOutputTokens?: number;

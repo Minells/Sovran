@@ -1,5 +1,6 @@
 import type { TaskItem } from '../../shared/taskList';
 import { TaggedStreamParser } from '../agent/taggedStream';
+import { unfinishedReply } from '../providers/errors';
 import type { ChatProvider, ChatRequest, ModelConfig } from '../providers/types';
 import type { SessionMessage } from '../sessions/model';
 import { taskFacts } from '../sessions/task';
@@ -26,9 +27,8 @@ export function planCompaction(messages: readonly SessionMessage[], keepTurns = 
   return firstKeptIndex > 0 ? { firstKeptIndex } : null;
 }
 
-/** The summary prompt for large windows, whose summaries also happen in the middle of a long request. */
-export const DETAILED_SUMMARY_SYSTEM_PROMPT = `You compress the history of a coding-agent conversation so the agent can continue the task with a smaller context. The agent will not see these messages again: what you leave out is lost.
-Write a factual summary in Markdown with exactly these sections:
+/** What a summary contains in large windows, where it may be written in the middle of a long request. */
+const DETAILED_STRUCTURE = `Write a factual summary in Markdown with exactly these sections:
 ## Goal and constraints
 What the user asked for, in their terms, with every rule, preference and correction they gave.
 ## Decisions
@@ -43,14 +43,30 @@ The commands that matter, whether they passed, and exact error messages still op
 ## Open problems
 Rules: keep exact file paths, identifiers, commands, values and error messages that matter; keep every item of a list the user asked to collect; carry over what a previous summary says unless it is outdated; drop pleasantries and repeated tool output; never invent facts; write "None" in an empty section; at most 800 words, more only for items the user asked to collect.`;
 
+/** The summary prompt for a transcript, when the conversation itself cannot be continued (see `chatSummaryPrompt`). */
+export const DETAILED_SUMMARY_SYSTEM_PROMPT = `You compress the history of a coding-agent conversation so the agent can continue the task with a smaller context. The agent will not see these messages again: what you leave out is lost.
+${DETAILED_STRUCTURE}`;
+
+export const CHAT_SUMMARY_OPENING = '[Note from Sovran, not from the user] Pause the task and summarize this conversation.';
+
+/**
+ * Asks for the summary as the next message of the conversation itself. The model then reads everything it replaces, and
+ * the server reuses its cache instead of reading a transcript from the start.
+ */
+export function chatSummaryPrompt(words: number): string {
+  return `${CHAT_SUMMARY_OPENING} Do not call tools and do not go on with the task in this reply. Your summary takes the place of the messages above: you will not see them again, and what you leave out is lost. It also replaces the summary of the earlier conversation in your instructions, if there is one; leave out its task list, which Sovran keeps by itself.
+${DETAILED_STRUCTURE.replace('at most 800 words', `at most ${words} words`)}`;
+}
+
 /** Characters a message takes in a request (tool results as cut by the result limit). */
 export function messageChars(m: SessionMessage, maxResultChars = Infinity, withReasoning = false): number {
-  if (m.role === 'tool') return Math.min(m.content.length, maxResultChars);
+  const excerpts = m.role === 'assistant' ? 0 : (m.excerpts ?? []).reduce((n, a) => n + a.content.length, 0);
+  if (m.role === 'tool') return Math.min(m.content.length, maxResultChars) + excerpts;
   if (m.role === 'assistant') {
     const reasoning = withReasoning ? (m.reasoning?.length ?? 0) : 0;
     return reasoning + m.content.length + (m.toolCalls ?? []).reduce((n, c) => n + c.name.length + c.arguments.length + 30, 0);
   }
-  return m.content.length + (m.attachments ?? []).reduce((n, a) => n + a.content.length, 0);
+  return m.content.length + excerpts + (m.attachments ?? []).reduce((n, a) => n + a.content.length, 0);
 }
 
 /**
@@ -154,6 +170,11 @@ export function summaryPrompt(words: number): string {
   return SUMMARY_SYSTEM_PROMPT.replace('at most 400 words.', `at most ${words} words.`);
 }
 
+type SummaryExtra = Pick<ChatRequest, 'reasoning' | 'sessionId'> & {
+  /** The server marks the end of its replies: one without the mark was cut (see LearnedCapabilities.marksEnd). */
+  marksEnd?: boolean;
+};
+
 /** Runs a tool-free completion that summarizes the transcript. */
 export async function summarize(
   provider: ChatProvider,
@@ -161,10 +182,19 @@ export async function summarize(
   transcript: string,
   signal: AbortSignal,
   limits: SummaryLimits = { words: 400, maxTokens: 1200 },
-  extra: Pick<ChatRequest, 'reasoning' | 'sessionId'> = {},
+  { marksEnd, ...extra }: SummaryExtra = {},
 ): Promise<string> {
+  const request: ChatRequest = {
+    model: model.id,
+    messages: [
+      { role: 'system', content: limits.strict ? DETAILED_SUMMARY_SYSTEM_PROMPT : summaryPrompt(limits.words) },
+      { role: 'user', content: `Summarize this conversation:\n\n${transcript}` },
+    ],
+    maxTokens: limits.maxTokens,
+    ...extra,
+  };
   for (let attempt = 1; ; attempt++) {
-    const { text, cut } = await requestSummary(provider, model, transcript, signal, limits, extra);
+    const { text, cut } = await requestSummary(provider, request, signal, marksEnd);
     // A cut summary misses its last sections, and nothing would tell the agent.
     if (limits.strict && cut) throw new Error('the summary was cut at the output limit');
     if (text) return text;
@@ -172,35 +202,45 @@ export async function summarize(
   }
 }
 
+/** The summary written in the conversation itself, or undefined when it is empty, cut, or a tool call. */
+export async function summarizeInChat(
+  provider: ChatProvider,
+  request: ChatRequest,
+  signal: AbortSignal,
+  marksEnd?: boolean,
+): Promise<string | undefined> {
+  const { text, cut, called } = await requestSummary(provider, request, signal, marksEnd, true);
+  return cut || called || !text ? undefined : text;
+}
+
 async function requestSummary(
   provider: ChatProvider,
-  model: ModelConfig,
-  transcript: string,
+  request: ChatRequest,
   signal: AbortSignal,
-  limits: SummaryLimits,
-  extra: Pick<ChatRequest, 'reasoning' | 'sessionId'>,
-): Promise<{ text: string; cut: boolean }> {
-  const parser = new TaggedStreamParser({ think: 'stream' });
+  marksEnd = false,
+  inChat = false,
+): Promise<{ text: string; cut: boolean; called: boolean }> {
+  // Only in the chat does the model know tools it could call by mistake.
+  const parser = new TaggedStreamParser({ think: 'stream', ...(inChat ? { tool_call: 'block' as const } : {}) });
   let text = '';
   let cut = false;
+  let called = false;
+  let ended = false;
   const take = (segments: { kind: string; text: string }[]) => {
-    for (const s of segments) if (s.kind === 'text') text += s.text;
+    for (const s of segments) {
+      if (s.kind === 'text') text += s.text;
+      else if (s.kind === 'tool_call') called = true;
+    }
   };
-  for await (const ev of provider.streamChat(
-    {
-      model: model.id,
-      messages: [
-        { role: 'system', content: limits.strict ? DETAILED_SUMMARY_SYSTEM_PROMPT : summaryPrompt(limits.words) },
-        { role: 'user', content: `Summarize this conversation:\n\n${transcript}` },
-      ],
-      maxTokens: limits.maxTokens,
-      ...extra,
-    },
-    signal,
-  )) {
+  for await (const ev of provider.streamChat(request, signal)) {
     if (ev.type === 'text') take(parser.push(ev.text));
-    else if (ev.type === 'finish' && ev.reason === 'length') cut = true;
+    else if (ev.type === 'tool_call_delta') called = true;
+    else if (ev.type === 'finish') {
+      ended = true;
+      if (ev.reason === 'length') cut = true;
+    }
   }
   take(parser.flush());
-  return { text: text.trim(), cut };
+  if (marksEnd && !ended && !signal.aborted) throw unfinishedReply();
+  return { text: text.trim(), cut, called };
 }

@@ -187,7 +187,10 @@ export class OpenAICompatibleProvider implements ChatProvider {
           watchdog.reset();
           const payload = data.trim();
           if (!payload) continue;
-          if (payload === '[DONE]') break;
+          if (payload === '[DONE]') {
+            yield { type: 'finish', reason: null };
+            break;
+          }
           let chunk: unknown;
           try {
             chunk = JSON.parse(payload);
@@ -206,6 +209,7 @@ export class OpenAICompatibleProvider implements ChatProvider {
       if (text.trimStart().startsWith('data:')) {
         for (const line of text.split(/\r?\n/)) {
           const payload = line.startsWith('data:') ? line.slice(5).trim() : '';
+          if (payload === '[DONE]') yield { type: 'finish', reason: null };
           if (!payload || payload === '[DONE]') continue;
           try {
             yield* mapChunk(JSON.parse(payload), ctx);

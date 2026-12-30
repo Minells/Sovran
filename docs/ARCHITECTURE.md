@@ -158,6 +158,12 @@ sequenceDiagram
   resets only when that call succeeds. Separately, 5 calls to one tool in a row that never ran (malformed, unknown,
   invalid arguments, failed preparation such as an edit whose search text is missing, or denied by the policy) stop it
   too, whatever their arguments. Calls that ran, such as a failing command, and the user's rejections never count.
+- **Incomplete replies** (ADR-051). `AssistantMessage.incomplete` records why a reply is not complete, and the model reads
+  a note after it in every later request. An empty reply, or one with reasoning only, is asked to go on once; a second
+  one ends the run with an error. From 128 000 tokens a text cut at the output limit is continued up to three times in a
+  row, and one cut by a dropped connection within the usual retries. A tool call cut at the limit never runs, and its
+  result says to make it smaller. Once a server has marked the end of a reply (`finish_reason` or `[DONE]`,
+  `LearnedCapabilities.marksEnd`), a stream that ends without the mark counts as a dropped connection.
 - **Self-correction.** Unknown tools, invalid JSON, schema violations, failed edits and denied actions
   become tool results that the model can read and react to.
 - **Prompted mode.** Tool schemas are rendered into the system prompt. The model replies with
@@ -284,7 +290,13 @@ Act mode is unavailable when the workspace is untrusted (Restricted Mode).
 - **Early summary** (windows of 128 000 tokens or more, ADR-040). When the request reaches
   `context.compactAtPercent` of the budget (80%), everything but the newest quarter of the budget is summarized, as often
   as a run needs. The cut falls at a user message when one is near, otherwise before an assistant message, and
-  `messagesForModel` then still sends the user message that opened the request.
+  `messagesForModel` then still sends the user message that opened the request. The summary is asked for as the next
+  message of the chat (`summaryInChat`, ADR-052): same system prompt, tools and earlier messages, so the model reads all
+  it replaces and the server reuses its cache. A cut or empty answer is asked for once more, shorter and with the least
+  reasoning; then, or when the chat cannot be continued, a transcript is summarized. A run stops after two failed summaries.
+- **Excerpts chosen by Sovran** (windows of 128 000 tokens or more). Those for a user message (`UserMessage.excerpts`,
+  ADR-050) and for a failed command (`ToolMessage.excerpts`, ADR-041) stay where they were first sent. Each file is
+  checked again before every request.
 - **Over budget** (from 128 000 tokens: only when summaries are off, failed or not enough; the oldest results and turns
   then go in steps of a fifth of the budget, and the newest quarter keeps its results):
   1. Elide old tool results outside the last two turns.

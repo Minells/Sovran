@@ -71,6 +71,8 @@ export interface UserMessage {
   attachments?: ContextAttachment[];
   /** Images for a vision model. Their bytes live in the image store, never in the session file. */
   images?: ImageAttachment[];
+  /** File excerpts Sovran chose for this message in a large window. They stay with it in every later request (ADR-050). */
+  excerpts?: ContextAttachment[];
   checkpoint?: CheckpointRef;
   task?: TaskState;
   createdAt: number;
@@ -96,10 +98,18 @@ export interface AssistantMessage {
   toolCalls?: ToolCall[];
   model?: { providerId: string; modelId: string };
   error?: ErrorInfo;
+  /** Why the reply is not complete, when Sovran asked the model to go on: it reads a note after it (ADR-051). */
+  incomplete?: IncompleteReply;
   /** Set while streaming; cleared on commit. */
   streaming?: boolean;
   createdAt: number;
 }
+
+/**
+ * `cut`: at the output limit. `dropped`: the connection closed. `empty`: neither text nor tool calls. `reasoned`: the
+ * reasoning alone reached the output limit.
+ */
+export type IncompleteReply = 'cut' | 'dropped' | 'empty' | 'reasoned';
 
 export type ToolStatus = 'success' | 'error' | 'denied' | 'cancelled';
 

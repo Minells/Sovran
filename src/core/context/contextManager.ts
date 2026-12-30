@@ -1,4 +1,4 @@
-import { escapeAttribute, formatToolResult, neutralizeClosingTags, serializeToolCall } from '../agent/promptedTools';
+import { escapeAttribute, formatToolResult, neutralizeClosingTags, parseJsonLenient, serializeToolCall } from '../agent/promptedTools';
 import { dimensions, estimateImageTokens, IMAGE_LABELS } from '../images/images';
 import type { ResolvedToolMode, WireContentPart, WireMessage } from '../providers/types';
 import type {
@@ -6,6 +6,7 @@ import type {
   ContextBreakdown,
   ContextSource,
   ImageAttachment,
+  IncompleteReply,
   SessionMessage,
   ToolMessage,
 } from '../sessions/model';
@@ -146,6 +147,8 @@ export interface BuildContextOptions {
   /** Whether the model receives images. When false, each image is sent as its label only. */
   vision?: boolean;
   targeted?: { messageId: string; attachments: readonly ContextAttachment[] };
+  /** The excerpts of earlier and current user messages that may still be sent, by message id (see UserMessage.excerpts). */
+  messageExcerpts?: ReadonlyMap<string, readonly ContextAttachment[]>;
   /** The excerpts of failed commands that may still be sent, by the id of their call (see ToolMessage.excerpts). */
   excerpts?: ReadonlyMap<string, readonly ContextAttachment[]>;
   /** Sends the reasoning of the messages this model wrote back to it (native tools only). */
@@ -192,6 +195,8 @@ function fitAttachments(o: BuildContextOptions, fixed: number): Map<string, Cont
     const selected: ContextAttachment[] = [];
     const candidates = [
       ...attachments.filter((a) => a.origin !== 'editor'),
+      // These stay even when the model reads the same lines later: taking them out would change what was already sent.
+      ...(o.messageExcerpts?.get(message.id) ?? []),
       ...(o.targeted?.messageId === message.id ? targeted ?? [] : []),
       ...attachments.filter((a) => a.origin === 'editor'),
     ];
@@ -226,9 +231,42 @@ function fitAttachments(o: BuildContextOptions, fixed: number): Map<string, Cont
   return output;
 }
 
+/** What the model reads after a reply of its own that was not complete. */
+export const INCOMPLETE_NOTES: Readonly<Record<IncompleteReply, string>> = {
+  cut: 'Your reply reached the output limit and was cut. Continue exactly where it stopped, without repeating what you wrote.',
+  dropped:
+    'The connection dropped before your reply was complete. Continue exactly where it stopped, without repeating what you wrote. If you were calling a tool, call it again: it did not run.',
+  empty: 'Your last reply had neither text nor a tool call. Go on with the task: call a tool, or write your answer.',
+  reasoned: 'Your last reply reached the output limit while you were still reasoning. Reason briefly, then call a tool or write your answer.',
+};
+const incompleteNote = (why: IncompleteReply) => `[Note from Sovran, not from the user] ${INCOMPLETE_NOTES[why]}`;
+
+/** Adds text for the model at the end of `messages`, inside the last one when it is already the user's (many chat templates require alternation). */
+export function appendUserText(messages: WireMessage[], text: string): void {
+  const last = messages.at(-1);
+  if (last?.role !== 'user') messages.push({ role: 'user', content: text });
+  else if (typeof last.content === 'string') last.content += `\n\n${text}`;
+  else last.content.push({ type: 'text', text: `\n\n${text}` });
+}
+
 const sourceOf = ({ path, startLine, endLine, origin, detail, truncated, external }: ContextAttachment): ContextSource => ({
   path, startLine, endLine, origin, detail, truncated, external,
 });
+
+/**
+ * The arguments of an earlier call as valid JSON: some servers read them to fill the chat template, and refuse every
+ * later request when a call was cut in the middle. Its result already says what went wrong.
+ */
+function wireArguments(raw: string): string {
+  if (!raw) return '{}';
+  try {
+    JSON.parse(raw);
+    return raw;
+  } catch {
+    const repaired = parseJsonLenient(raw);
+    return repaired.ok ? JSON.stringify(repaired.value) : '{}';
+  }
+}
 
 /** Converts canonical session messages to the wire format for a tool mode, keeping the protocol valid. */
 function toWire(
@@ -285,7 +323,10 @@ function toWire(
     }
     if (m.role === 'assistant') {
       const calls = m.toolCalls ?? [];
-      if (!m.content.trim() && calls.length === 0) continue;
+      if (!m.content.trim() && calls.length === 0) {
+        if (m.incomplete) appendUserText(turn, incompleteNote(m.incomplete));
+        continue;
+      }
       if (toolMode === 'native') {
         const previous = turn.at(-1);
         const merged = previous?.role === 'assistant' && !previous.tool_calls?.length ? previous : undefined;
@@ -297,7 +338,7 @@ function toWire(
           role: 'assistant',
           content: content || null,
           ...(calls.length
-            ? { tool_calls: calls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments || '{}' } })) }
+            ? { tool_calls: calls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: wireArguments(c.arguments) } })) }
             : {}),
           ...(reasoning ? { reasoning_content: reasoning, reasoning } : {}),
         });
@@ -319,6 +360,7 @@ function toWire(
           pushUserText(formatToolResult(c.name, c.id, r.content, r.status), r.sources);
         }
       }
+      if (m.incomplete) appendUserText(turn, incompleteNote(m.incomplete));
     }
     // Tool messages are emitted together with their assistant message above.
   }
